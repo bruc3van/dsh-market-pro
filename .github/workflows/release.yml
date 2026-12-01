@@ -1,10 +1,7 @@
 name: Release
 
-# Tags are the release trigger: `git push origin vX.Y.Z` reruns the full
-# check gate, then cuts the GitHub Release and publishes the same version
-# to npm. The READMEs still pin a GitHub tarball (archive/refs/tags/vX.Y.Z.tar.gz)
-# as the version-locked install; npm is the default install and is published
-# here so a tag cannot ship GitHub-only.
+# Pushing a vX.Y.Z tag runs the full check, publishes the package to npm,
+# and then creates the GitHub Release. The npm job builds lib/ for distribution.
 #
 # npm uses Trusted Publishing (OIDC), not a stored token. One-time setup:
 # on https://www.npmjs.com/package/dsh-market-pro → Settings →
@@ -25,7 +22,7 @@ jobs:
     uses: ./.github/workflows/check.yml
 
   release:
-    needs: check
+    needs: npm
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -90,6 +87,8 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Install dependencies
         run: pnpm install
+      - name: Build artifacts
+        run: pnpm run build
       - name: Check for an identical published package
         id: published
         # A new npm name must be published once before Trusted Publishing can

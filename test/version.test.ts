@@ -100,6 +100,8 @@ for (const name of ['README.md', 'README_EN.md'] as const) {
 
 test('release workflow publishes to npm via Trusted Publishing', async () => {
   const yaml = await readFile(resolve(root, '.github/workflows/release.yml'), 'utf8')
+  const releaseNeeds = parse(yaml).jobs.release.needs
+  assert.ok([releaseNeeds].flat().includes('npm'), 'the GitHub Release must wait for npm publishing to succeed')
   assert.match(
     yaml,
     /run:\s*npm publish --access public/,
