@@ -9,6 +9,7 @@ import type {
   BundleInfo, MarketIndexSummary, MarketQuery, MarketSearchResult, PluginInstallRequestId,
   PluginUpdateProgress, PluginUpdateResult, PluginVersionList, Registry,
 } from '@deepseek-ai/dsh-api-remotes/client'
+import { createInstallRequestId } from './installRequestId.ts'
 import { blocksHotUpdates, selectionWasRestored, updateKeepingSelection, type SelectionRestore } from '../pluginUpdateRecovery.ts'
 import {
   isUpdateIgnored,
@@ -506,10 +507,10 @@ export function createPluginUpdater(
       if (state.phase !== 'ready' || state.batch.phase === 'running') return
       const choice = state.choices.find(version => version.version === state.selected && !version.blocked)
       if (!choice) return
-      const requestId = globalThis.crypto.randomUUID() as PluginInstallRequestId
-      activeRequest = { kind: 'single', requestId }
       set({ phase: 'updating', message: '', step: 'checking', selectionRestore: undefined })
       try {
+        const requestId = createInstallRequestId() as PluginInstallRequestId
+        activeRequest = { kind: 'single', requestId }
         const api = host()
         if (!api) throw new Error('The plugin manager is unavailable.')
         const source = choice.source
@@ -580,9 +581,9 @@ export function createPluginUpdater(
             items: state.batch.items.map((item, i) => (i === index ? { ...item, status: 'running', step: 'checking' } : item)),
           },
         })
-        const requestId = globalThis.crypto.randomUUID() as PluginInstallRequestId
-        activeRequest = { kind: 'batch', requestId, index }
         try {
+          const requestId = createInstallRequestId() as PluginInstallRequestId
+          activeRequest = { kind: 'batch', requestId, index }
           const api = host()
           if (!api?.updateBundle) throw new Error('The plugin manager is unavailable.')
           const source = entry.source

@@ -261,11 +261,10 @@ function scoreFeaturedSkill(item: FeaturedSkill, queries: readonly string[]): nu
 
 function summarizeFeaturedSkill(
   item: FeaturedSkill,
-  installed: readonly ObservedInstalledSkill[],
-  inventoryAvailable: boolean,
+  snapshot: LiveSkillsSnapshot,
   lang: 'zh' | 'en' | undefined,
 ): Record<string, unknown> {
-  const match = inventoryAvailable ? findInstalledFeaturedSkill(item, installed) : null
+  const match = snapshot.available ? findInstalledFeaturedSkill(item, snapshot.skills) : null
   return {
     id: item.id,
     name: item.name,
@@ -281,19 +280,18 @@ function summarizeFeaturedSkill(
       : lang === 'en'
         ? { description: item.descriptionEn }
         : { descriptionZh: item.descriptionZh, descriptionEn: item.descriptionEn }),
-    installed: inventoryAvailable ? match !== null : null,
+    installed: match !== null ? true : snapshot.complete && snapshot.available ? false : null,
     ...(match !== null ? { installedSource: match.source ?? match.provider } : {}),
   }
 }
 
 function detailFeaturedSkill(
   item: FeaturedSkill,
-  installed: readonly ObservedInstalledSkill[],
-  inventoryAvailable: boolean,
+  snapshot: LiveSkillsSnapshot,
   lang: 'zh' | 'en' | undefined,
 ): Record<string, unknown> {
   return {
-    ...summarizeFeaturedSkill(item, installed, inventoryAvailable, lang),
+    ...summarizeFeaturedSkill(item, snapshot, lang),
     githubUrl: featuredSkillGithubUrl(item),
     skillsShUrl: featuredSkillSkillsShUrl(item),
     directInstall: {
@@ -464,16 +462,15 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             .sort((a, b) => (b.score - a.score) || (b.item.installs - a.item.installs))
           const defaultLimit = args.action === 'search_featured' ? 12 : 25
           const limit = args.limit ?? defaultLimit
-          const items = filtered.slice(0, limit).map(entry => summarizeFeaturedSkill(entry.item, snapshot.skills, snapshot.available, args.lang))
+          const items = filtered.slice(0, limit).map(entry => summarizeFeaturedSkill(entry.item, snapshot, args.lang))
           const categoryCounts = Object.fromEntries(
             FEATURED_SKILL_CATEGORIES.map(cat => [
               cat,
               FEATURED_SKILLS.filter(item => item.category === cat).length,
             ]),
           )
-          const findSkillsInstalled = snapshot.available
-            ? snapshot.skills.some(skill => skill.name.trim().toLowerCase() === 'find-skills')
-            : null
+          const findSkillsInstalled = snapshot.available && snapshot.skills.some(skill => skill.name.trim().toLowerCase() === 'find-skills')
+            ? true : snapshot.available && snapshot.complete ? false : null
           return JSON.stringify({
             profile: deps.profile,
             source: 'skills.sh All Time (curated 100)',
@@ -481,6 +478,7 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             totalOfficial: FEATURED_SKILLS.filter(item => item.official).length,
             totalMatched: filtered.length,
             installedInventoryAvailable: snapshot.available,
+            installedInventoryComplete: snapshot.complete,
             ...(snapshot.available ? { installedCount: snapshot.skills.length } : {}),
             ...(snapshot.error ? { installedInventoryError: sanitizeUntrustedText(snapshot.error, 240) } : {}),
             categories: categoryCounts,
@@ -499,7 +497,7 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
               nextStep: `${findSkillsInstalled === true
                 ? 'No curated skill matched. find-skills is already installed; invoke it to search the full skills.sh ecosystem.'
                 : findSkillsInstalled === null
-                  ? 'No curated skill matched and the live session skill inventory is unavailable. Check whether find-skills is already installed; if not, ask the user to confirm installing Vercel\'s official find-skills skill via dsh_skills_pro({ action: "install_featured", id: "vercel-labs/skills/find-skills", scope: "user-dsh" }) (no npx CLI required).'
+                  ? 'No curated skill matched and the live session skill inventory is incomplete or unavailable. Check whether find-skills is already installed; if not, ask the user to confirm installing Vercel\'s official find-skills skill via dsh_skills_pro({ action: "install_featured", id: "vercel-labs/skills/find-skills", scope: "user-dsh" }) (no npx CLI required).'
                   : 'No curated skill matched. Ask the user to confirm installing Vercel\'s official find-skills skill via dsh_skills_pro({ action: "install_featured", id: "vercel-labs/skills/find-skills", scope: "user-dsh" }) (no npx CLI required).'} ${UNCURATED_SKILL_CAVEAT}`,
             } : {}),
           })
@@ -525,12 +523,13 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             if (found === undefined) {
               notFound.push(sanitizeUntrustedText(target, 160))
             } else {
-              items.push(detailFeaturedSkill(found, snapshot.skills, snapshot.available, args.lang))
+              items.push(detailFeaturedSkill(found, snapshot, args.lang))
             }
           }
           return JSON.stringify({
             profile: deps.profile,
             installedInventoryAvailable: snapshot.available,
+            installedInventoryComplete: snapshot.complete,
             ...(snapshot.error ? { installedInventoryError: sanitizeUntrustedText(snapshot.error, 240) } : {}),
             items,
             ...(notFound.length > 0 ? { notFound } : {}),

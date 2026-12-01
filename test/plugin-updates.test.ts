@@ -225,7 +225,8 @@ test('probe records available updates from registry and Git sources and clears a
   assert.deepEqual(updater.getSnapshot().available, { 'git-demo': '2.0.0' })
 })
 
-test('batch update orders self last, skips failures, tracks progress, and clears applied updates', async () => {
+test('batch update orders self last, skips failures, tracks progress, and clears applied updates without secure-context randomUUID', async t => {
+  t.mock.method(globalThis.crypto, 'randomUUID', () => { throw new Error('randomUUID unavailable') })
   const order: string[] = []
   const manager = host({
     listBundles: async () => ok([

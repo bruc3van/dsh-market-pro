@@ -37,6 +37,7 @@ export interface SubdirExtractLimits {
     readonly maxFiles: number;
 }
 export interface ExtractedSubdir {
+    readonly executeBits: ReadonlyMap<string, number>;
     readonly files: ReadonlyMap<string, Buffer>;
     readonly totalBytes: number;
 }

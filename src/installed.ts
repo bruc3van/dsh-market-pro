@@ -620,8 +620,23 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     const self = packageName === options.selfName
     const host = options.pluginManager?.()
     if (!inBox && !self && typeof host?.removeBundle === 'function') {
-      const outcome = await host.removeBundle(packageName)
-      requireApplied(outcome)
+      let outcome: ChangeResult
+      try {
+        outcome = await host.removeBundle(packageName)
+        requireApplied(outcome)
+      } catch (error) {
+        if (bundles.includes(packageName)) {
+          try {
+            const manifest = await readManifest(profileDir)
+            if (Object.hasOwn(manifest.dependencies ?? {}, packageName) && !userBundles(manifest).includes(packageName)) {
+              requireApplied(await host.setBundleEnabled(packageName, true))
+            }
+          } catch (restoreError) {
+            throw new Error(messageOf(error) + '; could not restore bundle selection: ' + messageOf(restoreError))
+          }
+        }
+        throw error
+      }
       let result = await list()
       try {
         await removePackageInstallGate(profileDir, packageName)

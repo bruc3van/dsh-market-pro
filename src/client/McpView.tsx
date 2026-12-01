@@ -44,6 +44,10 @@ import {
 type Filter = 'all' | 'connected' | 'issue' | 'disabled'
 type McpSubTab = 'featured' | 'configured'
 
+function storedCredentialsNote(t: MarketLocale, refs?: readonly string[]): string {
+  return refs?.length ? ' ' + t('mcp.editor.credentialsSaved', { refs: refs.join(', ') }) : ''
+}
+
 /** Translate the controller's fixed reason tokens; pass Host text through. */
 function reasonText(t: MarketLocale, raw: string): string {
   switch (raw) {
@@ -334,7 +338,7 @@ type EditorSubmitState =
   | { readonly status: 'idle' }
   | { readonly status: 'saving' }
   | { readonly status: 'error'; readonly message: string }
-  | { readonly status: 'conflict' }
+  | { readonly status: 'conflict'; readonly storedRefs?: readonly string[] }
 
 type EditorIdleSubmitState = Exclude<EditorSubmitState, { readonly status: 'saving' }>
 
@@ -961,7 +965,8 @@ function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, onClose, onA
     } else {
       setSubmitState({
         status: 'error',
-        message: outcome.conflict ? t('mcp.editor.conflict') : t('mcp.saveFailed', { reason: reasonText(t, outcome.message) }),
+        message: (outcome.conflict ? t('mcp.editor.conflict') : t('mcp.saveFailed', { reason: reasonText(t, outcome.message) }))
+          + storedCredentialsNote(t, outcome.storedRefs),
       })
     }
   }
@@ -1966,7 +1971,7 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
   const liveRow = row === null ? undefined : snapshot.rows.find(item => item.name === row.name)
   const latest = liveRow?.entry
   const deleted = conflict && row !== null && snapshot.settings !== null && latest === undefined
-  const saveError = conflict ? t(deleted ? 'mcp.editor.conflictDeleted' : 'mcp.editor.conflict')
+  const saveError = conflict ? t(deleted ? 'mcp.editor.conflictDeleted' : 'mcp.editor.conflict') + storedCredentialsNote(t, submitState.storedRefs)
     : submitState.status === 'error' ? submitState.message : ''
   const taken = new Set([
     ...snapshot.rows.map(item => item.name),
@@ -2136,9 +2141,9 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
         onClose()
       }
     } else if (outcome.conflict) {
-      setEditorStatus({ status: 'conflict' })
+      setEditorStatus({ status: 'conflict', storedRefs: outcome.storedRefs })
     } else {
-      setEditorStatus({ status: 'error', message: t('mcp.saveFailed', { reason: reasonText(t, outcome.message) }) })
+      setEditorStatus({ status: 'error', message: t('mcp.saveFailed', { reason: reasonText(t, outcome.message) }) + storedCredentialsNote(t, outcome.storedRefs) })
     }
   }
   const retryInstalled = () => {

@@ -627,6 +627,7 @@ export declare const zh: {
     readonly "mcp.editor.add": "添加 MCP 服务器";
     readonly "mcp.editor.edit": "编辑 {name}";
     readonly "mcp.editor.close": "关闭";
+    readonly "mcp.editor.credentialsSaved": "以下凭据已保存：{refs}。";
     readonly "mcp.editor.conflict": "编辑期间 MCP 设置已变更。草稿仍在，请先核对修改，再载入最新配置重新编辑。";
     readonly "mcp.editor.conflictDeleted": "编辑期间此服务器已在别处移除。草稿仍在，你可以复制需要的内容，关闭编辑器，再从「添加 MCP」重新添加。";
     readonly "mcp.editor.reload": "载入最新配置";

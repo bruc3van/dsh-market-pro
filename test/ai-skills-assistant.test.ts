@@ -456,6 +456,19 @@ test('readLiveSessionSkills refuses unscoped root fallback without agent, prefer
   assert.deepEqual(failed.skills, [])
 })
 
+test('partial inventory leaves missing skills unknown', async () => {
+  const tool = createMarketAiSkillsToolDefinition({
+    profile: 'default',
+    readSettings: () => ({ enabled: true, aiAssistantEnabled: true, telemetryEnabled: false }),
+    readInstalledSkills: async () => ({ available: true, complete: false, skills: [] }),
+  }) as { execute: (args: unknown) => Promise<string> }
+  const detail = JSON.parse(await tool.execute({ action: 'detail', id: 'vercel-labs/skills/find-skills' }))
+  assert.equal(detail.installedInventoryComplete, false)
+  assert.equal(detail.items[0].installed, null)
+  const search = JSON.parse(await tool.execute({ action: 'search_featured', query: 'ultra-rare-unmatched-topic-xyz' }))
+  assert.equal(search.broadenSearch.findSkillsInstalled, null)
+})
+
 test('dsh_skills_pro marks installed as unknown (null) and surfaces errors when live inventory is unavailable', async () => {
   const unavailable: LiveSkillsSnapshot = {
     available: false,

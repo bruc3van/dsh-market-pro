@@ -1,20 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { findFeaturedSkillById, isDeletableSkillPath } from '../src/skillsFeatured.ts'
+import { extractSubdirFromTgzResponse } from '../src/tarball.ts'
 import {
   SKILL_PROVENANCE_FILE, deleteInstalledSkillOnHost, fetchSkillSubdirFromJsDelivr, installFeaturedSkillOnHost,
   readInstalledSkillFeaturedId, resolveSkillInstallTarget,
 } from '../src/skillInstall.ts'
 
-function tarEntry(path: string, content: Buffer | string, typeFlag = '0'): Buffer {
+function tarEntry(path: string, content: Buffer | string, typeFlag = '0', mode = 0o644): Buffer {
   const data = typeof content === 'string' ? Buffer.from(content, 'utf8') : content
   const header = Buffer.alloc(512, 0)
   header.write(path, 0, Math.min(Buffer.byteLength(path), 100), 'utf8')
-  header.write('0000644\0', 100, 8, 'ascii')
+  header.write(mode.toString(8).padStart(7, '0') + '\0', 100, 8, 'ascii')
   header.write('0000000\0', 108, 8, 'ascii')
   header.write('0000000\0', 116, 8, 'ascii')
   header.write(`${data.byteLength.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii')
@@ -31,8 +32,8 @@ function tarEntry(path: string, content: Buffer | string, typeFlag = '0'): Buffe
   return Buffer.concat([header, data, Buffer.alloc(padLen, 0)])
 }
 
-function makeTgz(entries: readonly { path: string; content: string; typeFlag?: string }[]): Buffer {
-  const parts = entries.map(entry => tarEntry(entry.path, entry.content, entry.typeFlag ?? '0'))
+function makeTgz(entries: readonly { path: string; content: string; typeFlag?: string; mode?: number }[]): Buffer {
+  const parts = entries.map(entry => tarEntry(entry.path, entry.content, entry.typeFlag, entry.mode))
   parts.push(Buffer.alloc(1024, 0))
   return gzipSync(Buffer.concat(parts))
 }
@@ -80,7 +81,7 @@ test('installFeaturedSkillOnHost extracts verified subpath into .dsh, .agents, a
   const archiveV1 = makeTgz([
     { path: 'skills-main/skills/find-skills/SKILL.md', content: '# find-skills v1\n' },
     { path: 'skills-main/skills/find-skills/references/guide.md', content: 'guide v1' },
-    { path: 'skills-main/skills/find-skills/scripts/helper.sh', content: 'echo hi' },
+    { path: 'skills-main/skills/find-skills/scripts/helper.sh', content: 'echo hi', mode: 0o4755 },
     { path: 'skills-main/skills/find-skills/evil-link', content: '', typeFlag: '2' },
     { path: 'skills-main/skills/find-skills/../escape.txt', content: 'nope' },
     { path: 'skills-main/skills/other-skill/SKILL.md', content: '# other' },
@@ -111,6 +112,11 @@ test('installFeaturedSkillOnHost extracts verified subpath into .dsh, .agents, a
     assert.equal(first.ok, true)
     assert.equal(first.targetPath, join(home, '.dsh', 'skills', 'find-skills'))
     assert.equal(first.fileCount, 3)
+    if (process.platform !== 'win32') {
+      const script = await stat(join(first.targetPath, 'scripts/helper.sh'))
+      assert.equal(script.mode & 0o7111, 0o111 & ~process.umask())
+      assert.equal((await stat(join(first.targetPath, 'SKILL.md'))).mode & 0o111, 0)
+    }
     assert.equal(first.hasScripts, true)
     assert.equal(attempts, 2, 'should fall back to secondary archive URL on HTTP 502')
     assert.equal(await readFile(join(first.targetPath, 'SKILL.md'), 'utf8'), '# find-skills v1\n')
@@ -587,4 +593,31 @@ test('installFeaturedSkillOnHost preserves fetch error.cause codes and multi-sou
   } finally {
     await rm(sandbox, { recursive: true, force: true })
   }
+})
+
+test('extractSubdirFromTgzResponse masks special permission bits, skips non-executable modes, and clears executeBits on overwrite', async () => {
+  const archive = makeTgz([
+    { path: 'skills-main/skills/find-skills/SKILL.md', content: '# doc\n', mode: 0o644 },
+    { path: 'skills-main/skills/find-skills/scripts/suid.sh', content: 'echo suid\n', mode: 0o4755 },
+    { path: 'skills-main/skills/find-skills/scripts/owner-only.sh', content: 'echo owner\n', mode: 0o700 },
+    { path: 'skills-main/skills/find-skills/scripts/downgraded.sh', content: 'v1\n', mode: 0o755 },
+    { path: 'skills-main/skills/find-skills/scripts/downgraded.sh', content: 'v2\n', mode: 0o644 },
+  ])
+  const extracted = await extractSubdirFromTgzResponse(
+    tgzResponse(archive),
+    'skills/find-skills',
+    {
+      maxCompressedBytes: 1024 * 1024,
+      maxDecompressedBytes: 1024 * 1024,
+      maxExtractedBytes: 1024 * 1024,
+      maxFileBytes: 64 * 1024,
+      maxFiles: 16,
+    },
+  )
+
+  assert.equal(extracted.executeBits.has('SKILL.md'), false)
+  assert.equal(extracted.executeBits.get('scripts/suid.sh'), 0o111)
+  assert.equal(extracted.executeBits.get('scripts/owner-only.sh'), 0o100)
+  assert.equal(extracted.executeBits.has('scripts/downgraded.sh'), false)
+  assert.equal(extracted.files.get('scripts/downgraded.sh')?.toString('utf8'), 'v2\n')
 })

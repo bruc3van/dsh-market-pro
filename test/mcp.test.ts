@@ -428,6 +428,20 @@ test('a save stores pending secrets first, and writes nothing when one store fai
   detachSecond()
 })
 
+test('a settings conflict reports credential references already written', async () => {
+  const { hosts } = fakeHosts({ mutate: () => ({ ok: false, error: { code: 'settings-conflict', message: 'stale' } }) })
+  const controller = createMcpController(hosts)
+  const detach = controller.attach()
+  try {
+    await settle()
+    const draft = convertToCredential({ ...emptyDraft(), name: 'gh', command: 'npx', env: [{ key: 'TOKEN', value: 'example' }] },
+      'env.TOKEN', 'GH')
+    assert.deepEqual(await controller.save(draft, undefined), {
+      ok: false, conflict: true, message: 'settings-conflict: stale', storedRefs: ['GH'],
+    })
+  } finally { detach() }
+})
+
 test('a probe result is kept per server', async () => {
   const { hosts } = fakeHosts()
   const controller = createMcpController(hosts, { debounceMs: 1 })

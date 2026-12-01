@@ -166,7 +166,7 @@ export interface McpAdoptNote {
 /** What a save reports back to the editor. */
 export type McpSaveOutcome =
   | { readonly ok: true }
-  | { readonly ok: false; readonly message: string; readonly conflict: boolean }
+  | { readonly ok: false; readonly message: string; readonly conflict: boolean; readonly storedRefs?: readonly string[] }
 
 /** The controller's face. */
 export interface McpController {
@@ -648,6 +648,7 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
       }
     },
     async save(draft, edit) {
+      const storedRefs: string[] = []
       const original = edit?.name
       const report = (outcome: McpSaveOutcome): McpSaveOutcome => {
         if (original === undefined) {
@@ -680,7 +681,7 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
             checkPendingInstallStatus(targetName, state.views?.find(view => view.name === targetName)?.status)
           }
         }
-        return outcome
+        return !outcome.ok && storedRefs.length > 0 ? { ...outcome, storedRefs } : outcome
       }
       const view = state.settings
       if (view === null) return { ok: false, message: 'settings-unavailable', conflict: false }
@@ -698,8 +699,7 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
         return { ok: false, message: 'plaintext-secrets', conflict: false }
       }
       // Secrets first: an entry that names a credential the store does not
-      // hold would land straight in `waiting-credentials`. If a store fails,
-      // nothing is written and the draft stays open.
+      // hold would land straight in `waiting-credentials`. Report completed credential writes if a later step fails.
       const secrets = pendingToStore(draft)
       if (secrets.length > 0) {
         const remote = hosts.credentials()
@@ -708,6 +708,7 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
           try {
             const reply = await remote.set(secret.ref, secret.value)
             if (!reply.ok) return report({ ok: false, message: failure(reply), conflict: false })
+            storedRefs.push(secret.ref)
           } catch (error) {
             return report({ ok: false, message: message(error), conflict: false })
           }

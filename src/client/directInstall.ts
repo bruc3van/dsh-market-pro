@@ -1,3 +1,4 @@
+import { createInstallRequestId } from './installRequestId.ts'
 import { evaluateTargetsCompatibility, type IncompatibleRequirementItem } from '../compatibility.ts'
 import { isInstallSpec, type InstallInfo } from '../installInfo.ts'
 import type { MarketIncompatiblePlugin, MarketInstalledPackage } from '../contract.ts'
@@ -315,7 +316,7 @@ export function createDirectInstaller(
         throw new Error(`${inspection.value.problem}: ${inspection.value.reason}`)
       }
       const specKind = inspection.value.kind
-      requestId = globalThis.crypto.randomUUID() as RequestId
+      requestId = createInstallRequestId() as RequestId
       set({ phase: 'installing', inspectError: undefined })
       try {
         await settle(await api.installBundle(spec, {

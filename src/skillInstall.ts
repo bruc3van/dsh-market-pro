@@ -533,6 +533,7 @@ export async function installFeaturedSkillOnHost(
   const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
   const limits = options.limits ?? DEFAULT_EXTRACT_LIMITS
 
+  let executeBits: ReadonlyMap<string, number> | undefined
   let files: ReadonlyMap<string, Buffer> | undefined
   const attemptErrors: string[] = []
   const recordAttemptError = (msg: string): void => {
@@ -564,6 +565,7 @@ export async function installFeaturedSkillOnHost(
       }
       const extracted = await extractSubdirFromTgzResponse(response, item.path, limits)
       files = extracted.files
+      executeBits = extracted.executeBits
       break
     } catch (error) {
       if (signal.aborted) {
@@ -625,7 +627,7 @@ export async function installFeaturedSkillOnHost(
         throw new Error(`unsafe extracted file path "${relPath}"`)
       }
       await mkdir(dirname(destFile), { recursive: true })
-      await writeFile(destFile, content)
+      await writeFile(destFile, content, { mode: 0o666 | (executeBits?.get(relPath) ?? 0) })
     }
     const provenance = `${JSON.stringify({
       schemaVersion: 1,

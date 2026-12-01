@@ -403,6 +403,7 @@ export interface SubdirExtractLimits {
 }
 
 export interface ExtractedSubdir {
+  readonly executeBits: ReadonlyMap<string, number>
   readonly files: ReadonlyMap<string, Buffer>
   readonly totalBytes: number
 }
@@ -449,6 +450,8 @@ export async function extractSubdirFromTgzResponse(
   const reader = response.body.getReader()
   const gunzip = createGunzip()
   const files = new Map<string, Buffer>()
+  const executeBits = new Map<string, number>()
+  let fileExecuteBits = 0
 
   let compressedBytes = 0
   let decompressedBytes = 0
@@ -482,6 +485,8 @@ export async function extractSubdirFromTgzResponse(
     }
     extractedBytes = nextTotal
     files.set(relPath, bytes)
+    if (fileExecuteBits) executeBits.set(relPath, fileExecuteBits)
+    else executeBits.delete(relPath)
   }
 
   const processDecompressed = (chunk: Buffer): void => {
@@ -539,6 +544,7 @@ export async function extractSubdirFromTgzResponse(
               }
               captureKind = 'file'
               capturePath = candidate
+              fileExecuteBits = parseOctal(header, 100, 108) & 0o111
             }
           }
         }
@@ -669,5 +675,5 @@ export async function extractSubdirFromTgzResponse(
     reader.releaseLock()
   }
 
-  return { files, totalBytes: extractedBytes }
+  return { files, executeBits, totalBytes: extractedBytes }
 }

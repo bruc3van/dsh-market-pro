@@ -185,6 +185,7 @@ export type McpSaveOutcome = {
     readonly ok: false;
     readonly message: string;
     readonly conflict: boolean;
+    readonly storedRefs?: readonly string[];
 };
 /** The controller's face. */
 export interface McpController {

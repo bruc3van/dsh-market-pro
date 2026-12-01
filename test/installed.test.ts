@@ -446,6 +446,36 @@ test('a bundle declaring an ordered list of patch files lists the entries of eve
   }
 })
 
+test('a failed native uninstall restores the selection only if the bundle was enabled', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await makeBundle(profileDir, 'demo-plugin', '- insert: []')
+    const changeSelection = async (name: string, enabled: boolean) => {
+      const manifest = await readManifest(profileDir)
+      const bundles = manifest.dsh!.profile!.bundles!.filter(bundle => bundle !== name)
+      if (enabled) bundles.push(name)
+      manifest.dsh!.profile!.bundles = bundles
+      await writeManifest(profileDir, manifest)
+      return { application: 'applied' }
+    }
+    const market = createInstalledManager({
+      profile: 'web', selfName: 'dsh-market-pro', home, loader: stubLoader([]).loader,
+      pluginManager: () => ({
+        setBundleEnabled: changeSelection,
+        removeBundle: async (name: string) => {
+          await changeSelection(name, false)
+          return { application: 'failed', error: { code: 'bundle-in-use' } }
+        },
+      }) as any,
+    })
+    for (const enabled of [true, false]) {
+      await changeSelection('demo-plugin', enabled)
+      await assert.rejects(market.uninstall('demo-plugin'), /bundle-in-use/)
+      assert.equal((await readManifest(profileDir)).dsh?.profile?.bundles?.includes('demo-plugin'), enabled)
+    }
+  } finally { await rm(home, { recursive: true, force: true }) }
+})
+
 test('bundlePatchFiles follows the Host: a string, an ordered list, or an empty list', () => {
   const of = (patch: unknown) => bundlePatchFiles({ dsh: { bundle: { patch } } } as ProfileManifest)
   assert.deepEqual(of('./a.yml'), ['./a.yml'])

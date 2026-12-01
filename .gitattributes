@@ -6,7 +6,7 @@
 # the full source text, so they are excluded for the same reason.
 src/ export-ignore
 scripts/ export-ignore
-assets/ export-ignore
+assets/screenshots/ export-ignore
 test/ export-ignore
 *.map export-ignore
 build.mjs export-ignore
