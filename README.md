@@ -9,9 +9,9 @@
 
 **面向 Agent 的 DSH 插件、技能与 MCP 市场：30,000+ 已核实插件、100 个精选技能与 200 个精选 MCP 目录，内置 `/market-pro` AI 选型助手、一键批量更新与安装后安全审查。**
 
-中文 | [English](https://github.com/bruc3van/dsh-market-pro/blob/master/README_EN.md) | [官网与全量目录](https://dsh-market-pro.com) | [GitHub](https://github.com/bruc3van/dsh-market-pro) | [npm](https://www.npmjs.com/package/dsh-market-pro)
+中文 | [English](https://github.com/bruc3van/dsh-market-pro/blob/master/README_EN.md) | [官网与全量目录](https://dsh-market-pro.com) | [DSH 市场指南](https://dsh-market-pro.com/guide/dsh-plugin-market/) | [与 dsh-market 对比](https://dsh-market-pro.com/compare/) | [GitHub](https://github.com/bruc3van/dsh-market-pro) | [npm](https://www.npmjs.com/package/dsh-market-pro)
 
-> **DSH Market Pro** is an AI-native plugin, Agent Skills, and MCP marketplace for **DeepSeek Harness (DSH)** — featuring 30,000+ verified plugins, 100 curated skills, 200 curated MCP servers, and the built-in `/market-pro` AI discovery assistant. Browse the full directory online at [dsh-market-pro.com](https://dsh-market-pro.com/en/) or read the [English README](https://github.com/bruc3van/dsh-market-pro/blob/master/README_EN.md).
+> **DSH Market Pro** is an agent-native **DSH plugin market** for **DeepSeek Harness (DSH)** — featuring 30,000+ verified plugins, 100 curated Agent Skills, 200 curated MCP servers, and the built-in `/market-pro` AI discovery assistant. Browse the online directory at [dsh-market-pro.com](https://dsh-market-pro.com/en/), read the [DSH Plugin Market Guide](https://dsh-market-pro.com/en/guide/dsh-plugin-market/), or view the [English README](https://github.com/bruc3van/dsh-market-pro/blob/master/README_EN.md).
 
 DeepSeek Harness（DSH）的 AI 原生第三方插件市场（官网与在线目录：[dsh-market-pro.com](https://dsh-market-pro.com)）。基于每日核实的社区目录 [awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro)（覆盖 30,000+ 社区插件）、内置 100 个精选 Agent 技能与 200 个精选 MCP 目录，不仅让你在一个界面里完成插件浏览与安装、版本更新、精选技能零依赖直装与删除管理、精选 MCP 一键添加、MCP 服务器托管配置与测试连接弹窗诊断、安装后 AI 审查，更直接赋予 **DSH Agent 对话内查市场、选插件、挑技能、配 MCP、给方案与安全安装** 的原生能力——告别人工翻找。
 
