@@ -223,6 +223,31 @@ test('cancellation stops later components even when the current install succeeds
   assert.equal(installer.getSnapshot().queue[1]?.phase, 'idle')
 })
 
+test('a queued install accounts for a cancellation refusal that arrives after the install result', async () => {
+  let finishInstall!: (result: Awaited<ReturnType<InstallHost['installBundle']>>) => void
+  let finishCancel!: (result: Awaited<ReturnType<InstallHost['cancelInstall']>>) => void
+  const calls: string[] = []
+  const installer = createDirectInstaller(() => host({
+    installBundle: spec => {
+      calls.push(spec)
+      if (spec === 'first@1.0.0') return new Promise(resolve => { finishInstall = resolve })
+      return Promise.resolve({ ok: true, value: { application: 'applied' } })
+    },
+    cancelInstall: () => new Promise(resolve => { finishCancel = resolve }),
+  }))
+  const installing = installer.start(['first@1.0.0', 'second@1.0.0'])
+  await new Promise(resolve => setImmediate(resolve))
+  const cancelling = installer.cancel()
+  finishInstall({ ok: true, value: { application: 'applied' } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(installer.getSnapshot().phase, 'cancelling')
+  assert.deepEqual(calls, ['first@1.0.0'])
+  finishCancel({ ok: true, value: { status: 'too-late' } })
+  await Promise.all([installing, cancelling])
+  assert.deepEqual(calls, ['first@1.0.0', 'second@1.0.0'])
+  assert.equal(installer.getSnapshot().phase, 'done')
+})
+
 test('recovery continues the queue without reinstalling the uncertain component', async () => {
   const calls: string[] = []
   const installer = createDirectInstaller(() => host({ installBundle: async spec => {

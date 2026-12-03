@@ -392,7 +392,7 @@ test('list page (MarketSection) and detail view (DirectInstallPanel) propagate i
   }
 })
 
-test('installed view prefers each installed package own local icon and falls back to featured catalog entries', async () => {
+test('installed view renders local and catalog icons and keeps cards visible when refresh fails', async () => {
   resetBundledPreferredJsDelivrHost()
   try {
     const catalog = mockCatalog({ alpha: DATA_SVG_ICON, beta: DATA_PNG_ICON })
@@ -425,9 +425,13 @@ test('installed view prefers each installed package own local icon and falls bac
         heldDown: false,
       },
     ]
+    let reads = 0
+    let failRefresh!: (result: { packages: []; profile: string; error: string }) => void
     const props = {
       ...makeMarketSectionProps(catalog),
-      listInstalled: async () => ({ packages: installedPackages, profile: 'web', error: '' }),
+      listInstalled: async () => ++reads === 2
+        ? new Promise(resolve => { failRefresh = resolve })
+        : { packages: installedPackages, profile: 'web', error: '' },
     }
     const renderer = createTestRenderer()
     renderer.render(React.createElement(MarketSection, props))
@@ -449,6 +453,25 @@ test('installed view prefers each installed package own local icon and falls bac
       DATA_PNG_ICON,
       'installed card without local icon must match featured/subscription catalog icon',
     )
+
+    renderer.flushEffects()
+    const element = React.createElement(MarketSection, props)
+    const panel = () => renderer.render(element)
+    const rows = () => findAll(panel(), node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_installedCard'))
+    const click = (label: string) => findAll(panel(), node => node.type === 'button' && textOf(node) === label)[0]!.props.onClick()
+    click(zh.refresh)
+    assert.equal(reads, 2)
+    assert.equal(rows().length, 2)
+
+    failRefresh({ packages: [], profile: 'web', error: 'inventory unavailable' })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(rows().length, 2)
+    assert.match(textOf(findAll(panel(), node => node.props.role === 'alert')[0]!), /inventory unavailable/)
+
+    click(zh.retry)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(reads, 3)
+    assert.equal(findAll(panel(), node => node.props.role === 'alert').length, 0)
   } finally {
     resetBundledPreferredJsDelivrHost()
   }

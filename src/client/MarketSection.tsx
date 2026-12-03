@@ -86,6 +86,7 @@ export interface SafeMarketSnapshot {
   readonly value: SafeMarketSettings
   /** Wait for the host's persisted catalog preference before loading. */
   readonly settingsReady: boolean
+  readonly settingsReadError?: string
   /** Current instance profile; reviews stay disabled until the Host confirms it. */
   readonly profile: string | null
   /** The market's own version, from the same `describe`; '' until it answers. */
@@ -130,6 +131,7 @@ export interface MarketSectionInjected {
   hooks: { scope: SafeMarketSource }
   /** Persist one marketplace setting field and return the updated snapshot. */
   updateSettings?: (update: SafeMarketSettingsUpdate) => Promise<SafeMarketSettings>
+  retrySettings?: () => Promise<void>
   /** Read the reduced catalog; `force` bypasses the refresh interval. */
   loadCatalog: (force: boolean) => Promise<{ catalog: MarketCatalog | null; stale: boolean; error: string }>
   /** Synchronously read the last cached catalog in this client, if any. */
@@ -211,7 +213,11 @@ export interface HeaderRefreshAction {
 
 type InstalledState =
   | { readonly status: 'loading' }
-  | { readonly status: 'ready'; readonly result: MarketInstalledResult }
+  | {
+      readonly status: 'ready'
+      readonly result: MarketInstalledResult
+      readonly refresh?: { readonly status: 'loading' } | { readonly status: 'error'; readonly message: string }
+    }
   | { readonly status: 'error'; readonly message: string }
 
 type InstalledActionState =
@@ -305,13 +311,21 @@ function useInstalled({ t, active, listInstalled, subscribeInstalledChanges, set
   const load = useCallback((): void => {
     if (!active) return
     const seq = (readSeq.current += 1)
-    setState(previous => (previous.status === 'ready' ? previous : { status: 'loading' }))
+    setState(previous => (previous.status === 'ready' && previous.result.error === ''
+      ? { ...previous, refresh: { status: 'loading' } }
+      : { status: 'loading' }))
+    const reportFailure = (message: string) => {
+      setState(previous => (previous.status === 'ready'
+        ? { ...previous, refresh: { status: 'error', message } }
+        : { status: 'error', message }))
+    }
     void listInstalled().then((result) => {
       if (!mounted.current || seq !== readSeq.current) return
-      applyReady(result)
+      if (result.error === '') applyReady(result)
+      else reportFailure(result.error)
     }, (error: unknown) => {
       if (!mounted.current || seq !== readSeq.current) return
-      setState({ status: 'error', message: error instanceof Error ? error.message : String(error) })
+      reportFailure(error instanceof Error ? error.message : String(error))
     })
   }, [active, listInstalled, applyReady])
 
@@ -385,7 +399,6 @@ function useInstalled({ t, active, listInstalled, subscribeInstalledChanges, set
   }, [])
 
   const reload = useCallback((): void => {
-    setState({ status: 'loading' })
     setAction(previous => (previous.status === 'confirming-uninstall' ? { status: 'idle' } : previous))
     setFeedback({ status: 'none' })
     load()
@@ -852,6 +865,9 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
 }): ReactElement {
   const { state, feedback, reload } = installed
   const installedPackages = state.status === 'ready' && state.result.error === '' ? state.result.packages : []
+  const loadError = state.status === 'ready'
+    ? (state.refresh?.status === 'error' ? state.refresh.message : undefined)
+    : state.status === 'error' ? state.message : undefined
   const catalogByPackage = useMemo(() => {
     if (catalog === null) return new Map<string, MarketPlugin>()
     const candidates = [
@@ -900,11 +916,11 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
           <p className="dsh_market_noticeBody">{t('installed.loading')}</p>
         </div>
       )}
-      {state.status === 'error' && (
-        <p className="dsh_market_status" data-error="true">
-          {t('installed.failed', { reason: state.message })}
+      {loadError !== undefined && (
+        <div className="dsh_market_status" data-error="true">
+          <span role="alert">{t('installed.failed', { reason: loadError })}</span>
           <MarketButton intent="secondary" onClick={reload}>{t('retry')}</MarketButton>
-        </p>
+        </div>
       )}
       {state.status === 'ready' && state.result.error !== '' && (
         <p className="dsh_market_status" data-error="true">{t('installed.failed', { reason: state.result.error })}</p>
@@ -1331,39 +1347,41 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   useLayoutEffect(() => {
     if (appliedUpdateRevision > 0) scrollResultsToTop('instant')
   }, [appliedUpdateRevision])
+  const installedResult = installed.state.status === 'ready' ? installed.state.result : null
+  const installedReadFailed = installed.state.status === 'error'
   useEffect(() => {
-    if (installed.state.status === 'ready') {
-      const names = installed.state.result.error === ''
-        ? [...new Set([...installed.state.result.packages.map(pkg => pkg.packageName), PACKAGE_NAME])]
+    if (installedResult !== null) {
+      const names = installedResult.error === ''
+        ? [...new Set([...installedResult.packages.map(pkg => pkg.packageName), PACKAGE_NAME])]
         : [PACKAGE_NAME]
       onProbeUpdates?.(names)
-    } else if (installed.state.status === 'error') {
+    } else if (installedReadFailed) {
       onProbeUpdates?.([PACKAGE_NAME])
     }
-  }, [installed.state, onProbeUpdates])
+  }, [installedResult, installedReadFailed, onProbeUpdates])
   const installedSelected = category === INSTALLED_FILTER
   const officialSelected = category === OFFICIAL_EXPERIMENTAL_FILTER
   const showOfficialChip = officialState !== null
     && (officialState.status === 'loading'
       || officialState.status === 'error'
       || (officialState.status === 'ready' && officialState.bundles.length > 0))
-  const installedUpdatableCount = installed.state.status === 'ready' && installed.state.result.error === ''
-    ? installed.state.result.packages.filter(item => Boolean(availableUpdates?.[item.packageName])).length
+  const installedUpdatableCount = installedResult?.error === ''
+    ? installedResult.packages.filter(item => Boolean(availableUpdates?.[item.packageName])).length
     : 0
-  const installedIgnoredCount = installed.state.status === 'ready' && installed.state.result.error === ''
-    ? installed.state.result.packages.filter(item => ignoredUpdates?.[item.packageName] !== undefined).length
+  const installedIgnoredCount = installedResult?.error === ''
+    ? installedResult.packages.filter(item => ignoredUpdates?.[item.packageName] !== undefined).length
     : 0
   const batchUpdatableCount = Math.max(installedUpdatableCount, Object.keys(availableUpdates ?? {}).length)
   useEffect(() => {
-    onInstalledPackagesChange?.(installed.state.status === 'ready' && installed.state.result.error === '' ? installed.state.result.packages : [])
-  }, [installed.state, onInstalledPackagesChange])
+    onInstalledPackagesChange?.(installedResult?.error === '' ? installedResult.packages : [])
+  }, [installedResult, onInstalledPackagesChange])
   // Rebuilt only when the installed set itself changes — every enable,
   // disable and uninstall answers with the whole list, so the catalog's
   // "already installed" marks follow those verbs without a second read.
   // Above the market-off early return, where the rules of hooks need it.
   const ownedIndex = useMemo(
-    () => ownedIndexOf(installed.state.status === 'ready' ? installed.state.result.packages : []),
-    [installed.state],
+    () => ownedIndexOf(installedResult?.packages ?? []),
+    [installedResult],
   )
   useEffect(() => { onOwnedIndexChange?.(ownedIndex) }, [ownedIndex, onOwnedIndexChange])
   // The notice's own state, kept apart from the cards': it can be answered
@@ -1491,16 +1509,14 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   }, [catalog, category, filterCategory, compatFilterActive, sort, query, english])
 
   const canRefresh = snapshot.settingsReady && (enabled || installedSelected || officialSelected)
+  const installedRefreshing = installed.state.status === 'loading'
+    || (installed.state.status === 'ready' && installed.state.refresh?.status === 'loading')
   const refreshBusy = enabled
-    ? refreshing
+    ? refreshing || (installedSelected && installedRefreshing)
     : officialSelected
       ? officialState?.status === 'loading'
-      : installed.state.status === 'loading'
-  const refreshDisabled = enabled
-    ? (state.status === 'loading' || refreshing)
-    : officialSelected
-      ? officialState?.status === 'loading'
-      : installed.state.status === 'loading'
+      : installedRefreshing
+  const refreshDisabled = refreshBusy || (enabled && state.status === 'loading')
   const refreshLabel = refreshBusy ? t('refreshing') : t('refresh')
   const dshTag = formatVersionTag(dshVersion)
   const refreshTooltip = officialSelected
@@ -1532,8 +1548,8 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     } else if (installedSelected) {
       installed.reload()
     } else {
-      const names = installed.state.status === 'ready' && installed.state.result.error === ''
-        ? [...new Set([...installed.state.result.packages.map(pkg => pkg.packageName), PACKAGE_NAME])]
+      const names = installedResult?.error === ''
+        ? [...new Set([...installedResult.packages.map(pkg => pkg.packageName), PACKAGE_NAME])]
         : [PACKAGE_NAME]
       onProbeUpdates?.(names)
     }
@@ -1555,7 +1571,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   if (!snapshot.settingsReady) {
     return (
       <div className="dsh_market_page">
-        <MarketLoadingState t={t} mode="settings" />
+        {snapshot.settingsReadError === undefined && <MarketLoadingState t={t} mode="settings" />}
       </div>
     )
   }
@@ -2026,7 +2042,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
 
 /** The Marketplace section. */
 export function MarketSection({
-  useScope, updateSettings, loadCatalog, peekCatalog, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
+  useScope, updateSettings, retrySettings, loadCatalog, peekCatalog, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
   listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, pluginUpdater, batchUninstaller, mcp, close, t,
 }: MarketSectionProps): ReactElement {
   const snapshot = useScope(value => value)
@@ -2507,6 +2523,12 @@ export function MarketSection({
         </p>
       )}
       {starPromptVisible && page !== 'settings' && <StarPromptCard t={t} onSettle={settleStar} />}
+      {snapshot.settingsReadError !== undefined && (page === 'plugins' || page === 'settings') && (
+        <div className="dsh_market_status" data-error="true">
+          <span role="alert">{t('settings.readFailed', { reason: snapshot.settingsReadError })}</span>
+          {retrySettings && <MarketButton intent="secondary" onClick={() => { void retrySettings() }}>{t('retry')}</MarketButton>}
+        </div>
+      )}
       {/* The Plugins panel stays mounted across tab switches: unmounting it
           would drop the search/filter state and re-pull the catalog on every
           return. The Skills panel remounts per visit, so each visit re-reads

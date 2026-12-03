@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { Context } from '@deepseek-ai/cordis'
 import type { PluginUpdateResult, PluginVersion, PluginVersionList } from '@deepseek-ai/dsh-api-remotes/client'
 import { createClientCatalogCache } from '../src/client/catalogCache.ts'
 import { createDirectInstaller, type InstallHost } from '../src/client/directInstall.ts'
@@ -11,6 +13,8 @@ import { createMarketAiMcpToolDefinition, type MarketAiMcpToolDeps } from '../sr
 import { buildMarketSkillContent } from '../src/aiSkill.ts'
 import type { MarketCatalog } from '../src/contract.ts'
 import type { ManagedMcpInspection } from '../src/mcp.ts'
+import { en, type SafeMarketLocaleKey } from '../src/client/locales.ts'
+import { createTestRenderer, findAll, loadClientBundle, textOf } from './support/react-test-harness.ts'
 
 const ok = <T>(value: T) => ({ ok: true as const, value })
 
@@ -172,9 +176,11 @@ test('ClientCatalogCache explicit state transitions handle fresh reuse, invalida
   let clock = Date.parse('2026-11-22T00:00:00.000Z')
   let calls = 0
   let shouldFail = false
+  let hostHasCatalog = true
   const cache = createClientCatalogCache(async () => {
     calls += 1
     if (shouldFail) throw new Error('offline')
+    if (!hostHasCatalog) return { catalog: null, stale: false, error: 'mirror unreachable' }
     return { catalog: makeCatalog(new Date(clock).toISOString()), stale: false, error: '' }
   }, () => clock)
 
@@ -198,11 +204,143 @@ test('ClientCatalogCache explicit state transitions handle fresh reuse, invalida
   assert.equal(degraded.stale, true)
   assert.equal(degraded.catalog, first.catalog)
   assert.equal(degraded.error, 'offline')
+
+  // A restarted Host may reply successfully at the RPC level with no catalog of its own.
+  shouldFail = false
+  hostHasCatalog = false
+  assert.deepEqual(await cache.load(true), { catalog: first.catalog, stale: true, error: 'mirror unreachable' })
+  assert.equal(cache.peek()?.stale, true)
+  hostHasCatalog = true
+  assert.equal((await cache.load(false)).stale, false)
+  assert.equal(calls, 4)
+})
+
+test('Market retries an initial settings failure before loading the online catalog', async (t) => {
+  const { apply, MarketSection } = await loadClientBundle(`
+    export { apply } from './src/client/index.ts'
+    export { MarketSection } from './src/client/MarketSection.tsx'
+  `)
+  const ctx = new Context()
+  const translate = (key: SafeMarketLocaleKey, params?: { reason?: string }) => en[key].replace('{reason}', params?.reason ?? '')
+  const settings = { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false }
+  let settingsReads = 0
+  let catalogReads = 0
+  let resolveRetry!: (result: { ok: true; value: typeof settings }) => void
+  let injectMain!: () => Record<string, unknown>
+  t.mock.method(console, 'error', () => {})
+  ctx.provide('locale', { bind: () => translate, register: () => () => {} })
+  ctx.provide('slots', {
+    inject: (_name: string, register: () => () => void) => register(),
+    register: (slot: { name: string; inject: () => Record<string, unknown> }) => {
+      if (slot.name === 'main') injectMain = slot.inject
+      return () => {}
+    },
+  })
+  ctx.provide('layout', { selectPanel: () => {} })
+  ctx.provide('remote', { $mount: async () => () => {}, $on: () => () => {} })
+  ctx.provide('remote.dshMarketPro', {
+    getSettings: () => ++settingsReads === 1
+      ? Promise.resolve({ ok: false, error: { code: 'unavailable', message: 'settings offline' } })
+      : new Promise(resolve => { resolveRetry = resolve }),
+    describe: async () => ok({ profile: 'web', version: '1.21.7' }),
+    getCatalog: async () => {
+      catalogReads += 1
+      return ok({ catalog: makeCatalog('2026-11-22T00:00:00.000Z'), stale: false, error: '' })
+    },
+    listInstalled: async () => ok({ packages: [], profile: 'web', error: '' }),
+  })
+  const ready = { phase: 'ready', byId: {}, items: [] }
+  const list = { getSnapshot: () => ready, subscribe: () => () => {} }
+  ctx.provide('workspaces', { list })
+  ctx.provide('sessions', { list })
+  ctx.provide('uiWorkspace', {})
+
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const testWindow = Object.assign(new EventTarget(), { setInterval: () => 0, clearInterval: () => {} })
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: testWindow })
+  const plugin = ctx.plugin((scope: Context) => apply(scope))
+  try {
+    await plugin.await()
+    const main = injectMain()
+    const element = createElement(MarketSection, {
+      ...main,
+      useScope: (select: (snapshot: unknown) => unknown) => select((main.hooks as { scope: { getSnapshot: () => unknown } }).scope.getSnapshot()),
+      t: translate,
+    })
+    const renderer = createTestRenderer()
+    const failed = renderer.render(element)
+    renderer.flushEffects()
+    assert.match(textOf(findAll(failed, node => node.props.role === 'alert')[0]!), /settings offline/)
+    assert.equal(catalogReads, 0)
+
+    findAll(failed, node => node.type === 'button' && textOf(node) === en.retry)[0]!.props.onClick()
+    assert.equal(settingsReads, 2)
+    assert.equal(findAll(renderer.render(element), node => node.props.role === 'alert').length, 0)
+    assert.equal(catalogReads, 0)
+
+    const finishOlderRead = resolveRetry
+    ctx.emit('connection/reset')
+    assert.equal(settingsReads, 3)
+    resolveRetry(ok(settings))
+    finishOlderRead(ok({ ...settings, enabled: false }))
+    await new Promise(resolve => setImmediate(resolve))
+    renderer.render(element)
+    renderer.flushEffects()
+    assert.equal(catalogReads, 1)
+  } finally {
+    await plugin.dispose()
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+})
+
+test('Skills picker keeps the install target exclusive and reports directory selection errors', async () => {
+  const { SkillsView } = await loadClientBundle("export { SkillsView } from './src/client/SkillsView.tsx'")
+  let failPick!: (error: Error) => void
+  let installCalls = 0
+  let agentCalls = 0
+  const renderer = createTestRenderer()
+  const element = createElement(SkillsView, {
+    t: (key: SafeMarketLocaleKey, params?: { reason?: string }) => en[key].replace('{reason}', params?.reason ?? ''),
+    skillsSession: { getSnapshot: () => 'ready', subscribe: () => () => {} },
+    listSkills: async () => ({ skills: [], cwd: '/workspace/old', complete: true, error: '' }),
+    canOpenFolder: async () => false,
+    openFolder: async () => {},
+    pickProjectDir: () => new Promise((_, reject) => { failPick = reject }),
+    installFeaturedSkill: async () => { installCalls += 1 },
+    onAskAiInstall: async () => { agentCalls += 1; return false },
+  })
+  const button = (key: SafeMarketLocaleKey) => findAll(renderer.render(element), node =>
+    node.type === 'button' && textOf(node) === en[key]).at(-1)!
+
+  renderer.render(element)
+  renderer.flushEffects()
+  await new Promise(resolve => setImmediate(resolve))
+  button('direct.install').props.onClick()
+  const projectRadio = findAll(renderer.render(element), node => node.type === 'input' && node.props.value === 'project-dsh')[0]!
+  projectRadio.props.onChange()
+  button('skills.featured.chooseProjectDir').props.onClick()
+
+  const install = button('skills.featured.installNow')
+  const ask = button('skills.featured.askAi')
+  assert.equal(install.props.disabled, true)
+  assert.equal(ask.props.disabled, true)
+  install.props.onClick()
+  ask.props.onClick()
+  assert.equal(installCalls, 0)
+  assert.equal(agentCalls, 0)
+
+  failPick(new Error('permission denied'))
+  await new Promise(resolve => setImmediate(resolve))
+  const errors = findAll(renderer.render(element), node => node.props['data-error'] === 'true').map(textOf)
+  assert.ok(errors.includes('Could not choose a project directory: permission denied'))
+  assert.equal(button('skills.featured.chooseProjectDir').props.disabled, false)
 })
 
 test('dsh_market_pro emits explicit machine-readable status, outcome, and nextStep for Agent workflows', async () => {
   const catalog = makeCatalog('2026-11-22T00:00:00.000Z')
   let updateApp: 'applied' | 'restart-required' | 'failed' = 'failed'
+  let versions: PluginVersion[] = [{ version: '2.0.0', prerelease: false, bundle: true }]
   const manager: HostPluginManagerUpdateFace = {
     listBundles: async () => [
       { name: 'alpha', version: '1.0.0', installed: true, update: 'registry' },
@@ -211,7 +349,7 @@ test('dsh_market_pro emits explicit machine-readable status, outcome, and nextSt
       status: 'listed',
       installed: '1.0.0',
       registry: 'https://registry.npmjs.org/',
-      versions: [{ version: '2.0.0', prerelease: false, bundle: true }],
+      versions,
     }),
     updateBundle: async (name, to) => ({
       from: '1.0.0',
@@ -236,11 +374,25 @@ test('dsh_market_pro emits explicit machine-readable status, outcome, and nextSt
   assert.equal(checked.status, 'updates-available')
   assert.match(checked.nextStep, /update_plugins/)
 
+  const missing = JSON.parse(await exec({ action: 'check_updates', target: 'missing' }))
+  assert.equal(missing.status, 'nothing-to-check')
+  assert.deepEqual(missing.notFound, ['missing'])
+
+  const mixedCheck = JSON.parse(await exec({ action: 'check_updates', targets: ['alpha', 'missing'] }))
+  assert.equal(mixedCheck.status, 'updates-available')
+  assert.deepEqual(mixedCheck.notFound, ['missing'])
+  assert.match(mixedCheck.nextStep, /notFound/)
+
   // All failed must explicitly report outcome: 'failed' (never mislead the agent via updated: true alone).
-  const allFailed = JSON.parse(await exec({ action: 'update_plugins', updates: [{ packageName: 'alpha', version: '2.0.0' }] }))
+  const allFailed = JSON.parse(await exec({ action: 'update_plugins', updates: [
+    { packageName: 'alpha', version: '2.0.0' },
+    { packageName: 'missing', version: '2.0.0' },
+  ] }))
   assert.equal(allFailed.outcome, 'failed')
   assert.equal(allFailed.updated, true)
   assert.match(allFailed.nextStep, /no plugins were updated/i)
+  assert.equal(allFailed.unavailable[0].packageName, 'missing')
+  assert.match(allFailed.nextStep, /unavailable confirmed versions/)
 
   updateApp = 'restart-required'
   const needsRestart = JSON.parse(await exec({ action: 'update_plugins', updates: [{ packageName: 'alpha', version: '2.0.0' }] }))
@@ -252,6 +404,20 @@ test('dsh_market_pro emits explicit machine-readable status, outcome, and nextSt
   const applied = JSON.parse(await exec({ action: 'update_plugins', updates: [{ packageName: 'alpha', version: '2.0.0' }] }))
   assert.equal(applied.outcome, 'applied')
   assert.equal(applied.restartRequired, false)
+
+  const partiallyUnavailable = JSON.parse(await exec({ action: 'update_plugins', updates: [
+    { packageName: 'alpha', version: '2.0.0' },
+    { packageName: 'missing', version: '2.0.0' },
+  ] }))
+  assert.equal(partiallyUnavailable.outcome, 'partial-failure')
+  assert.equal(partiallyUnavailable.summary.applied, 1)
+  assert.equal(partiallyUnavailable.unavailable[0].packageName, 'missing')
+  assert.match(partiallyUnavailable.nextStep, /unavailable confirmed versions/)
+
+  versions = []
+  const current = JSON.parse(await exec({ action: 'check_updates', target: 'alpha' }))
+  assert.equal(current.status, 'up-to-date')
+  assert.equal(current.upToDateCount, 1)
 
   // Partial check failure alongside available updates mentions errors in nextStep.
   const partialManager: HostPluginManagerUpdateFace = {

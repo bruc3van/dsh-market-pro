@@ -191,7 +191,7 @@ export function createDirectInstaller(
 ) {
   let state: DirectState = IDLE_DIRECT_STATE
   let requestId: RequestId
-  let stopped = false
+  let cancellation: { status: 'none' } | { status: 'requested'; decision: Promise<void> } | { status: 'accepted' } = { status: 'none' }
   let runOptions: RunOptions = DEFAULT_RUN_OPTIONS
   const listeners = new Set<() => void>()
   const set = (patch: Partial<DirectState>) => {
@@ -205,7 +205,6 @@ export function createDirectInstaller(
     for (const fn of listeners) fn()
   }
   const manager = () => { const value = host(); if (!value) throw new Error('Plugin installation is unavailable in this host.'); return value }
-  const cancelling = () => state.phase === 'cancelling'
   const busy = () => ['checking', 'installing', 'cancelling', 'unknown'].includes(state.phase)
   const settle = async (result: Awaited<ReturnType<InstallHost['installBundle']>>, specKind?: string) => {
     if (!result.ok) { set({ phase: 'unknown', recovering: false, message: result.error.message }); return }
@@ -249,7 +248,7 @@ export function createDirectInstaller(
         ...(value.packageResult?.exitCode !== undefined ? { exitCode: value.packageResult.exitCode } : {}),
       })
     }
-    if (!stopped && (value.application === 'applied' || value.application === 'restart-required')) {
+    if (cancellation.status === 'none' && (value.application === 'applied' || value.application === 'restart-required')) {
       const next = state.queue.find(entry => entry.phase === 'idle')
       if (next) await run(next.spec, [], undefined, runOptions)
     }
@@ -319,14 +318,20 @@ export function createDirectInstaller(
       requestId = createInstallRequestId() as RequestId
       set({ phase: 'installing', inspectError: undefined })
       try {
-        await settle(await api.installBundle(spec, {
+        const result = await api.installBundle(spec, {
           requestId,
           registry: inspection.value.registry,
           enabled: options.enabled,
           ...(options.saveExact ? { saveExact: true } : {}),
           ...(builds.length ? { approvedBuilds: builds } : {}),
-        }), specKind)
-      } catch (error) { set({ phase: 'unknown', recovering: false, message: String(error) }) }
+        })
+        // Decide whether to advance only after the Host answers a concurrent cancellation.
+        if (cancellation.status === 'requested') await cancellation.decision
+        await settle(result, specKind)
+      } catch (error) {
+        if (cancellation.status === 'requested') await cancellation.decision
+        set({ phase: 'unknown', recovering: false, message: String(error) })
+      }
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error)
       const resolvedInspectError = inspectError ?? { problem: 'unknown', reason: errMsg }
@@ -348,14 +353,14 @@ export function createDirectInstaller(
       if (busy()) return
       const specs = [...new Set(typeof input === 'string' ? [input] : input)]
       if (!specs.length || specs.some(spec => !isInstallSpec(spec))) return
-      stopped = false
+      cancellation = { status: 'none' }
       const queue = specs.map(spec => ({ spec, phase: 'idle' as const, message: '' }))
       await run(specs[0]!, [], queue, { origin: 'catalog', enabled: true })
     },
     async startManual(rawSpec: string, options: ManualInstallOptions = {}) {
       if (busy()) return
       const trimmed = rawSpec.trim()
-      stopped = false
+      cancellation = { status: 'none' }
       const opts: RunOptions = {
         origin: 'manual',
         registry: options.registry,
@@ -389,7 +394,7 @@ export function createDirectInstaller(
     reset() {
       if (!busy()) {
         requestId = undefined
-        stopped = false
+        cancellation = { status: 'none' }
         runOptions = DEFAULT_RUN_OPTIONS
         set(IDLE_DIRECT_STATE)
       }
@@ -399,25 +404,25 @@ export function createDirectInstaller(
     },
     async cancel() {
       if (!requestId || state.phase !== 'installing') return
-      stopped = true
       const cancellingRequest = requestId
+      const decision = Promise.resolve().then(async () => {
+        let message: string
+        try {
+          const result = await manager().cancelInstall(cancellingRequest)
+          if (result.ok && result.value.status === 'cancelled') {
+            cancellation = { status: 'accepted' }
+            return
+          }
+          message = result.ok ? result.value.status : result.error.message
+        } catch (error) {
+          message = String(error)
+        }
+        cancellation = { status: 'none' }
+        set({ phase: 'installing', message })
+      })
+      cancellation = { status: 'requested', decision }
       set({ phase: 'cancelling' })
-      try {
-        const result = await manager().cancelInstall(cancellingRequest)
-        if (requestId !== cancellingRequest || !cancelling()) return
-        if (!result.ok) {
-          stopped = false
-          set({ phase: 'installing', message: result.error.message })
-        } else if (cancelling() && result.value.status !== 'cancelled') {
-          stopped = false
-          set({ phase: 'installing', message: result.value.status })
-        }
-      } catch (e) {
-        if (requestId === cancellingRequest && cancelling()) {
-          stopped = false
-          set({ phase: 'installing', message: String(e) })
-        }
-      }
+      await decision
     },
     async recover() {
       if (!requestId || state.phase !== 'unknown' || state.recovering) return

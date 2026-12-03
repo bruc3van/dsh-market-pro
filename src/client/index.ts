@@ -211,6 +211,7 @@ export function apply(ctx: ClientContext): void {
   const scope = createMarketStore({
     value: defaultSettings(),
     settingsReady: false,
+    settingsReadError: undefined as string | undefined,
     profile: null as string | null,
     version: '',
     dshVersion: '',
@@ -249,16 +250,20 @@ export function apply(ctx: ClientContext): void {
     const remote = market
     if (remote === undefined) return
     const generation = ++settingsGeneration
+    if (scope.getSnapshot().settingsReadError !== undefined) {
+      scope.set({ ...scope.getSnapshot(), settingsReadError: undefined })
+    }
     try {
       const result = await remote.getSettings()
       if (market !== remote || generation !== settingsGeneration) return
-      if (!result.ok) {
-        reportError('settings read', result.error)
-        return
-      }
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
       scope.set({ ...scope.getSnapshot(), value: result.value, settingsReady: true })
     } catch (error) {
-      if (market === remote && generation === settingsGeneration) reportError('settings read', error)
+      if (market !== remote || generation !== settingsGeneration) return
+      reportError('settings read', error)
+      if (!scope.getSnapshot().settingsReady) {
+        scope.set({ ...scope.getSnapshot(), settingsReadError: error instanceof Error ? error.message : String(error) })
+      }
     }
   }
 
@@ -269,7 +274,7 @@ export function apply(ctx: ClientContext): void {
     const result = await remote.updateSettings(update)
     if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
     if (market === remote && generation === settingsGeneration) {
-      scope.set({ ...scope.getSnapshot(), value: result.value, settingsReady: true })
+      scope.set({ ...scope.getSnapshot(), value: result.value, settingsReady: true, settingsReadError: undefined })
     }
     if (update.field === 'aiAssistantEnabled') refreshSkills()
     if (update.field === 'enabled' && !result.value.enabled) catalogCache.invalidate()
@@ -742,6 +747,7 @@ export function apply(ctx: ClientContext): void {
   const injectMarket = (): MarketSectionInjected => ({
     hooks: { scope },
     updateSettings,
+    retrySettings: loadSettings,
     directInstaller,
     officialBundles,
     pluginUpdater,

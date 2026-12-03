@@ -188,10 +188,10 @@ export function DirectoryBrowserPanel({ controller, ownerId, t }: {
                   : t('workspace.browser.loadFailed', { reason: state.error })}
               </p>
               <div className="dsh_market_dirErrorActions">
-                <MarketButton intent="secondary" onClick={() => { void controller.browse(state.currentPath || undefined) }}>
+                <MarketButton intent="secondary" disabled={busy} onClick={() => { void controller.browse(state.currentPath || undefined) }}>
                   {t('retry')}
                 </MarketButton>
-                <MarketButton intent="secondary" onClick={() => { void controller.browse(undefined) }}>
+                <MarketButton intent="secondary" disabled={busy} onClick={() => { void controller.browse(undefined) }}>
                   {t('workspace.browser.home')}
                 </MarketButton>
               </div>

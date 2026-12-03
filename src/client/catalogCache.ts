@@ -92,20 +92,25 @@ export function createClientCatalogCache(
       if (!force && isFresh() && cache.status === 'fresh') return cache.result
       if (flight.status === 'loading' && (!force || flight.force)) return await flight.promise
       const seq = ++generation
+      const staleFallback = (error: string): MarketCatalogResult | null => {
+        const catalog = currentCached()?.catalog ?? null
+        if (catalog === null) return null
+        const result = { catalog, stale: true, error }
+        if (seq === generation) cache = { status: 'invalidated', result }
+        return result
+      }
       const promise = (async (): Promise<MarketCatalogResult> => {
         try {
           const result = await fetchCatalog(force)
-          if (seq === generation && result.catalog !== null) {
+          if (result.catalog === null) return staleFallback(result.error) ?? result
+          if (seq === generation) {
             cache = { status: 'fresh', result, cachedAt: now() }
           }
           return result
         } catch (error) {
-          const fallback = currentCached()
-          if (fallback !== null && fallback.catalog !== null) {
-            const message = error instanceof Error ? error.message : String(error)
-            return { catalog: fallback.catalog, stale: true, error: message }
-          }
-          throw error
+          const fallback = staleFallback(error instanceof Error ? error.message : String(error))
+          if (fallback === null) throw error
+          return fallback
         } finally {
           if (flight.status === 'loading' && flight.seq === seq) {
             flight = { status: 'idle' }

@@ -710,7 +710,7 @@ async function requestPluginUpdateApproval(
 }
 
 /** Explicit machine-readable outcome of `check_updates` for Agent branching. */
-export type MarketCheckUpdatesStatus = 'unavailable' | 'updates-available' | 'up-to-date' | 'check-failed'
+export type MarketCheckUpdatesStatus = 'unavailable' | 'updates-available' | 'up-to-date' | 'check-failed' | 'nothing-to-check'
 
 /** Explicit machine-readable outcome of `update_plugins` for Agent branching. */
 export type MarketUpdatePluginsOutcome =
@@ -881,7 +881,9 @@ function formatInstallDiagnostics(value: {
 function checkUpdatesMeta(report: {
   readonly available: boolean
   readonly updatableCount: number
+  readonly upToDateCount: number
   readonly errorCount: number
+  readonly uncheckedCount: number
 }): { readonly status: MarketCheckUpdatesStatus; readonly nextStep: string } {
   if (!report.available) {
     return {
@@ -889,23 +891,30 @@ function checkUpdatesMeta(report: {
       nextStep: 'Inform the user that Host plugin updates require DSH >= 0.2.2-rc.1.',
     }
   }
+  const unchecked = report.uncheckedCount > 0 ? ' Report any entries in notFound and notUpdatable.' : ''
   if (report.updatableCount > 0) {
     return {
       status: 'updates-available',
-      nextStep: report.errorCount > 0
-        ? 'Present the updatable plugins (installed -> latest), mention the failed checks in errors, and ask for explicit user confirmation before calling update_plugins with the exact confirmed { packageName, version } pairs.'
-        : 'Present the updatable plugins (installed -> latest) and ask for explicit user confirmation before calling update_plugins with the exact confirmed { packageName, version } pairs.',
+      nextStep: 'Present the updatable plugins (installed -> latest).'
+        + (report.errorCount > 0 ? ' Mention the failed checks in errors.' : '') + unchecked
+        + ' Ask for explicit user confirmation before calling update_plugins with the exact confirmed { packageName, version } pairs.',
     }
   }
   if (report.errorCount > 0) {
     return {
       status: 'check-failed',
-      nextStep: 'Report the update-check errors to the user without modifying any plugins.',
+      nextStep: 'Report the update-check errors to the user without modifying any plugins.' + unchecked,
+    }
+  }
+  if (report.upToDateCount === 0) {
+    return {
+      status: 'nothing-to-check',
+      nextStep: 'Tell the user there were no eligible installed plugins to check for updates.' + unchecked,
     }
   }
   return {
     status: 'up-to-date',
-    nextStep: 'Tell the user all checked updatable plugins are already on their latest compatible versions.',
+    nextStep: 'Tell the user the checked plugins have no compatible updates.' + unchecked,
   }
 }
 
@@ -913,22 +922,23 @@ function updatePluginsMeta(summary: {
   readonly succeeded: number
   readonly failed: number
   readonly skipped: number
+  readonly unavailable: number
   readonly restartRequired: boolean
 }): { readonly outcome: MarketUpdatePluginsOutcome; readonly nextStep: string } {
   if (summary.succeeded === 0) {
     return {
       outcome: 'failed',
-      nextStep: summary.restartRequired
-        ? 'Report that no plugins were updated, share each failure, rollback, and selection restoration status, and ask the user to restart DSH before retrying.'
-        : 'Report that no plugins were updated and share each failure, rollback, and selection restoration status without retrying automatically.',
+      nextStep: 'Report that no plugins were updated and share each failure, rollback, and selection restoration status.'
+        + (summary.unavailable > 0 ? ' List any unavailable confirmed versions.' : '')
+        + (summary.restartRequired ? ' Ask the user to restart DSH before retrying.' : ' Do not retry automatically.'),
     }
   }
-  if (summary.failed > 0 || summary.skipped > 0) {
+  if (summary.failed > 0 || summary.skipped > 0 || summary.unavailable > 0) {
     return {
       outcome: 'partial-failure',
       nextStep: summary.restartRequired
-        ? 'Summarize succeeded, failed, and skipped plugins (with rollback and selection restoration status), and remind the user to restart DSH for pending changes to take effect.'
-        : 'Summarize succeeded, failed, and skipped plugins with their errors, rollback, and selection restoration status.',
+        ? 'Summarize the update results and any unavailable confirmed versions, including rollback and selection restoration status. Remind the user to restart DSH for pending changes to take effect.'
+        : 'Summarize the update results and any unavailable confirmed versions, including errors, rollback, and selection restoration status.',
     }
   }
   if (summary.restartRequired) {
@@ -1111,7 +1121,9 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         const meta = checkUpdatesMeta({
           available: report.available,
           updatableCount: report.updatable.length,
+          upToDateCount: report.upToDateCount,
           errorCount: report.errors.length,
+          uncheckedCount: report.notFound.length + report.notUpdatable.length,
         })
         return JSON.stringify({
           status: meta.status,
@@ -1255,7 +1267,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         }
         const needsRestart = hotUpdatesBlocked || restartRequired > 0 || restoreRestartRequired > 0
         const succeeded = applied + restartRequired
-        const meta = updatePluginsMeta({ succeeded, failed, skipped, restartRequired: needsRestart })
+        const meta = updatePluginsMeta({ succeeded, failed, skipped, unavailable: resolved.unavailable.length, restartRequired: needsRestart })
         return JSON.stringify({
           outcome: meta.outcome,
           updated: true,

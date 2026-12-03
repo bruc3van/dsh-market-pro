@@ -89,10 +89,12 @@ export function createDirectoryBrowser(navigation: DirectoryPickerNavigation): D
   let state: DirectoryBrowserState = { ...CLOSED_STATE, canCreate: typeof navigation.createDirectory === 'function' }
   const listeners = new Set<() => void>()
   let mode: 'unknown' | 'browse' = 'unknown'
-  let pending: {
-    promise: Promise<string | null>
+  interface DirectoryPick {
+    ownerId: string | null
     resolve: (path: string | null) => void
-  } | null = null
+    reject: (error: unknown) => void
+  }
+  let pending: DirectoryPick | null = null
   let listController: AbortController | null = null
   let listSeq = 0
   let sessionSeq = 0
@@ -118,6 +120,7 @@ export function createDirectoryBrowser(navigation: DirectoryPickerNavigation): D
   }
 
   const browse = async (path?: string): Promise<void> => {
+    if (!state.open || state.creating) return
     const list = navigation.listDirectory
     if (typeof list !== 'function') {
       emit({ ...state, loading: false, error: 'directory browsing is unavailable on this host' })
@@ -161,35 +164,47 @@ export function createDirectoryBrowser(navigation: DirectoryPickerNavigation): D
     }
   }
 
-  const openModal = (ownerId?: string): Promise<string | null> => {
-    if (pending !== null) return pending.promise
-    sessionSeq += 1
-    let resolve!: (path: string | null) => void
-    const promise = new Promise<string | null>((res) => { resolve = res })
-    pending = { promise, resolve }
+  const openModal = (ownerId: string | null): void => {
     emit({
       ...CLOSED_STATE,
       open: true,
-      ownerId: ownerId ?? null,
+      ownerId,
       loading: true,
       canCreate: typeof navigation.createDirectory === 'function',
     })
     void browse(undefined)
-    return promise
   }
 
-  const pick = async (ownerId?: string): Promise<string | null> => {
+  const runPick = async (active: DirectoryPick): Promise<void> => {
     const canBrowse = typeof navigation.listDirectory === 'function'
-    if (mode === 'browse' && canBrowse) return await openModal(ownerId)
+    if (mode === 'browse' && canBrowse) {
+      openModal(active.ownerId)
+      return
+    }
     try {
-      return await navigation.pickDirectory()
+      const value = await navigation.pickDirectory()
+      if (pending !== active) return
+      pending = null
+      active.resolve(value)
     } catch (error) {
+      if (pending !== active) return
       if (canBrowse && isBrowseDirectoryPickerError(error)) {
         mode = 'browse'
-        return await openModal(ownerId)
+        openModal(active.ownerId)
+      } else {
+        pending = null
+        active.reject(error)
       }
-      throw error
     }
+  }
+
+  const pick = (ownerId?: string): Promise<string | null> => {
+    // A selection belongs to the action that opened the picker, even on the same surface.
+    if (pending !== null) return Promise.resolve(null)
+    return new Promise((resolve, reject) => {
+      pending = { ownerId: ownerId ?? null, resolve, reject }
+      void runPick(pending)
+    })
   }
 
   const createFolder = async (rawName: string): Promise<boolean> => {
@@ -238,12 +253,11 @@ export function createDirectoryBrowser(navigation: DirectoryPickerNavigation): D
       closeWith(selected)
     },
     cancel: (ownerId?: string) => {
-      if (ownerId !== undefined && state.ownerId !== ownerId) return
+      if (ownerId !== undefined && pending?.ownerId !== ownerId) return
       if (state.open || pending !== null) closeWith(null)
     },
     reset: () => {
       mode = 'unknown'
-      sessionSeq += 1
       if (state.open || pending !== null) closeWith(null)
     },
   }

@@ -889,8 +889,7 @@ function FeaturedSkillModal({
   const [scope, setScope] = useState<FeaturedSkillInstallScope>('user-dsh')
   const [projectDir, setProjectDir] = useState(defaultProjectDir)
   const projectDirDirtyRef = useRef(false)
-  const [pickingDir, setPickingDir] = useState(false)
-  const [asking, setAsking] = useState(false)
+  const [targetAction, setTargetAction] = useState<'idle' | 'picking' | 'asking'>('idle')
   const [installState, setInstallState] = useState<DirectSkillInstallState>({ status: 'idle' })
   const abortRef = useRef<AbortController | null>(null)
   const mounted = useRef(true)
@@ -908,35 +907,42 @@ function FeaturedSkillModal({
   }, [defaultProjectDir, projectDir])
 
   const installing = installState.status === 'installing'
+  const asking = targetAction === 'asking'
+  const busy = installing || targetAction !== 'idle'
   const installsCompact = formatSkillInstalls(item.installs)
 
   const handleClose = () => {
-    if (installing) return
+    if (busy) return
     onClose()
   }
 
   const changeScope = (next: FeaturedSkillInstallScope) => {
-    if (installing) return
+    if (busy) return
     setScope(next)
     setInstallState(current => (current.status === 'exists' || current.status === 'error' ? { status: 'idle' } : current))
   }
 
   const pickProjectFolder = async () => {
-    if (!onPickProjectDir || pickingDir || installing) return
-    setPickingDir(true)
+    if (!onPickProjectDir || busy) return
+    setTargetAction('picking')
     try {
       const picked = await onPickProjectDir()
       if (!mounted.current || picked === null || picked.trim() === '') return
       projectDirDirtyRef.current = true
       setProjectDir(picked.trim())
       setInstallState(current => (current.status === 'exists' || current.status === 'error' ? { status: 'idle' } : current))
+    } catch (error) {
+      if (mounted.current) setInstallState({
+        status: 'error',
+        message: t('skills.featured.projectDirPickFailed', { reason: error instanceof Error ? error.message : String(error) }),
+      })
     } finally {
-      if (mounted.current) setPickingDir(false)
+      if (mounted.current) setTargetAction('idle')
     }
   }
 
   const runDirectInstall = async (overwrite: boolean) => {
-    if (!onDirectInstall || installing) return
+    if (!onDirectInstall || busy || abortRef.current !== null) return
     if (scope === 'project-dsh' && projectDir.trim() === '') {
       setInstallState({ status: 'error', message: t('skills.featured.projectDirRequired') })
       return
@@ -978,8 +984,8 @@ function FeaturedSkillModal({
   }
 
   const askAi = async () => {
-    if (!onAskAiInstall || asking || aiInstallBusy || installing) return
-    setAsking(true)
+    if (!onAskAiInstall || busy || aiInstallBusy) return
+    setTargetAction('asking')
     try {
       const ok = await onAskAiInstall(item, {
         scope,
@@ -987,7 +993,7 @@ function FeaturedSkillModal({
       })
       if (ok && mounted.current) onClose()
     } finally {
-      if (mounted.current) setAsking(false)
+      if (mounted.current) setTargetAction('idle')
     }
   }
 
@@ -1031,7 +1037,7 @@ function FeaturedSkillModal({
             type="button"
             className="dsh_market_directClose"
             aria-label={t('skills.featured.close')}
-            disabled={installing}
+            disabled={busy}
             onClick={handleClose}
           >
             <IconCloseOutlineRegular size={16} />
@@ -1078,7 +1084,7 @@ function FeaturedSkillModal({
           </div>
         ) : (
           <>
-            <fieldset className="dsh_market_skillTargetGroup" disabled={installing}>
+            <fieldset className="dsh_market_skillTargetGroup" disabled={busy}>
               <legend>{t('skills.featured.targetLabel')}</legend>
               {scopeOptions.map(option => (
                 <div
@@ -1116,7 +1122,7 @@ function FeaturedSkillModal({
                       {onPickProjectDir && (
                         <MarketButton
                           intent="secondary"
-                          disabled={pickingDir || installing}
+                          disabled={busy}
                           onClick={() => { void pickProjectFolder() }}
                         >
                           {t('skills.featured.chooseProjectDir')}
@@ -1200,22 +1206,22 @@ function FeaturedSkillModal({
           ) : (
             <>
               {onAskAiInstall ? (
-                <MarketButton size="md" intent="secondary" disabled={asking || aiInstallBusy} onClick={() => { void askAi() }}>
+                <MarketButton size="md" intent="secondary" disabled={busy || aiInstallBusy} onClick={() => { void askAi() }}>
                   {asking || aiInstallBusy ? t('skills.featured.askingAi') : t('skills.featured.askAi')}
                 </MarketButton>
               ) : <span />}
               <div className="dsh_market_skillModalFooterRight">
-                <MarketButton size="md" intent="secondary" onClick={handleClose}>{t('skills.featured.close')}</MarketButton>
+                <MarketButton size="md" intent="secondary" disabled={busy} onClick={handleClose}>{t('skills.featured.close')}</MarketButton>
                 {canDirectInstall ? (
                   installState.status === 'exists' ? (
-                    <MarketButton size="md" intent="primary" onClick={() => { void runDirectInstall(true) }}>
+                    <MarketButton size="md" intent="primary" disabled={busy} onClick={() => { void runDirectInstall(true) }}>
                       {t('skills.featured.overwriteInstall')}
                     </MarketButton>
                   ) : (
                     <MarketButton
                       size="md"
                       intent="primary"
-                      disabled={scope === 'project-dsh' && projectDir.trim() === ''}
+                      disabled={busy || (scope === 'project-dsh' && projectDir.trim() === '')}
                       onClick={() => { void runDirectInstall(false) }}
                     >
                       {t('skills.featured.installNow')}

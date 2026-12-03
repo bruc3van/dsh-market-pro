@@ -191,6 +191,8 @@ test('directory browser enforces owner scoping, resets currentPath for home, cle
   const ownedPick = browser.pick('surface-main')
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(browser.getSnapshot().ownerId, 'surface-main')
+  assert.equal(await browser.pick('surface-sidebar'), null)
+  assert.equal(await browser.pick('surface-main'), null)
   browser.cancel('surface-sidebar')
   assert.equal(browser.getSnapshot().open, true)
 
@@ -199,6 +201,14 @@ test('directory browser enforces owner scoping, resets currentPath for home, cle
   await browser.browse('/root')
   assert.equal(browser.getSnapshot().currentPath, '/root')
   assert.match(browser.getSnapshot().error, /permission denied/)
+
+  const create = browser.createFolder('new-folder')
+  await browser.browse('/another')
+  assert.equal(browser.getSnapshot().listing?.path, '/home/user')
+  resolveCreate('/home/user/new-folder')
+  assert.equal(await create, true)
+  assert.equal(browser.getSnapshot().listing?.path, '/home/user/new-folder')
+
   listMode = 'fail-home'
   await browser.browse(undefined)
   assert.equal(browser.getSnapshot().currentPath, '')
@@ -226,4 +236,24 @@ test('directory browser enforces owner scoping, resets currentPath for home, cle
   assert.equal(browser.getSnapshot().creating, false)
   browser.cancel('surface-sidebar')
   assert.equal(await freshPick, null)
+})
+
+test('reset invalidates a native pick before a late browse fallback arrives', async () => {
+  let rejectPick!: (error: Error) => void
+  let pickCalls = 0
+  const browser = createDirectoryBrowser({
+    pickDirectory: () => {
+      pickCalls += 1
+      if (pickCalls > 1) return Promise.resolve('/workspace/fresh')
+      return new Promise((_, reject) => { rejectPick = reject })
+    },
+    listDirectory: async () => { throw new Error('stale picker opened a browser') },
+  })
+  const old = browser.pick('surface-main')
+  assert.equal(await browser.pick('surface-sidebar'), null)
+  browser.reset()
+  assert.equal(await old, null)
+  rejectPick(new Error('the composed picker serves "browse"'))
+  assert.equal(await browser.pick('surface-main'), '/workspace/fresh')
+  assert.equal(browser.getSnapshot().open, false)
 })
