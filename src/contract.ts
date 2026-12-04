@@ -47,10 +47,14 @@ export interface MarketPlugin {
   readonly url: string
   readonly description: string
   readonly stars: number
+  /** Weekly npm downloads from the subscription index when available. */
+  readonly npmWeeklyDownloads?: number
   readonly language: string
   readonly license: string
   /** ISO date of the last push, for the "still maintained" read. */
   readonly pushedAt: string
+  /** Catalog approval date (`YYYY-MM-DD`), when carried by the feed. */
+  readonly addedAt?: string
   /** The repository's default branch — the install command's fallback ref. */
   readonly defaultBranch: string
   readonly category: string
@@ -246,6 +250,11 @@ export interface SafeMarketSettings {
    * Whether anonymous usage & install feedback telemetry is enabled (opt-out).
    */
   readonly telemetryEnabled: boolean
+  /**
+   * Whether the featured plugins view shuffles its entries on each market open
+   * so the first 50 featured plugins vary across visits (opt-out).
+   */
+  readonly featuredRandomEnabled: boolean
 }
 
 /** One field update sent through the plugin-owned settings Remote. */
@@ -253,6 +262,7 @@ export type SafeMarketSettingsUpdate =
   | { readonly field: 'enabled'; readonly value: boolean }
   | { readonly field: 'aiAssistantEnabled'; readonly value: boolean }
   | { readonly field: 'telemetryEnabled'; readonly value: boolean }
+  | { readonly field: 'featuredRandomEnabled'; readonly value: boolean }
 
 export type TelemetryHostKind = 'desktop' | 'web' | 'other'
 export type TelemetryOs = 'darwin' | 'win32' | 'linux' | 'other'
@@ -471,9 +481,11 @@ export const marketPluginSchema = z.object({
   url: z.string().regex(/^(?:https:\/\/(?:github\.com|gitee\.com)\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+|https:\/\/www\.npmjs\.com\/package\/(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*)$/),
   description: z.string(),
   stars: z.number().int().min(0),
+  npmWeeklyDownloads: z.number().int().min(0).optional(),
   language: z.string(),
   license: z.string(),
   pushedAt: z.string(),
+  addedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   defaultBranch: z.string().refine(isSafeBranchName),
   category: z.string().min(1),
   categoryZh: z.string(),
@@ -557,6 +569,7 @@ export const safeMarketSettingsSchema = z.object({
   enabled: z.boolean(),
   aiAssistantEnabled: z.boolean(),
   telemetryEnabled: z.boolean(),
+  featuredRandomEnabled: z.boolean(),
 }).readonly()
 
 /** Strict wire codec for one field update. */
@@ -564,6 +577,7 @@ export const safeMarketSettingsUpdateSchema = z.discriminatedUnion('field', [
   z.object({ field: z.literal('enabled'), value: z.boolean() }).readonly(),
   z.object({ field: z.literal('aiAssistantEnabled'), value: z.boolean() }).readonly(),
   z.object({ field: z.literal('telemetryEnabled'), value: z.boolean() }).readonly(),
+  z.object({ field: z.literal('featuredRandomEnabled'), value: z.boolean() }).readonly(),
 ])
 
 const telemetryErrorCodeSchema = z.enum([

@@ -8,7 +8,7 @@
  * beside the markup is logic that can only be checked through a React tree, so
  * it lives here and the section imports it.
  */
-import type { MarketFeatured, MarketFeaturedEntry, MarketInstalledPackage, MarketPlugin, MarketSkill } from '../contract.ts'
+import type { MarketCategory, MarketFeatured, MarketFeaturedEntry, MarketInstalledPackage, MarketPlugin, MarketSkill } from '../contract.ts'
 import { catalogItemCompatibility } from './compatCopy.ts'
 
 /** Optional host-compatibility filter passed to catalog row helpers. */
@@ -34,6 +34,9 @@ export const INSTALLED_FILTER = 'dsh:installed'
 
 /** The category chip that selects DSH's built-in official/experimental bundles. */
 export const OFFICIAL_EXPERIMENTAL_FILTER = 'dsh:official-experimental'
+
+/** The category chip that selects repositories newly approved in the previous calendar month. */
+export const LAST_MONTH_FILTER = 'dsh:last-month'
 
 /** Card-state key for a review launched from the shared installation result panel. */
 export const SELF_CARD_KEY = 'dsh:self'
@@ -87,6 +90,82 @@ function pushedDayOf(value: string): string {
   const year = date.getUTCFullYear()
   if (year < 0 || year > 9999) return ''
   return `${String(year).padStart(4, '0')}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`
+}
+
+function formatPreviousYearMonth(year: number, month1To12: number): string {
+  if (!Number.isInteger(year) || !Number.isInteger(month1To12) || month1To12 < 1 || month1To12 > 12) return ''
+  const prevYear = month1To12 === 1 ? year - 1 : year
+  const prevMonth = month1To12 === 1 ? 12 : month1To12 - 1
+  if (prevYear < 0 || prevYear > 9999) return ''
+  return `${String(prevYear).padStart(4, '0')}-${String(prevMonth).padStart(2, '0')}`
+}
+
+/** Return the previous calendar month (`YYYY-MM`) relative to a Date or date string, or `''` if invalid. */
+export function previousCalendarMonth(reference: Date | string = new Date()): string {
+  if (reference instanceof Date) {
+    if (!Number.isFinite(reference.getTime())) return ''
+    return formatPreviousYearMonth(reference.getFullYear(), reference.getMonth() + 1)
+  }
+  const trimmed = reference.trim()
+  if (trimmed === '') return ''
+  const match = ISO_DAY_PATTERN.exec(trimmed)
+  if (match !== null) {
+    const year = Number(match[1])
+    const month = Number(match[2])
+    const day = Number(match[3])
+    if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return ''
+    return formatPreviousYearMonth(year, month)
+  }
+  const ms = Date.parse(trimmed)
+  if (!Number.isFinite(ms)) return ''
+  const parsed = new Date(ms)
+  return formatPreviousYearMonth(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1)
+}
+
+function groupCategoryCounts(items: readonly MarketPlugin[]): MarketCategory[] {
+  const groups = new Map<string, MarketCategory>()
+  for (const item of items) {
+    const previous = groups.get(item.category)
+    groups.set(item.category, {
+      key: item.category,
+      zh: item.categoryZh,
+      en: item.categoryEn,
+      count: (previous?.count ?? 0) + 1,
+    })
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
+}
+
+/**
+ * Filter catalog repositories newly approved during the previous calendar month,
+ * falling back to the month before `fetchedAt` for stale offline snapshots.
+ */
+export function lastMonthCatalogWindow(
+  items: readonly MarketPlugin[],
+  fetchedAt = '',
+  now: Date = new Date(),
+): {
+  readonly month: string
+  readonly items: readonly MarketPlugin[]
+  readonly categories: readonly MarketCategory[]
+  readonly isFallback: boolean
+} {
+  const primaryMonth = previousCalendarMonth(now)
+  const filterMonth = (month: string): MarketPlugin[] =>
+    month === '' ? [] : items.filter(item => item.addedAt?.startsWith(`${month}-`) === true)
+  let month = primaryMonth
+  let matched = filterMonth(primaryMonth)
+  if (matched.length === 0 && fetchedAt !== '') {
+    const fallbackMonth = previousCalendarMonth(fetchedAt)
+    if (fallbackMonth !== '' && fallbackMonth !== primaryMonth) {
+      const fallbackMatched = filterMonth(fallbackMonth)
+      if (fallbackMatched.length > 0) {
+        month = fallbackMonth
+        matched = fallbackMatched
+      }
+    }
+  }
+  return { month, items: matched, categories: groupCategoryCounts(matched), isFallback: month !== primaryMonth }
 }
 
 function compareDesc(a: string, b: string): number {
@@ -174,6 +253,53 @@ export function featuredRows(
   return featured.entries.filter(entry =>
     matches({ ...entry.item, description: `${entry.item.description} ${entry.reason}` }, query, category, english)
     && (!filterCompat || isCompatibleCatalogItem(entry.item, compat.dshVersion)))
+}
+
+let lastFeaturedShuffleSeed: number | undefined
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = Math.imul(state ^ (state >>> 15), state | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 0x1_0000_0000
+  }
+}
+
+/** Generate an unsigned 32-bit random seed, guaranteed distinct from `previous` when supplied. */
+export function createShuffleSeed(previous?: number): number {
+  let seed: number
+  const cryptoObj = globalThis.crypto
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    seed = cryptoObj.getRandomValues(new Uint32Array(1))[0]! >>> 0
+  } else {
+    seed = Math.floor(Math.random() * 0x1_0000_0000) >>> 0
+  }
+  if (previous !== undefined && seed === (previous >>> 0)) {
+    seed = (seed + 1) >>> 0
+  }
+  return seed
+}
+
+/** Return a fresh non-repeating 32-bit seed for each market open. */
+export function nextFeaturedShuffleSeed(): number {
+  lastFeaturedShuffleSeed = createShuffleSeed(lastFeaturedShuffleSeed)
+  return lastFeaturedShuffleSeed
+}
+
+/** Deterministically Fisher-Yates shuffle entries using `seed` without mutating the input array. */
+export function shuffleFeaturedEntries<T>(entries: readonly T[], seed: number): T[] {
+  if (entries.length <= 1) return [...entries]
+  const copy = [...entries]
+  const nextFloat = mulberry32(seed)
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextFloat() * (i + 1))
+    const tmp = copy[i]!
+    copy[i] = copy[j]!
+    copy[j] = tmp
+  }
+  return copy
 }
 
 /**

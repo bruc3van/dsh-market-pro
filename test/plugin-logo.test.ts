@@ -258,7 +258,7 @@ function makeDirectInstallerStub() {
 
 function makeMarketSectionProps(catalog: MarketCatalog) {
   const snapshot = {
-    value: { enabled: true, aiAssistantEnabled: false },
+    value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: false },
     settingsReady: true,
     profile: 'web',
     version: '1.12.0',

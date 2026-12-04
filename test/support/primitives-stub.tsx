@@ -13,8 +13,32 @@ const icon = () => null
 export const Button = forwardRef<HTMLButtonElement, Props>(function Button({ children, onClick, disabled, className }, ref) {
   return <button ref={ref} type="button" className={className as string | undefined} disabled={disabled as boolean | undefined} onClick={onClick as (() => void) | undefined}>{children}</button>
 })
-export const Switch = () => null
-export const Menu = ({ anchor }: { anchor?: ReactNode }) => <>{anchor}</>
+export const Switch = ({ checked, disabled, label, onChange }: Props) => (
+  <input
+    type="checkbox"
+    role="switch"
+    aria-label={label as string | undefined}
+    aria-checked={Boolean(checked)}
+    checked={Boolean(checked)}
+    disabled={Boolean(disabled)}
+    onChange={() => (onChange as ((next: boolean) => void) | undefined)?.(!checked)}
+  />
+)
+export const Menu = ({ anchor, open, items, onSelect }: {
+  anchor?: ReactNode
+  open?: boolean
+  items?: readonly { id: string; label?: ReactNode }[]
+  onSelect?: (id: string) => void
+}) => (
+  <>
+    {anchor}
+    {open && items?.map(item => (
+      <button key={item.id} type="button" role="menuitem" onClick={() => onSelect?.(item.id)}>
+        {item.label}
+      </button>
+    ))}
+  </>
+)
 export const Modal = ({ open, children }: { open: boolean; children?: ReactNode }) => (open ? <>{children}</> : null)
 export const Tooltip = passthrough
 export const StateDot = icon

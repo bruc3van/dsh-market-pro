@@ -7,6 +7,7 @@ import { createClientCatalogCache } from '../src/client/catalogCache.ts'
 import { createDirectInstaller, type InstallHost } from '../src/client/directInstall.ts'
 import { createPluginUpdater, type UpdateHost } from '../src/client/pluginUpdates.ts'
 import { INITIAL_SEARCH_DOCK_STATE, stepSearchDock } from '../src/client/useSearchDock.ts'
+import { previousCalendarMonth } from '../src/client/rows.ts'
 import { classifyPendingSweep } from '../src/installed.ts'
 import { createMarketAiToolDefinition, type HostPluginManagerUpdateFace } from '../src/aiTools.ts'
 import { createMarketAiMcpToolDefinition, type MarketAiMcpToolDeps } from '../src/aiMcpTools.ts'
@@ -222,7 +223,7 @@ test('Market retries an initial settings failure before loading the online catal
   `)
   const ctx = new Context()
   const translate = (key: SafeMarketLocaleKey, params?: { reason?: string }) => en[key].replace('{reason}', params?.reason ?? '')
-  const settings = { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false }
+  const settings = { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: true }
   let settingsReads = 0
   let catalogReads = 0
   let resolveRetry!: (result: { ok: true; value: typeof settings }) => void
@@ -573,4 +574,344 @@ test('stepSearchDock enforces hysteresis, focus lock, viewport-height stability,
   assert.equal(state.mode, 'compact')
   state = stepSearchDock(state, { type: 'scroll', scrollTop: 50, clientHeight: 500, rootWidth: 800, focusInside: false })
   assert.equal(state.mode, 'expanded')
+})
+
+test('MarketSection randomizes the featured 300-plugin home page per open when enabled and restores default order when turned off in Settings', async () => {
+  const { MarketSection } = await loadClientBundle(`
+    export { MarketSection } from './src/client/MarketSection.tsx'
+  `)
+  const featuredEntries = Array.from({ length: 300 }, (_, index) => {
+    const id = String(index).padStart(3, '0')
+    const fullName = `owner/featured-${id}`
+    return {
+      item: {
+        fullName,
+        owner: 'owner',
+        name: `featured-${id}`,
+        url: `https://github.com/${fullName}`,
+        description: `Featured plugin ${id}`,
+        stars: 300 - index,
+        language: 'TypeScript',
+        license: 'MIT',
+        pushedAt: '2026-11-01T00:00:00.000Z',
+        defaultBranch: 'main',
+        category: 'tools',
+        categoryZh: '工具',
+        categoryEn: 'Tools',
+        installStatus: 'command' as const,
+      },
+      reason: `Pick ${id}`,
+    }
+  })
+  const catalog: MarketCatalog = {
+    items: featuredEntries.map(entry => entry.item),
+    categories: [
+      { key: 'dsh:featured', zh: '编辑精选', en: "Editor's Picks", count: 300 },
+      { key: 'tools', zh: '工具', en: 'Tools', count: 300 },
+    ],
+    featured: {
+      categories: [{ key: 'tools', zh: '工具', en: 'Tools', count: 300 }],
+      titleZh: '编辑精选',
+      titleEn: "Editor's Picks",
+      updatedAt: '2026-11-22',
+      count: 300,
+      entries: featuredEntries,
+    },
+    fetchedAt: '2026-11-22T00:00:00.000Z',
+    refreshedAt: '2026-11-22T00:00:00.000Z',
+    scanned: 300,
+  }
+  const translate = (key: SafeMarketLocaleKey, params?: Record<string, string>) => {
+    let text = en[key]
+    for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
+    return text
+  }
+  const makeProps = (initialSettings: { enabled: boolean; aiAssistantEnabled: boolean; telemetryEnabled: boolean; featuredRandomEnabled: boolean }) => {
+    let currentSettings = { ...initialSettings }
+    const updates: Array<{ field: string; value: boolean }> = []
+    const catalogResult = { catalog, stale: false, error: '' }
+    const directSnapshot = { phase: 'idle', spec: '', message: '', queue: [], pendingBuilds: [], recovering: false }
+    return {
+      updates,
+      props: {
+        useScope: (select: (snap: unknown) => unknown) => select({
+          value: currentSettings,
+          settingsReady: true,
+          profile: 'web',
+          version: '1.21.7',
+        }),
+        updateSettings: async (update: { field: keyof typeof currentSettings; value: boolean }) => {
+          updates.push(update)
+          currentSettings = { ...currentSettings, [update.field]: update.value }
+          return currentSettings
+        },
+        loadCatalog: async () => catalogResult,
+        peekCatalog: () => catalogResult,
+        listSkills: async () => ({ skills: [], complete: true, error: '' }),
+        skillsSession: { getSnapshot: () => 'ready', subscribe: () => () => {} },
+        canOpenFolder: async () => false,
+        openFolder: async () => {},
+        install: async () => ({ ok: true as const }),
+        installIntoNewWorkspace: async () => ({ ok: true as const }),
+        chooseWorkspace: async () => ({ ok: false as const, reason: 'cancelled' as const }),
+        workspaceReadiness: { getSnapshot: () => 'present' as const, subscribe: () => () => {} },
+        listInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+        setInstalledEnabled: async () => ({ packages: [], profile: 'web', error: '' }),
+        uninstallInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+        directInstaller: {
+          getSnapshot: () => directSnapshot,
+          subscribe: () => () => {},
+          start: async () => {},
+          approve: async () => {},
+          cancel: async () => {},
+          retry: async () => {},
+          recover: async () => {},
+          reset: () => {},
+        },
+        close: () => {},
+        t: translate,
+      },
+    }
+  }
+  const visibleSlugs = (tree: ReturnType<ReturnType<typeof createTestRenderer>['render']>) =>
+    findAll(tree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_catalogCard'))
+      .map(card => findAll([card], node => node.props.className === 'dsh_market_packageName')[0]!.props.title as string)
+
+  // 1. Default featuredRandomEnabled: true displays 50 items per page out of 300,
+  //    stays stable across pagination within one open, and differs on a fresh mount.
+  const firstOpen = makeProps({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: true })
+  const renderer1 = createTestRenderer()
+  const tree1 = renderer1.render(createElement(MarketSection, firstOpen.props))
+  const firstPage1 = visibleSlugs(tree1)
+  assert.equal(firstPage1.length, 50)
+  const pageNumberNode = findAll(tree1, node => node.props.className === 'dsh_market_pageNumber')[0]!
+  assert.equal(textOf(pageNumberNode), '1 / 6')
+
+  // Navigate to page 2 then back to page 1 within the same mount — order remains identical.
+  findAll(tree1, node => node.type === 'button' && node.props['aria-label'] === en['pagination.next'])[0]!.props.onClick()
+  const tree1Page2 = renderer1.render(createElement(MarketSection, firstOpen.props))
+  const secondPage = visibleSlugs(tree1Page2)
+  assert.equal(secondPage.length, 50)
+  assert.equal(new Set([...firstPage1, ...secondPage]).size, 100)
+
+  findAll(tree1Page2, node => node.type === 'button' && node.props['aria-label'] === en['pagination.previous'])[0]!.props.onClick()
+  const tree1BackToPage1 = renderer1.render(createElement(MarketSection, firstOpen.props))
+  assert.deepEqual(visibleSlugs(tree1BackToPage1), firstPage1)
+
+  // Fresh open (remounting MarketSection) yields a different random first page of 50.
+  const secondOpen = makeProps({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: true })
+  const renderer2 = createTestRenderer()
+  const firstPage2 = visibleSlugs(renderer2.render(createElement(MarketSection, secondOpen.props)))
+  assert.equal(firstPage2.length, 50)
+  assert.notDeepEqual(firstPage2, firstPage1)
+
+  // 2. Switching to Settings tab and toggling the switch triggers updateSettings({ field: 'featuredRandomEnabled', value: false }).
+  findAll(tree1BackToPage1, node => node.type === 'button' && textOf(node) === en['tab.settings'])[0]!.props.onClick()
+  const settingsTree = renderer1.render(createElement(MarketSection, firstOpen.props))
+  renderer1.flushEffects()
+  const randomSwitch = findAll(
+    settingsTree,
+    node => node.type === 'input' && node.props.role === 'switch' && node.props['aria-label'] === en['settings.featuredRandom.title'],
+  )[0]!
+  assert.equal(randomSwitch.props.checked, true)
+  randomSwitch.props.onChange()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(firstOpen.updates, [{ field: 'featuredRandomEnabled', value: false }])
+
+  // 3. When featuredRandomEnabled is false, the first page matches the original first 50 curated entries.
+  findAll(renderer1.render(createElement(MarketSection, firstOpen.props)), node => node.type === 'button' && textOf(node) === en['tab.plugins'])[0]!.props.onClick()
+  const disabledRandomTree = renderer1.render(createElement(MarketSection, firstOpen.props))
+  assert.deepEqual(
+    visibleSlugs(disabledRandomTree),
+    featuredEntries.slice(0, 50).map(entry => entry.item.fullName),
+  )
+})
+
+test('MarketSection shows Last month tab for catalogs with addedAt, sorts by active/stars, and hides when addedAt is absent', async () => {
+  const { MarketSection } = await loadClientBundle(`
+    export { MarketSection } from './src/client/MarketSection.tsx'
+  `)
+  const prevMonth = previousCalendarMonth(new Date())
+  const fallbackMonth = previousCalendarMonth(`${prevMonth}-01`)
+  const nowIso = new Date().toISOString()
+  const novHot = {
+    fullName: 'owner/nov-hot',
+    owner: 'owner',
+    name: 'nov-hot',
+    url: 'https://github.com/owner/nov-hot',
+    description: 'Hot new plugin',
+    stars: 200,
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: nowIso.slice(0, 10),
+    addedAt: `${prevMonth}-18`,
+    defaultBranch: 'main',
+    category: 'tools',
+    categoryZh: '工具',
+    categoryEn: 'Tools',
+    installStatus: 'command' as const,
+  }
+  const novStars = {
+    fullName: 'owner/nov-stars',
+    owner: 'owner',
+    name: 'nov-stars',
+    url: 'https://github.com/owner/nov-stars',
+    description: 'Older push but high stars',
+    stars: 900,
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: '2024-01-01',
+    addedAt: `${prevMonth}-05`,
+    defaultBranch: 'main',
+    category: 'agents',
+    categoryZh: '代理',
+    categoryEn: 'Agents',
+    installStatus: 'none' as const,
+  }
+  const olderRepo = {
+    fullName: 'owner/older-repo',
+    owner: 'owner',
+    name: 'older-repo',
+    url: 'https://github.com/owner/older-repo',
+    description: 'Approved earlier',
+    stars: 5000,
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: nowIso.slice(0, 10),
+    addedAt: `${fallbackMonth}-10`,
+    defaultBranch: 'main',
+    category: 'tools',
+    categoryZh: '工具',
+    categoryEn: 'Tools',
+    installStatus: 'command' as const,
+  }
+  const buildCatalog = (withAddedAt: boolean): MarketCatalog => {
+    const strip = <T extends { addedAt?: string }>(item: T) => {
+      if (withAddedAt) return item
+      const { addedAt: _unused, ...rest } = item
+      return rest
+    }
+    const items = [novHot, novStars, olderRepo].map(strip)
+    return {
+      items,
+      categories: [
+        { key: 'dsh:featured', zh: '编辑精选', en: "Editor's Picks", count: 1 },
+        { key: 'tools', zh: '工具', en: 'Tools', count: 2 },
+        { key: 'agents', zh: '代理', en: 'Agents', count: 1 },
+      ],
+      featured: {
+        categories: [{ key: 'tools', zh: '工具', en: 'Tools', count: 1 }],
+        titleZh: '编辑精选',
+        titleEn: "Editor's Picks",
+        updatedAt: '2026-12-01',
+        count: 1,
+        entries: [{ item: strip(olderRepo), reason: 'Featured pick' }],
+      },
+      fetchedAt: nowIso,
+      refreshedAt: nowIso,
+      scanned: 3,
+    }
+  }
+  const translate = (key: SafeMarketLocaleKey, params?: Record<string, string>) => {
+    let text = en[key]
+    for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
+    return text
+  }
+  const renderWithCatalog = (cat: MarketCatalog) => {
+    const catalogResult = { catalog: cat, stale: false, error: '' }
+    const directSnapshot = { phase: 'idle', spec: '', message: '', queue: [], pendingBuilds: [], recovering: false }
+    const props = {
+      useScope: (select: (snap: unknown) => unknown) => select({
+        value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: false },
+        settingsReady: true,
+        profile: 'web',
+        version: '1.21.7',
+      }),
+      updateSettings: async () => ({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: false }),
+      loadCatalog: async () => catalogResult,
+      peekCatalog: () => catalogResult,
+      listSkills: async () => ({ skills: [], complete: true, error: '' }),
+      skillsSession: { getSnapshot: () => 'ready', subscribe: () => () => {} },
+      canOpenFolder: async () => false,
+      openFolder: async () => {},
+      install: async () => ({ ok: true as const }),
+      installIntoNewWorkspace: async () => ({ ok: true as const }),
+      chooseWorkspace: async () => ({ ok: false as const, reason: 'cancelled' as const }),
+      workspaceReadiness: { getSnapshot: () => 'present' as const, subscribe: () => () => {} },
+      listInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+      setInstalledEnabled: async () => ({ packages: [], profile: 'web', error: '' }),
+      uninstallInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+      directInstaller: {
+        getSnapshot: () => directSnapshot,
+        subscribe: () => () => {},
+        start: async () => {},
+        approve: async () => {},
+        cancel: async () => {},
+        retry: async () => {},
+        recover: async () => {},
+        reset: () => {},
+      },
+      close: () => {},
+      t: translate,
+    }
+    const renderer = createTestRenderer()
+    return { renderer, element: createElement(MarketSection, props) }
+  }
+
+  // 1. Legacy catalog without addedAt hides the Last month chip.
+  const legacy = renderWithCatalog(buildCatalog(false))
+  const legacyTree = legacy.renderer.render(legacy.element)
+  assert.equal(
+    findAll(legacyTree, node => node.type === 'button' && textOf(node).includes(en['lastMonth.chip'])).length,
+    0,
+  )
+
+  // 2. Catalog with addedAt shows Last month chip with count 2 and renders Added date on cards.
+  const modern = renderWithCatalog(buildCatalog(true))
+  const initialTree = modern.renderer.render(modern.element)
+  const lastMonthBtn = findAll(
+    initialTree,
+    node => node.type === 'button' && textOf(node).includes(en['lastMonth.chip']),
+  )[0]!
+  assert.equal(textOf(lastMonthBtn), `${en['lastMonth.chip']} 2`)
+  lastMonthBtn.props.onClick()
+
+  const lastMonthTree = modern.renderer.render(modern.element)
+  const cards = findAll(lastMonthTree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_catalogCard'))
+  assert.deepEqual(
+    cards.map(card => findAll([card], node => node.props.className === 'dsh_market_packageName')[0]!.props.title),
+    ['owner/nov-hot', 'owner/nov-stars'],
+  )
+  assert.match(textOf(cards[0]!), new RegExp(`Added ${prevMonth}-18`))
+
+  // Sort selector is available in Last month view and switching to stars re-orders cards.
+  const sortTriggers = findAll(lastMonthTree, node => node.type === 'button' && String(node.props['aria-label'] ?? '').startsWith(en['filter.sort']))
+  assert.equal(sortTriggers.length, 1)
+  sortTriggers[0]!.props.onClick()
+  const openedSortTree = modern.renderer.render(modern.element)
+  const starsOption = findAll(openedSortTree, node => node.type === 'button' && node.props.role === 'menuitem' && textOf(node) === en['filter.sort.stars'])[0]!
+  starsOption.props.onClick()
+  const sortedTree = modern.renderer.render(modern.element)
+  const sortedCards = findAll(sortedTree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_catalogCard'))
+  assert.deepEqual(
+    sortedCards.map(card => findAll([card], node => node.props.className === 'dsh_market_packageName')[0]!.props.title),
+    ['owner/nov-stars', 'owner/nov-hot'],
+  )
+
+  const fallback = renderWithCatalog({
+    ...buildCatalog(true),
+    items: [olderRepo],
+    fetchedAt: `${prevMonth}-15T00:00:00Z`,
+  })
+  const fallbackLabel = translate('lastMonth.fallbackChip', { month: fallbackMonth })
+  const fallbackChip = findAll(fallback.renderer.render(fallback.element),
+    node => node.type === 'button' && textOf(node) === `${fallbackLabel} 1`)[0]!
+  fallbackChip.props.onClick()
+  const fallbackTree = fallback.renderer.render(fallback.element)
+  assert.ok(fallbackTree.map(textOf).join('').includes(`Added ${fallbackMonth}-10`))
+  const search = findAll(fallbackTree, node => node.type === 'input' && node.props.type === 'search')[0]!
+  search.props.onChange({ target: { value: 'no-match' } })
+  assert.ok(fallback.renderer.render(fallback.element).map(textOf).join('').includes(
+    translate('empty.lastMonthTitle', { scope: fallbackLabel }),
+  ))
 })

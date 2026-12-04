@@ -42,6 +42,7 @@ import type {
   InstallFeaturedSkillRequest,
   InstallFeaturedSkillResult,
   MarketCatalog,
+  MarketFeatured,
   MarketInstalledPackage,
   MarketInstalledResult,
   MarketPlugin,
@@ -53,7 +54,7 @@ import { FEATURED_CATEGORY, PACKAGE_NAME, SUBSCRIPTION_CATEGORY, isSafeVersion }
 import type { MarketLocale } from './copy.ts'
 import { catalogIndexForInstalled, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
 import {
-  INSTALLED_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, installedReviewCardKey, isCompatibleCatalogItem, marketKey, marketRows, matches, pageOf, sortMarketRows, starCount, stateOf, type MarketSort,
+  INSTALLED_FILTER, LAST_MONTH_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, installedReviewCardKey, isCompatibleCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortMarketRows, starCount, stateOf, type MarketSort,
 } from './rows.ts'
 import { SkillsView } from './SkillsView.tsx'
 import type { FeaturedSkill } from '../skillsFeatured.ts'
@@ -1312,6 +1313,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const [compatibleOnly, setCompatibleOnly] = useState(false)
   const [sort, setSort] = useState<MarketSort>('active')
   const [page, setPage] = useState(0)
+  const [featuredShuffleSeed] = useState(() => nextFeaturedShuffleSeed())
   const resultsRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const scrollResultsToTop = (behavior?: ScrollBehavior) => {
@@ -1455,50 +1457,86 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const catalog = state.status === 'ready' ? state.catalog : null
   const needle = query.trim().toLocaleLowerCase()
   const showFeatured = catalog === null || catalog.featured !== undefined
+  const lastMonthWindow = useMemo(
+    () => (catalog === null
+      ? { month: '', items: [], categories: [], isFallback: false }
+      : lastMonthCatalogWindow(catalog.items, catalog.fetchedAt)),
+    [catalog],
+  )
+  const showLastMonth = catalog !== null && lastMonthWindow.items.length > 0
+  const lastMonthSelected = category === LAST_MONTH_FILTER && showLastMonth
+  const lastMonthLabel = lastMonthWindow.isFallback
+    ? t('lastMonth.fallbackChip', { month: lastMonthWindow.month })
+    : t('lastMonth.chip')
   useEffect(() => {
     if (officialSelected && !showOfficialChip) {
       setCategory(enabled ? (showFeatured ? FEATURED_CATEGORY : '') : INSTALLED_FILTER)
     }
   }, [officialSelected, showOfficialChip, enabled, showFeatured])
+  useEffect(() => {
+    if (category === LAST_MONTH_FILTER && catalog !== null && !showLastMonth) {
+      setCategory(enabled ? (showFeatured ? FEATURED_CATEGORY : '') : INSTALLED_FILTER)
+    }
+  }, [category, catalog, showLastMonth, enabled, showFeatured])
   const featuredSelected = category === FEATURED_CATEGORY && catalog?.featured !== undefined
   const featuredChipPressed = category === FEATURED_CATEGORY && showFeatured
-  const allSelected = !installedSelected && !officialSelected && !featuredChipPressed
+  const allSelected = !installedSelected && !officialSelected && !featuredChipPressed && !lastMonthSelected
   const filterCategories = featuredSelected
     ? catalog.featured?.categories ?? []
-    : catalog?.categories.filter(entry => entry.key !== FEATURED_CATEGORY && entry.key !== SUBSCRIPTION_CATEGORY) ?? []
+    : lastMonthSelected
+      ? lastMonthWindow.categories
+      : catalog?.categories.filter(entry => entry.key !== FEATURED_CATEGORY && entry.key !== SUBSCRIPTION_CATEGORY) ?? []
   const scope = filterCategories.some(entry => entry.key === filterCategory) ? filterCategory : ''
   const dshVersion = snapshot.dshVersion?.trim() || undefined
+  const featuredRandomEnabled = snapshot.value.featuredRandomEnabled !== false
+  const orderedFeatured = useMemo<MarketFeatured | undefined>(() => {
+    const featured = catalog?.featured
+    if (featured === undefined || !featuredRandomEnabled) return featured
+    return {
+      ...featured,
+      entries: shuffleFeaturedEntries(featured.entries, featuredShuffleSeed),
+    }
+  }, [catalog?.featured, featuredRandomEnabled, featuredShuffleSeed])
   const compatFilterActive = compatibleOnly && dshVersion !== undefined
   const compatibleCategoryCounts = useMemo(() => {
     const counts = new Map<string, number>()
     if (!compatFilterActive || catalog === null) return counts
     const source = featuredSelected
       ? (catalog.featured?.entries.map(entry => entry.item) ?? [])
-      : catalog.items
+      : lastMonthSelected
+        ? lastMonthWindow.items
+        : catalog.items
     for (const item of source) {
       if (!isCompatibleCatalogItem(item, dshVersion)) continue
       counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
     }
     return counts
-  }, [compatFilterActive, catalog, featuredSelected, dshVersion])
+  }, [compatFilterActive, catalog, featuredSelected, lastMonthSelected, lastMonthWindow.items, dshVersion])
   const shown = useMemo<readonly { item: MarketPlugin; reason?: string }[]>(() => catalog === null || installedSelected || officialSelected
     ? []
     : featuredSelected
-      ? featuredRows(catalog.featured, needle, english, scope, { compatibleOnly: compatFilterActive, dshVersion })
+      ? featuredRows(orderedFeatured, needle, english, scope, { compatibleOnly: compatFilterActive, dshVersion })
+      : lastMonthSelected
+        ? sortMarketRows(
+          lastMonthWindow.items.filter(item =>
+            matches(item, needle, scope, english) && (!compatFilterActive || isCompatibleCatalogItem(item, dshVersion))),
+          sort,
+          catalog.fetchedAt,
+        ).map(item => ({ item }))
       : sortMarketRows(
         marketRows(catalog.items, catalog.featured, needle).filter(item =>
           matches(item, needle, scope, english) && (!compatFilterActive || isCompatibleCatalogItem(item, dshVersion))),
         sort,
         catalog.fetchedAt,
-      ).map(item => ({ item })), [catalog, installedSelected, officialSelected, featuredSelected, needle, english, scope, sort, compatFilterActive, dshVersion])
+      ).map(item => ({ item })), [catalog, orderedFeatured, installedSelected, officialSelected, featuredSelected, lastMonthSelected, lastMonthWindow.items, needle, english, scope, sort, compatFilterActive, dshVersion])
   const allMatchCount = useMemo(() => {
     if (catalog === null || installedSelected || officialSelected || shown.length > 0) return 0
-    if (!featuredSelected && scope === '') return 0
+    if (!featuredSelected && !lastMonthSelected && scope === '') return 0
     return allCatalogMatchCount(catalog.items, catalog.featured, needle, english, {
       compatibleOnly: compatFilterActive,
       dshVersion,
     })
-  }, [catalog, installedSelected, officialSelected, shown.length, featuredSelected, scope, needle, english, compatFilterActive, dshVersion])
+  }, [catalog, installedSelected, officialSelected, shown.length, featuredSelected, lastMonthSelected, scope, needle, english, compatFilterActive, dshVersion])
   const paged = pageOf(shown, page)
   useLayoutEffect(() => {
     scrollResultsToTop('instant')
@@ -1506,7 +1544,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   useEffect(() => {
     setPage(0)
     scrollResultsToTop()
-  }, [catalog, category, filterCategory, compatFilterActive, sort, query, english])
+  }, [catalog, category, filterCategory, compatFilterActive, sort, query, english, featuredRandomEnabled])
 
   const canRefresh = snapshot.settingsReady && (enabled || installedSelected || officialSelected)
   const installedRefreshing = installed.state.status === 'loading'
@@ -1624,6 +1662,11 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     setCategory(FEATURED_CATEGORY)
   }
 
+  const switchToLastMonth = (): void => {
+    setFilterCategory('')
+    setCategory(LAST_MONTH_FILTER)
+  }
+
   const hasFilters = query.trim() !== '' || scope !== '' || compatFilterActive
 
   return (
@@ -1668,6 +1711,12 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             <button type="button" className="dsh_market_scopeButton" aria-pressed={featuredChipPressed}
               onClick={switchToFeatured}>
               {t('featured.chip')} {catalog?.featured !== undefined && <span>{catalog.featured.count}</span>}
+            </button>
+          )}
+          {showLastMonth && (
+            <button type="button" className="dsh_market_scopeButton" aria-pressed={lastMonthSelected}
+              onClick={switchToLastMonth}>
+              {lastMonthLabel} <span>{lastMonthWindow.items.length}</span>
             </button>
           )}
           {showOfficialChip && (
@@ -1772,7 +1821,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 </button>
               </Tooltip>
             )}
-            {allSelected && catalog !== null && <MarketSelector
+            {(allSelected || lastMonthSelected) && catalog !== null && <MarketSelector
               value={sort} onChange={setSort} label={t('filter.sort')} className="dsh_market_sort"
               options={[
                 { value: 'active', label: t('filter.sort.active') },
@@ -1894,6 +1943,34 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                         secondaryAction={hasFilters ? { label: t('filter.clear'), onClick: clearFilters } : undefined}
                       />
                       )
+                    : lastMonthSelected
+                      ? (
+                        <MarketEmptyState
+                          icon="scope"
+                          badge={needle !== '' && allMatchCount > 0 ? t('empty.allFound', { count: String(allMatchCount) }) : undefined}
+                          title={t('empty.lastMonthTitle', { scope: lastMonthLabel })}
+                          description={needle === ''
+                            ? t('empty.lastMonthScope', { month: lastMonthWindow.month, total: String(catalog.items.length) })
+                            : allMatchCount > 0
+                              ? t('empty.lastMonthHasAll', {
+                                  month: lastMonthWindow.month,
+                                  recent: String(lastMonthWindow.items.length),
+                                  count: String(allMatchCount),
+                                })
+                              : t('empty.lastMonthNoAll', {
+                                  month: lastMonthWindow.month,
+                                  recent: String(lastMonthWindow.items.length),
+                                  total: String(catalog.items.length),
+                                })}
+                          primaryAction={{
+                            label: t('empty.switchToAll'),
+                            count: needle === '' ? catalog.items.length : allMatchCount > 0 ? allMatchCount : undefined,
+                            arrow: true,
+                            onClick: () => switchToAll(needle !== '' && allMatchCount === 0),
+                          }}
+                          secondaryAction={hasFilters ? { label: t('filter.clear'), onClick: clearFilters } : undefined}
+                        />
+                        )
                     : scope !== '' && allMatchCount > 0
                       ? (
                         <MarketEmptyState
@@ -1975,7 +2052,9 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                   )}
                   <span>{[
                     item.owner,
-                    item.pushedAt.slice(0, 10),
+                    lastMonthSelected && item.addedAt
+                      ? t('lastMonth.addedOn', { date: item.addedAt })
+                      : item.pushedAt.slice(0, 10),
                     item.archived ? t('repository.archived') : '',
                     item.disabled ? t('repository.disabled') : '',
                   ].filter(part => part !== '').join(' · ')}</span>

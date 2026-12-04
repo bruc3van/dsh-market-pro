@@ -1699,7 +1699,7 @@ function compactV4Feed(overrides: Record<string, unknown> = {}) {
 }
 
 test('parseSelectionMeta and selectionMetaUrlOf handle live envelope shape, bounds, and URL mapping', () => {
-  assert.equal(CATALOG_FORMAT, 12)
+  assert.equal(CATALOG_FORMAT, 13)
   assert.equal(TARBALL_SELECTION_META_PATH, 'package/data/plugin-selection-meta.json')
   assert.equal(selectionMetaUrlOf(DEFAULT_CATALOG_BASE), 'https://cdn.jsdelivr.net/npm/awesome-dsh-plugin-feed@latest/data/plugin-selection-meta.json')
   assert.equal(selectionMetaUrlOf(MIRROR_CATALOG_BASE), 'https://unpkg.com/awesome-dsh-plugin-feed@latest/data/plugin-selection-meta.json')
@@ -2255,4 +2255,100 @@ test('searchAiCatalog matches and ranks plugins via hydrated sidecar keywords wi
   assert.equal(zhHit.entries[0]?.fullName, 'tw93/Mole')
   const enHit = searchAiCatalog(catalog, false, [], { query: 'system cleaner' })
   assert.equal(enHit.entries[0]?.fullName, 'tw93/Mole')
+})
+
+test('deriveMarket parses schema-3 added_at, schema-4 a, rejects invalid calendar days, and hydrates npmWeeklyDownloads', () => {
+  const schema3 = deriveMarket({
+    schema_version: 3,
+    source_fetched_at: '2026-12-03T16:32:20.045Z',
+    source_repo_count: 3,
+    subscription_updated_at: '2026-12-03T16:32:20.045Z',
+    entries: [
+      {
+        full_name: 'owner/mono',
+        description: 'Monorepo plugin',
+        stargazers_count: 100,
+        language: 'TypeScript',
+        license: 'MIT',
+        pushed_at: '2026-12-01T00:00:00Z',
+        added_at: '2026-11-20',
+        default_branch: 'main',
+        category: 'tools',
+        category_zh: '工具',
+        category_en: 'Tools',
+        install_status: 'command',
+        packages: { mode: 'command', targets: [{ install: 'mono-a', profile: 'web', note: '' }], tasks: [], requirements: [], note: '' },
+      },
+      {
+        full_name: 'owner/bad-date',
+        description: 'Invalid leap day',
+        stargazers_count: 10,
+        language: 'TypeScript',
+        license: 'MIT',
+        pushed_at: '2026-12-01T00:00:00Z',
+        added_at: '2026-02-31',
+        default_branch: 'main',
+        category: 'tools',
+        category_zh: '工具',
+        category_en: 'Tools',
+        install_status: 'none',
+      },
+    ],
+    subscription: {
+      format: 1,
+      metadata: { categories: { tools: { title: { zh: '工具', en: 'Tools' } } } },
+      plugins: [
+        {
+          name: 'mono-a',
+          title: { zh: 'Mono A', en: 'Mono A' },
+          description: { zh: 'A', en: 'A' },
+          repository: { url: 'https://github.com/owner/mono' },
+          metadata: { category: 'tools', sortKeys: { stars: 100, npm_weekly_downloads: 120 } },
+          versions: [{ version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } }],
+        },
+        {
+          name: 'mono-b',
+          title: { zh: 'Mono B', en: 'Mono B' },
+          description: { zh: 'B', en: 'B' },
+          repository: { url: 'https://github.com/owner/mono' },
+          metadata: { category: 'tools', sortKeys: { stars: 100, npm_weekly_downloads: 480 } },
+          versions: [{ version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } }],
+        },
+      ],
+    },
+  }, 1000)
+
+  assert.equal(schema3.items[0]?.addedAt, '2026-11-20')
+  assert.equal(schema3.items[0]?.npmWeeklyDownloads, 480)
+  assert.equal(schema3.items[1]?.addedAt, undefined)
+  assert.equal(schema3.items[1]?.npmWeeklyDownloads, undefined)
+  assert.equal(schema3.featured?.entries[0]?.item.addedAt, '2026-11-20')
+  assert.equal(schema3.featured?.entries[0]?.item.npmWeeklyDownloads, 120)
+  assert.equal(schema3.featured?.entries[1]?.item.npmWeeklyDownloads, 480)
+
+  const schema4 = deriveMarket(compactV4Feed({
+    entries: [
+      { n: 'tw93/Mole', d: 'Cleanup tool', s: 76325, c: 0, a: '2026-11-12', is: 'none' },
+      { n: 'demo/solid-en', d: 'Invalid format', s: 50, c: 0, a: 'not-a-date', is: 'none' },
+    ],
+    subscription: {
+      format: 1,
+      metadata: { categories: { utilities: { title: { zh: '实用工具', en: 'Utilities' } } } },
+      plugins: [
+        {
+          name: 'mole-plugin',
+          title: { zh: 'Mole', en: 'Mole' },
+          description: { zh: '清理工具', en: 'Cleanup' },
+          repository: { url: 'https://github.com/tw93/Mole' },
+          metadata: { category: 'utilities', sortKeys: { npm_weekly_downloads: 4534 } },
+          versions: [{ version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } }],
+        },
+      ],
+    },
+  }), 1000)
+
+  assert.equal(schema4.items[0]?.addedAt, '2026-11-12')
+  assert.equal(schema4.items[0]?.npmWeeklyDownloads, 4534)
+  assert.equal(schema4.items[1]?.addedAt, undefined)
+  assert.equal(schema4.items[1]?.npmWeeklyDownloads, undefined)
 })

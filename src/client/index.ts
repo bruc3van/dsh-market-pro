@@ -145,7 +145,12 @@ interface SessionPathFace {
   openWorkspacePath(request: { path: string }): Promise<{ ok: true; value: { opened: true } } | { ok: false; error: { code: string; message: string } }>
 }
 
-const defaultSettings = (): SafeMarketSettings => ({ enabled: false, aiAssistantEnabled: true, telemetryEnabled: true })
+const defaultSettings = (): SafeMarketSettings => ({
+  enabled: false,
+  aiAssistantEnabled: true,
+  telemetryEnabled: true,
+  featuredRandomEnabled: true,
+})
 
 function detectClientHostKind(): TelemetryHostKind {
   try {

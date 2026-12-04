@@ -196,18 +196,22 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     seat = { status: 'disposed', data: seat.data }
   }
 
-  // A stored reduction answers a different question than the current config
-  // asked, so only adopt state cut with the same market size and base — and
-  // derived by a parse of the same shape as this build's.
+  // Format 12 has the same catalog rows except for fields added as optional
+  // in format 13. Keep it available until a fresh feed has been parsed.
   const usable = (candidate: SafeMarketDomainState): boolean =>
-    candidate.catalog !== null && candidate.catalogFormat === CATALOG_FORMAT
+    candidate.catalog !== null && (candidate.catalogFormat === CATALOG_FORMAT || candidate.catalogFormat === 12)
     && candidate.marketSize === resolved.marketSize && candidate.catalogBase === resolved.catalogBase
     && candidate.dshVersion === dshVersion
   const cache: CatalogCache = {
     ready: domainReady,
     read: () => (
       usable(seat.data)
-        ? { catalog: seat.data.catalog, marketEtag: seat.data.marketEtag, activeBase: seat.data.activeBase }
+        ? {
+            catalog: seat.data.catalog,
+            marketEtag: seat.data.marketEtag,
+            activeBase: seat.data.activeBase,
+            requiresRebuild: seat.data.catalogFormat !== CATALOG_FORMAT,
+          }
         : { catalog: null, marketEtag: '', activeBase: '' }
     ),
     write: (next) => {

@@ -18,17 +18,24 @@ import { adoptStyles, cssText, STYLE_ID } from '../src/client/styles.ts'
 import { buildRefreshTooltip, formatRefreshTimestamp, formatVersionTag, joinRefreshTooltip } from '../src/client/refreshTooltip.ts'
 import {
   INSTALLED_FILTER,
+  LAST_MONTH_FILTER,
   SELF_CARD_KEY,
   activeHeatScore,
   allCatalogMatchCount,
+  createShuffleSeed,
   featuredRows,
   hasInstallTarget,
   installState,
   installedReviewCardKey,
   isCompatibleCatalogItem,
+  lastMonthCatalogWindow,
   marketRows,
   matches,
   matchesSkill,
+  nextFeaturedShuffleSeed,
+  pageOf,
+  previousCalendarMonth,
+  shuffleFeaturedEntries,
   sortMarketRows,
   starCount,
   stateOf,
@@ -599,11 +606,12 @@ test('one failed entry makes the package read as failed, not running', () => {
 test('the reserved filter keys cannot collide with a catalog key', () => {
   // Catalog category keys are slugs and card keys are `owner/name`; neither
   // can contain a colon, which is what keeps these two sentinels distinct.
-  for (const reserved of [INSTALLED_FILTER, SELF_CARD_KEY]) {
+  for (const reserved of [INSTALLED_FILTER, LAST_MONTH_FILTER, SELF_CARD_KEY]) {
     assert.ok(reserved.includes(':'), `${reserved} needs the colon that makes it unmistakable`)
     assert.ok(!REPOSITORY_SLUG_PATTERN.test(reserved), `${reserved} must not be a possible catalog row key`)
   }
   assert.notEqual(INSTALLED_FILTER as string, SELF_CARD_KEY as string)
+  assert.notEqual(LAST_MONTH_FILTER as string, INSTALLED_FILTER as string)
   assert.ok(!REPOSITORY_SLUG_PATTERN.test(installedReviewCardKey('@scope/demo')))
   assert.notEqual(installedReviewCardKey('demo'), installedReviewCardKey('@scope/demo'))
 })
@@ -858,4 +866,79 @@ test('refreshTooltip helpers normalize versions, timestamps, and middle-dot labe
     '本机配置（web） · DSH v0.2.2-rc.5',
   )
   assert.equal(buildRefreshTooltip(t, { source: '' }), undefined)
+})
+
+test('featured shuffle helpers permute 300 entries deterministically per seed and vary across visits', () => {
+  const entries = Array.from({ length: 300 }, (_, index) => ({ id: `plugin-${String(index).padStart(3, '0')}` }))
+  const snapshot = entries.map(entry => entry.id)
+
+  const shuffledA = shuffleFeaturedEntries(entries, 123456)
+  const shuffledARepeat = shuffleFeaturedEntries(entries, 123456)
+  const shuffledB = shuffleFeaturedEntries(entries, 654321)
+
+  // Original input array is untouched.
+  assert.deepEqual(entries.map(entry => entry.id), snapshot)
+  // Same seed is deterministic; different seeds produce different orders.
+  assert.deepEqual(shuffledA, shuffledARepeat)
+  assert.notDeepEqual(shuffledA, shuffledB)
+  // Complete permutation with no duplicates or dropped entries.
+  assert.equal(shuffledA.length, 300)
+  assert.deepEqual(
+    shuffledA.map(entry => entry.id).sort(),
+    snapshot,
+  )
+
+  const firstPageA = pageOf(shuffledA, 0, 50)
+  const firstPageB = pageOf(shuffledB, 0, 50)
+  assert.equal(firstPageA.items.length, 50)
+  assert.equal(firstPageA.pages, 6)
+  assert.notDeepEqual(firstPageA.items, firstPageB.items)
+  assert.ok(
+    firstPageA.items.some(entry => Number(entry.id.slice('plugin-'.length)) >= 50),
+    'shuffling surfaces curated entries beyond the initial 50 on the home page',
+  )
+
+  // Edge cases and non-repeating runtime seed generation.
+  assert.deepEqual(shuffleFeaturedEntries([], 42), [])
+  assert.deepEqual(shuffleFeaturedEntries([entries[0]!], 42), [entries[0]!])
+  assert.notEqual(createShuffleSeed(42), 42)
+  const seed1 = nextFeaturedShuffleSeed()
+  const seed2 = nextFeaturedShuffleSeed()
+  assert.notEqual(seed1, seed2)
+})
+
+test('previousCalendarMonth and lastMonthCatalogWindow resolve previous-month approvals with stale-cache fallback', () => {
+  assert.equal(previousCalendarMonth(new Date(2026, 0, 15)), '2025-12')
+  assert.equal(previousCalendarMonth(new Date(2026, 2, 31)), '2026-02')
+  assert.equal(previousCalendarMonth('2026-12-03T16:32:20.045Z'), '2026-11')
+  assert.equal(previousCalendarMonth('2026-01-01'), '2025-12')
+  assert.equal(previousCalendarMonth('2026-02-31'), '')
+  assert.equal(previousCalendarMonth('invalid'), '')
+
+  const items: MarketPlugin[] = [
+    plugin({ fullName: 'a/nov-tools', name: 'nov-tools', category: 'tools', categoryZh: '工具', categoryEn: 'Tools', addedAt: '2026-11-18' }),
+    plugin({ fullName: 'b/nov-ai', name: 'nov-ai', category: 'agents', categoryZh: '代理', categoryEn: 'Agents', addedAt: '2026-11-01' }),
+    plugin({ fullName: 'c/nov-tools-2', name: 'nov-tools-2', category: 'tools', categoryZh: '工具', categoryEn: 'Tools', addedAt: '2026-11-29' }),
+    plugin({ fullName: 'd/dec-tools', name: 'dec-tools', category: 'tools', categoryZh: '工具', categoryEn: 'Tools', addedAt: '2026-12-02' }),
+    plugin({ fullName: 'e/oct-tools', name: 'oct-tools', category: 'tools', categoryZh: '工具', categoryEn: 'Tools', addedAt: '2026-10-25' }),
+    plugin({ fullName: 'f/legacy', name: 'legacy', category: 'tools', categoryZh: '工具', categoryEn: 'Tools' }),
+  ]
+
+  const current = lastMonthCatalogWindow(items, '2026-12-03T00:00:00.000Z', new Date(2026, 11, 5))
+  assert.equal(current.month, '2026-11')
+  assert.deepEqual(current.items.map(item => item.fullName), ['a/nov-tools', 'b/nov-ai', 'c/nov-tools-2'])
+  assert.deepEqual(current.categories, [
+    { key: 'tools', zh: '工具', en: 'Tools', count: 2 },
+    { key: 'agents', zh: '代理', en: 'Agents', count: 1 },
+  ])
+
+  // Offline stale snapshot opened in 2027-02 still falls back to the month prior to its own fetchedAt.
+  const staleFallback = lastMonthCatalogWindow(items, '2026-12-03T00:00:00.000Z', new Date(2027, 1, 10))
+  assert.equal(staleFallback.month, '2026-11')
+  assert.equal(staleFallback.items.length, 3)
+
+  // Legacy feed without addedAt hides Last month cleanly.
+  const legacyOnly = lastMonthCatalogWindow([plugin({ fullName: 'g/no-date', name: 'no-date' })], '2026-12-03T00:00:00.000Z', new Date(2026, 11, 5))
+  assert.deepEqual(legacyOnly.items, [])
+  assert.deepEqual(legacyOnly.categories, [])
 })

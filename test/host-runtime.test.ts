@@ -10,19 +10,55 @@ import Settings from '@deepseek-ai/dsh-settings'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import * as Market from '../lib/index.js'
+import { CATALOG_FORMAT, deriveMarket } from '../src/catalog.ts'
 import { initialDomainState } from '../src/store.ts'
 import { SAFE_MARKET_INVOCATIONS } from '../src/contract.ts'
 
-test('built market boots, registers RPCs, and persists settings and plugin toggles across restarts', async () => {
+test('built market boots, upgrades its catalog cache, and persists settings and plugin toggles across restarts', async t => {
   // The lane under test is whichever host version the manifest pins in devDependencies.
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')) as { devDependencies: Record<string, string> }
   assert.equal(getDshRuntimeVersion(), manifest.devDependencies['@deepseek-ai/dsh-app-boot'])
   const home = await realpath(await mkdtemp(join(tmpdir(), 'safe-market-host-')))
   const previousHome = process.env.DSH_HOME
   const previousTelemetry = process.env.DSH_MARKET_TELEMETRY
+  const contexts = []
+  const catalogBase = 'https://example.com/feed.json'
+  const entry = { full_name: 'owner/plugin', description: 'A catalog plugin', category: 'dev' }
+  const feed = {
+    schema_version: 3,
+    entries: [entry],
+    subscription: {
+      format: 1,
+      plugins: [{
+        name: 'dsh-test-plugin',
+        repository: { url: 'https://github.com/owner/plugin' },
+        versions: [{ version: '1.0.0', source: { type: 'npm' } }],
+      }],
+    },
+  }
+  let diskState: typeof initialDomainState = {
+    ...initialDomainState,
+    catalog: deriveMarket(feed, 1000),
+    catalogBase,
+    activeBase: catalogBase,
+    catalogFormat: 12,
+    marketEtag: '"same-feed"',
+    marketSize: 1000,
+    dshVersion: getDshRuntimeVersion(),
+  }
+  let feedStatus = 503
+  const validators: Array<string | null> = []
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(String(input), catalogBase)
+    validators.push(new Headers(init?.headers).get('if-none-match'))
+    if (feedStatus !== 200) return new Response(null, { status: feedStatus })
+    return Response.json({
+      ...feed,
+      entries: [{ ...entry, added_at: '2026-11-18' }],
+    }, { headers: { etag: '"same-feed"' } })
+  })
   process.env.DSH_HOME = home
   process.env.DSH_MARKET_TELEMETRY = '0'
-  const contexts = []
   try {
     // Application-owned directory: neither config nor DSH_HOME may redirect the manager.
     const dir = join(home, 'application-profile', 'test')
@@ -50,7 +86,7 @@ test('built market boots, registers RPCs, and persists settings and plugin toggl
       { id: 'settings', name: 'cordis:settings' },
       { id: 'skills', name: 'cordis:skills' },
       { id: 'typert', name: 'cordis:typert' },
-      { id: 'renamed-market', name: 'cordis:market', config: { profile: 'web' } },
+      { id: 'renamed-market', name: 'cordis:market', config: { profile: 'web', catalogBase } },
     ] }]))
     await writeFile(join(dir, 'cordis.yml'), '[]\n')
     const profile = {
@@ -71,7 +107,7 @@ test('built market boots, registers RPCs, and persists settings and plugin toggl
           },
         })
         ctx.provide('storageDomain', { open: async () => ({
-          global: { get: () => initialDomainState, set: async () => {} }, close: async () => {},
+          global: { get: () => diskState, set: async next => { diskState = next } }, close: async () => {},
         }) })
         Object.assign(ctx.loader.builtins, {
           editor: ConfigEditor, settings: Settings, skills: SkillRegistry, typert: TypertRegistry, market: Market,
@@ -85,7 +121,34 @@ test('built market boots, registers RPCs, and persists settings and plugin toggl
     }
     const first = await start()
     const market = first.get('dshMarketPro')
-    assert.deepEqual(market.getSettings(), { enabled: true, aiAssistantEnabled: true, telemetryEnabled: true })
+    const catalogSignal = new AbortController().signal
+    const cached = await market.getCatalog(false, catalogSignal)
+    assert.equal(cached.catalog?.items[0]?.fullName, entry.full_name)
+    assert.equal(cached.catalog?.featured?.entries[0]?.item.fullName, entry.full_name)
+    assert.equal(cached.stale, true)
+    assert.ok(validators.length > 0, 'a recently cached format 12 snapshot must still start an unconditional refresh')
+    const offline = await market.getCatalog(true, catalogSignal)
+    assert.equal(offline.catalog?.items[0]?.fullName, entry.full_name)
+    assert.equal(offline.stale, true)
+    assert.equal(diskState.catalogFormat, 12)
+    assert.ok(validators.every(validator => validator === null))
+
+    feedStatus = 304
+    const unchanged = await market.getCatalog(true, catalogSignal)
+    assert.equal(unchanged.stale, true)
+    assert.equal(diskState.catalogFormat, 12)
+
+    feedStatus = 200
+    const upgraded = await market.getCatalog(true, catalogSignal)
+    assert.equal(upgraded.catalog?.items[0]?.addedAt, '2026-11-18')
+    assert.equal(upgraded.stale, false)
+    assert.equal(diskState.catalogFormat, CATALOG_FORMAT)
+    assert.equal(validators.at(-1), null)
+    feedStatus = 304
+    assert.equal((await market.getCatalog(true, catalogSignal)).stale, false)
+    assert.equal(validators.at(-1), '"same-feed"')
+
+    assert.deepEqual(market.getSettings(), { enabled: true, aiAssistantEnabled: true, telemetryEnabled: true, featuredRandomEnabled: true })
     assert.equal((await first.skills.list()).some(skill => skill.name === 'market-pro'), true)
     assert.deepEqual([...first.mountedTools].sort(), ['dsh_market_pro', 'dsh_mcp_pro', 'dsh_skills_pro'])
     assert.equal(market.describe().profile, 'test')
@@ -132,16 +195,17 @@ test('built market boots, registers RPCs, and persists settings and plugin toggl
     assert.equal(first.get('marketTestDemo'), undefined)
     await market.updateSettings({ field: 'enabled', value: false })
     await assert.rejects(market.getCatalog(false, new AbortController().signal), /disabled/)
-    assert.deepEqual(await market.updateSettings({ field: 'enabled', value: true }), { enabled: true, aiAssistantEnabled: true, telemetryEnabled: true })
-    assert.deepEqual(market.getSettings(), { enabled: true, aiAssistantEnabled: true, telemetryEnabled: true }, 'the original service must observe live edits')
-    assert.deepEqual(await market.updateSettings({ field: 'aiAssistantEnabled', value: false }), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: true })
-    assert.deepEqual(await market.updateSettings({ field: 'telemetryEnabled', value: false }), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false })
+    assert.deepEqual(await market.updateSettings({ field: 'enabled', value: true }), { enabled: true, aiAssistantEnabled: true, telemetryEnabled: true, featuredRandomEnabled: true })
+    assert.deepEqual(market.getSettings(), { enabled: true, aiAssistantEnabled: true, telemetryEnabled: true, featuredRandomEnabled: true }, 'the original service must observe live edits')
+    assert.deepEqual(await market.updateSettings({ field: 'aiAssistantEnabled', value: false }), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: true })
+    assert.deepEqual(await market.updateSettings({ field: 'telemetryEnabled', value: false }), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: true })
+    assert.deepEqual(await market.updateSettings({ field: 'featuredRandomEnabled', value: false }), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false })
     assert.equal((await first.skills.list()).some(skill => skill.name === 'market-pro'), false, 'disabling AI assistant withdraws the built-in skill immediately')
     assert.deepEqual([...first.mountedTools], [], 'disabling AI assistant withdraws all three AI tools immediately')
     assert.match(await readFile(profile.patchPath, 'utf8'), /enabled: true/)
     await first.fiber.dispose()
     const second = await start()
-    assert.deepEqual(second.get('dshMarketPro').getSettings(), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false })
+    assert.deepEqual(second.get('dshMarketPro').getSettings(), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false })
     assert.equal((await second.skills.list()).some(skill => skill.name === 'market-pro'), false)
     assert.deepEqual([...second.mountedTools], [])
     assert.equal(second.get('marketTestDemo'), undefined, 'the user patch must keep the plugin disabled after restart')
@@ -152,13 +216,14 @@ test('built market boots, registers RPCs, and persists settings and plugin toggl
     await second.get('dshMarketPro').updateSettings({ field: 'enabled', value: false })
     await second.get('dshMarketPro').updateSettings({ field: 'aiAssistantEnabled', value: true })
     await second.get('dshMarketPro').updateSettings({ field: 'telemetryEnabled', value: true })
-    assert.deepEqual(second.get('dshMarketPro').getSettings(), { enabled: false, aiAssistantEnabled: true, telemetryEnabled: true })
+    await second.get('dshMarketPro').updateSettings({ field: 'featuredRandomEnabled', value: true })
+    assert.deepEqual(second.get('dshMarketPro').getSettings(), { enabled: false, aiAssistantEnabled: true, telemetryEnabled: true, featuredRandomEnabled: true })
     assert.equal((await second.skills.list()).some(skill => skill.name === 'market-pro'), true)
     assert.deepEqual([...second.mountedTools].sort(), ['dsh_market_pro', 'dsh_mcp_pro', 'dsh_skills_pro'])
     await second.fiber.dispose()
     const third = await start()
     assert.equal(third.get('marketTestDemo'), true, 'the plugin must stay enabled after restart')
-    assert.deepEqual(third.get('dshMarketPro').getSettings(), { enabled: false, aiAssistantEnabled: true, telemetryEnabled: true })
+    assert.deepEqual(third.get('dshMarketPro').getSettings(), { enabled: false, aiAssistantEnabled: true, telemetryEnabled: true, featuredRandomEnabled: true })
   } finally {
     for (const ctx of contexts.reverse()) await ctx.fiber.dispose()
     if (previousHome === undefined) delete process.env.DSH_HOME
@@ -234,7 +299,7 @@ test('disabling telemetry clears persisted telemetryId immediately, across the d
     await new Promise(resolve => setTimeout(resolve, 20))
     const market1 = first.get('dshMarketPro')
     assert.deepEqual(await market1.updateSettings({ field: 'telemetryEnabled', value: false }), {
-      enabled: true, aiAssistantEnabled: true, telemetryEnabled: false,
+      enabled: true, aiAssistantEnabled: true, telemetryEnabled: false, featuredRandomEnabled: true,
     })
     assert.ok(writes1.length >= 1)
     assert.equal(diskState.telemetryId, '')

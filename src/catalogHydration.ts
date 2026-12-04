@@ -34,6 +34,7 @@ export function hydrateRepositoriesFromSubscription(
 ): void {
   const subIconByRepo = new Map<string, string>()
   const subKeywordsByRepo = new Map<string, string[]>()
+  const subDownloadsByRepo = new Map<string, number>()
   const subTargetByPackage = new Map<string, InstallTargetInfo>()
   const subTargetByGitLocator = new Map<string, InstallTargetInfo>()
   const subRepoCount = new Map<string, number>()
@@ -59,6 +60,12 @@ export function hydrateRepositoriesFromSubscription(
     if (nextCount === 1 && subTarget !== undefined) subSingleTargetByRepo.set(key, subTarget)
     else subSingleTargetByRepo.delete(key)
     if (entry.item.icon && !subIconByRepo.has(key)) subIconByRepo.set(key, entry.item.icon)
+    if (entry.item.npmWeeklyDownloads !== undefined) {
+      const previousDownloads = subDownloadsByRepo.get(key)
+      if (previousDownloads === undefined || entry.item.npmWeeklyDownloads > previousDownloads) {
+        subDownloadsByRepo.set(key, entry.item.npmWeeklyDownloads)
+      }
+    }
     const words = subKeywordsByRepo.get(key) ?? []
     for (const word of [entry.item.packageName, entry.item.titleZh, entry.item.titleEn, ...(entry.item.keywords ?? [])]) {
       if (typeof word === 'string' && word !== '') words.push(word)
@@ -128,12 +135,19 @@ export function hydrateRepositoriesFromSubscription(
       }
     }
     const mergedKeywords = extraKeywords === undefined ? item.keywords : mergeUniqueKeywords(item.keywords, extraKeywords)
-    if (icon === item.icon && mergedKeywords === item.keywords && nextInstallInfo === item.installInfo) continue
+    const npmWeeklyDownloads = item.npmWeeklyDownloads ?? subDownloadsByRepo.get(key)
+    if (
+      icon === item.icon
+      && mergedKeywords === item.keywords
+      && nextInstallInfo === item.installInfo
+      && npmWeeklyDownloads === item.npmWeeklyDownloads
+    ) continue
     const hydrated: MarketPlugin = {
       ...item,
       ...(icon === undefined ? {} : { icon }),
       ...(mergedKeywords === undefined ? {} : { keywords: mergedKeywords }),
       ...(nextInstallInfo === undefined ? {} : { installInfo: nextInstallInfo }),
+      ...(npmWeeklyDownloads === undefined ? {} : { npmWeeklyDownloads }),
     }
     items[i] = hydrated
     byName.set(key, hydrated)

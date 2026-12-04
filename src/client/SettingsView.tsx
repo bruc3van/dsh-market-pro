@@ -38,6 +38,7 @@ export function SettingsView({
   const baseId = useId()
   const aiHeadingId = `${baseId}-ai`
   const catalogHeadingId = `${baseId}-catalog`
+  const featuredRandomHeadingId = `${baseId}-featured-random`
   const telemetryHeadingId = `${baseId}-telemetry`
   const starHeadingId = `${baseId}-star`
   const mounted = useRef(true)
@@ -112,6 +113,21 @@ export function SettingsView({
             label={t('settings.catalog.title')}
             disabled={controlsDisabled}
             onChange={next => toggle('enabled', next)}
+          />
+        </div>
+      </section>
+
+      <section className="dsh_market_settingRow" aria-labelledby={featuredRandomHeadingId}>
+        <div className="dsh_market_settingHead">
+          <div className="dsh_market_settingCopy">
+            <h4 id={featuredRandomHeadingId} className="dsh_market_settingName">{t('settings.featuredRandom.title')}</h4>
+            <p className="dsh_market_settingBody">{t('settings.featuredRandom.desc')}</p>
+          </div>
+          <Switch
+            checked={settings.featuredRandomEnabled}
+            label={t('settings.featuredRandom.title')}
+            disabled={controlsDisabled}
+            onChange={next => toggle('featuredRandomEnabled', next)}
           />
         </div>
       </section>

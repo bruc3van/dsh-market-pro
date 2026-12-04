@@ -70,11 +70,10 @@ const TITLE_LIMIT = 60
 const SCHEMA_VERSION = 2
 
 /**
- * The shape {@link deriveMarket} produces. A stored catalog records the
- * format it was derived under, and the cache gate refuses any other: a
- * revalidation only asks whether the FEED changed, so after an upgrade that
- * changes the parse a 304 would keep serving the old build's reduction
- * forever. Bump this whenever the derived catalog gains or changes a field.
+ * The shape {@link deriveMarket} produces. Only a catalog reduced under the
+ * current format can be revalidated with a 304. A compatible older reduction
+ * can serve as a fallback while the current build fetches and parses the feed.
+ * Bump this whenever the derived catalog gains or changes a field.
  * 1 — before the editorial picks; 2 — `featured`; 3 — inline pick descriptions;
  * 4 — v2-only feeds; 5 — complete catalogs and package-identified subscriptions;
  * 6 — up to 100 editorial picks with their own category totals;
@@ -84,8 +83,9 @@ const SCHEMA_VERSION = 2
  * 10 — DSH runtime compatibility target selection (`dshEngine`, `compatFallback`) hydrated across subscription and repository cards.
  * 11 — `plugin-selection-meta.json` sidecar keywords and weak-description Chinese summary hydration.
  * 12 — `feedVersion`, the feed package version carried in the catalog envelope.
+ * 13 — `addedAt` (catalog approval date from `a`/`added_at`) and zero-byte `npmWeeklyDownloads` hydration from subscription.
  */
-export const CATALOG_FORMAT = 12
+export const CATALOG_FORMAT = 13
 
 /** The editorial list is capped. Published subscription packages are not. */
 const FEATURED_LIMIT = 1000
@@ -110,6 +110,7 @@ interface RawEntry {
   language?: unknown
   license?: unknown
   pushed_at?: unknown
+  added_at?: unknown
   default_branch?: unknown
   category?: unknown
   category_zh?: unknown
@@ -120,6 +121,7 @@ interface RawEntry {
   s?: unknown
   c?: unknown
   p?: unknown
+  a?: unknown
   l?: unknown
   lic?: unknown
   b?: unknown
@@ -150,7 +152,7 @@ interface RawFeaturedEntry {
 
 /** Where a parsed catalog survives a restart. */
 export interface CatalogCache {
-  read: () => { catalog: MarketCatalog | null; marketEtag: string; activeBase: string }
+  read: () => { catalog: MarketCatalog | null; marketEtag: string; activeBase: string; requiresRebuild?: boolean }
   write: (next: { catalog: MarketCatalog; marketEtag: string; activeBase: string }) => void
   ready?: Promise<void>
 }
@@ -177,6 +179,27 @@ export function stripUnusedSubscription(catalog: MarketCatalog): MarketCatalog {
     ...rest,
     categories: catalog.categories.filter(entry => entry.key !== SUBSCRIPTION_CATEGORY),
   }
+}
+
+const ADDED_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/
+
+function isValidCalendarDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) return false
+  const maxDay = month === 2
+    ? (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28)
+    : (month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31)
+  return day <= maxDay
+}
+
+function addedDay(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  const match = ADDED_DAY_PATTERN.exec(trimmed)
+  if (match === null) return ''
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  return isValidCalendarDay(year, month, day) ? trimmed.slice(0, 10) : ''
 }
 
 function count(value: unknown): number {
@@ -304,6 +327,7 @@ function deriveMarketInternal(
     const rawStatus = isCompact ? (row.is ?? row.install_status ?? 'none') : row.install_status
     const archived = isCompact ? (row.ar === 1 || row.ar === true || row.archived === true) : row.archived === true
     const disabled = isCompact ? (row.di === 1 || row.di === true || row.disabled === true) : row.disabled === true
+    const addedAt = addedDay(isCompact ? (row.a ?? row.added_at) : row.added_at)
     items.push({
       ...(typeof row.icon === 'string' && isMarketIcon(row.icon) ? { icon: row.icon } : {}),
       ...(Array.isArray(row.keywords) ? { keywords: row.keywords.filter((word): word is string => typeof word === 'string').slice(0, 200).map(word => clipCatalogText(word, 100)) } : {}),
@@ -314,6 +338,7 @@ function deriveMarketInternal(
       ...(titleZh === '' ? {} : { titleZh }),
       ...(titleEn === '' ? {} : { titleEn }),
       ...(descriptionEn === '' ? {} : { descriptionEn }),
+      ...(addedAt === '' ? {} : { addedAt }),
       fullName,
       owner: fullName.slice(0, slash),
       name: fullName.slice(slash + 1),
@@ -488,7 +513,7 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
 
   type CatalogSnapshotSlot =
     | { readonly status: 'empty' }
-    | { readonly status: 'loaded'; readonly catalog: MarketCatalog; readonly marketEtag: string; readonly activeBase: string }
+    | { readonly status: 'loaded'; readonly catalog: MarketCatalog; readonly marketEtag: string; readonly activeBase: string; readonly requiresRebuild?: boolean }
 
   type SidecarSnapshotSlot =
     | { readonly status: 'empty' }
@@ -517,8 +542,9 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
     snapshot = {
       status: 'loaded',
       catalog: stripUnusedSubscription(cached.catalog),
-      marketEtag: migratedBase === cached.activeBase ? cached.marketEtag : '',
+      marketEtag: !cached.requiresRebuild && migratedBase === cached.activeBase ? cached.marketEtag : '',
       activeBase: migratedBase,
+      requiresRebuild: cached.requiresRebuild,
     }
   }
   let flight: RefreshFlightState = { status: 'idle', lastFailureAt: 0 }
@@ -544,7 +570,7 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
   }
 
   const fresh = (): boolean => {
-    if (snapshot.status !== 'loaded') return false
+    if (snapshot.status !== 'loaded' || snapshot.requiresRebuild) return false
     const at = Date.parse(snapshot.catalog.refreshedAt)
     return Number.isFinite(at) && Date.now() - at < REFRESH_INTERVAL_MS
   }
@@ -570,7 +596,7 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
     const probeUrl = base === CN_MIRROR_CATALOG_BASE ? `${base}?cache=0` : base
     const response = await fetchFollowing(probeUrl, wireEtag, abortSignal)
     if (response.status === 304) {
-      if (current === null) throw new Error('catalog HTTP 304')
+      if (current === null || current.requiresRebuild) throw new Error('catalog HTTP 304')
       onHeaders?.()
       return { kind: 'not-modified', activeBase: current.activeBase }
     }
@@ -809,7 +835,7 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
         return { accept: true, value: candidate }
       },
       onExhausted: (sawOlderSnapshot, failures) => {
-        if (sawOlderSnapshot && snapshot.status === 'loaded') {
+        if (sawOlderSnapshot && snapshot.status === 'loaded' && !snapshot.requiresRebuild) {
           // Every reachable mirror served an older `@latest` snapshot than our
           // current cache; preserve the newer local catalog and refresh its timestamp.
           return { kind: 'not-modified', activeBase: baselineActiveBase }
@@ -892,7 +918,7 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
       if (signal?.aborted) throw signal.reason ?? new Error('This operation was aborted')
       if (!force && snapshot.status === 'loaded') {
         if (!fresh()) maybeRevalidateInBackground()
-        return { catalog: snapshot.catalog, stale: false, error: '' }
+        return { catalog: snapshot.catalog, stale: snapshot.requiresRebuild === true, error: '' }
       }
       // One network read at a time: the tab can be reopened while the first
       // is still running, and two downloads answer the same question. The

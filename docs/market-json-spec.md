@@ -5,7 +5,9 @@
 默认地址为 `https://cdn.jsdelivr.net/npm/awesome-dsh-plugin-feed@latest/data/market-catalog-v4.json`，失败或首包响应（TTFB）超过 1.5s 自动对冲回退至国内可达的 `https://registry.npmmirror.com/awesome-dsh-plugin-feed/latest`（流式按优先级提取 `market-catalog-v4.json`，支持 `*.npmmirror.com` 官方 tarball 节点）与 `https://unpkg.com/awesome-dsh-plugin-feed@latest/data/market-catalog-v4.json`（粘滞成功源；每个源收到响应头后各自放宽至 8s 下载宽限避免健康下载触发冗余拉取）。多源切换时若候选镜像的发布新鲜度（`published_at`，旧 feed 回退 `source_fetched_at`）落后本地缓存且在 7 天窗口内，会拒绝倒退并继续询问其他镜像；同源响应（含自定义单源 `catalogBase`）及超过 7 天的回退直接采纳，确保上游主动回滚或时钟修正不会锁死缓存。上游 `scripts/safe-market-catalog.mjs` 在 npm 打包时同时生成 schema 4 紧凑主源（约 11.6 MB，gzip 约 4.5 MB）与兼容旧版客户端的 schema 3 精简源（约 16.5 MB），不提交另一份全量生成文件。
 
 - `schema_version: 4`（同时完整兼容 `schema_version: 3` 与 `schema_version: 2`）。
-- schema 4 使用顶层 `category_table` 字典与紧凑字段键（`n/d/s/c/p/l/lic/b/is/pkg/tz/te/de/ar/di`），省略默认值（`install_status: none`、`default_branch: main`、空语言/许可证），且不在 `entries[]` 重复内联订阅插件的 base64 图标与关键词——客户端解析时按仓库 slug 从内嵌 `subscription` 自动补全。
+- schema 4 使用顶层 `category_table` 字典与紧凑字段键（`n/d/s/c/p/a/l/lic/b/is/pkg/tz/te/de/ar/di`），其中 `a`（`added_at`，`YYYY-MM-DD`）来自 `approved.json` 记录的目录收录日期；省略默认值（`install_status: none`、`default_branch: main`、空语言/许可证），且不在 `entries[]` 重复内联订阅插件的 base64 图标、关键词与 `npm_weekly_downloads`——客户端解析时按仓库 slug 从内嵌 `subscription` 自动补全。
+- 客户端在插件市场「精选」之后提供「上月收录」页签，基于 `addedAt` 筛选上一个自然月收录的仓库，默认按活跃热门排序。旧快照只有更早月份的收录记录时，可以回退到快照之前的一个自然月，并在页签上显示实际月份。旧 feed 缺少 `addedAt` 时隐藏该页签。
+- 从目录缓存格式 12 升级时，客户端可以继续浏览旧缓存。Host 重新下载并解析 feed 后，才会以格式 13 保存目录并恢复使用 ETag。
 - `source_fetched_at` / `source_repo_count`：爬取快照时间和扫描仓库数。
 - `feed_version` / `published_at`：本次 npm 发布的 calver 版本号与发布时间戳（2026-11-25 起随包注入，更早的 feed 没有）。`source_fetched_at` 只随爬取快照变化，同一快照重复发布时无法区分新旧，`published_at` 每次发布都递增，是跨镜像新鲜度比较的主键。
 - `repository_count` / `entries[]`：与仓库完整目录使用同一个 `catalogRepositories` 审核、描述和排除规则（`excluded_repos`、`market_exclusions`、`leaderboard_exclusions` 与发布者自排除——榜单排除等于市场排除），不套用旧市场的 1000 条限制。保留归档、禁用状态。

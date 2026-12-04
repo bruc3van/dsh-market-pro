@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
 import { deriveMarket } from '../src/catalog.ts'
 import { marketCatalogSchema } from '../src/contract.ts'
-import { marketKey, pageOf } from '../src/client/rows.ts'
+import { lastMonthCatalogWindow, marketKey, pageOf } from '../src/client/rows.ts'
 import { FEATURED_CATEGORY, SUBSCRIPTION_CATEGORY } from '../src/shapes.ts'
 
 const root = pathToFileURL(`${resolve(process.argv[2] ?? '../awesome-dsh-plugin-pro')}/`)
@@ -78,6 +78,8 @@ for (let i = 0; i < catalog3.items.length; i++) {
   assert.equal(b.icon, a.icon, `schema4 icon hydration mismatch for ${a.fullName}`)
   assert.equal(b.installStatus, a.installStatus, `schema4 installStatus mismatch for ${a.fullName}`)
   assert.deepEqual(b.installInfo, a.installInfo, `schema4 installInfo mismatch for ${a.fullName}`)
+  assert.equal(b.addedAt, a.addedAt, `schema4 addedAt mismatch for ${a.fullName}`)
+  assert.equal(b.npmWeeklyDownloads, a.npmWeeklyDownloads, `schema4 npmWeeklyDownloads mismatch for ${a.fullName}`)
 }
 assert.deepEqual(
   catalog4.featured.entries.map(entry => ({
@@ -111,10 +113,16 @@ for (let i = 0; i < index.plugins.length; i++) {
 assert.equal(pageOf(catalog4.items, 0).items.length, Math.min(50, catalog4.items.length))
 assert.equal(pageOf(featured, 0).items.length, Math.min(50, featured.length))
 assert.equal(pageOf(featured, 0).pages, Math.ceil(featured.length / 50))
+const lastMonth = lastMonthCatalogWindow(catalog4.items, catalog4.fetchedAt)
+assert.ok(lastMonth.items.length > 0, 'expected previous-month approved repositories in live catalog')
 const serialized3 = JSON.stringify(feed3)
 const serialized4 = JSON.stringify(feed4)
 console.log(JSON.stringify({
   repositories: catalog4.items.length,
+  lastMonthMonth: lastMonth.month,
+  lastMonthRepositories: lastMonth.items.length,
+  repositoriesWithAddedAt: catalog4.items.filter(item => item.addedAt).length,
+  repositoriesWithNpmWeeklyDownloads: catalog4.items.filter(item => item.npmWeeklyDownloads !== undefined).length,
   featuredPicks: featured.length,
   subscriptionPlugins: picks.length,
   categories: catalog4.featured.categories,

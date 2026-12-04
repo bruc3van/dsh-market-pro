@@ -11,7 +11,7 @@ interface SubscriptionPlugin {
   description?: unknown
   author?: unknown
   repository?: { url?: unknown }
-  metadata?: { category?: unknown; keywords?: unknown; labels?: unknown; sortKeys?: { stars?: unknown; repositoryUpdated?: unknown } }
+  metadata?: { category?: unknown; keywords?: unknown; labels?: unknown; sortKeys?: { stars?: unknown; repositoryUpdated?: unknown; npm_weekly_downloads?: unknown } }
   versions?: { version?: unknown; source?: { type?: unknown; url?: unknown; commit?: unknown; path?: unknown }; engines?: { dsh?: unknown } }[]
 }
 
@@ -95,6 +95,10 @@ export function deriveSubscription(
     }
     const stars = plugin.metadata?.sortKeys?.stars
     const updated = plugin.metadata?.sortKeys?.repositoryUpdated
+    const rawDownloads = plugin.metadata?.sortKeys?.npm_weekly_downloads
+    const npmWeeklyDownloads = typeof rawDownloads === 'number' && Number.isFinite(rawDownloads) && rawDownloads >= 0
+      ? Math.floor(rawDownloads)
+      : undefined
     const target: InstallTargetInfo = {
       install: chosen.install,
       profile: '',
@@ -104,6 +108,8 @@ export function deriveSubscription(
     }
     const item: MarketPlugin = {
       ...(typeof plugin.icon === 'string' && isMarketIcon(plugin.icon) ? { icon: plugin.icon } : {}),
+      ...(known?.addedAt !== undefined ? { addedAt: known.addedAt } : {}),
+      ...(npmWeeklyDownloads !== undefined ? { npmWeeklyDownloads } : {}),
       packageName, titleZh, titleEn, descriptionEn: label(plugin.description, 'en') || description,
       keywords: keywords.filter(Boolean),
       fullName, owner: fullName.split('/')[0] || label(plugin.author, 'zh') || 'npm',
