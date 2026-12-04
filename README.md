@@ -31,6 +31,7 @@ DeepSeek Harness（DSH）的 AI 原生第三方插件市场（官网与在线目
   - **双向识别与方向性提示**：不仅拦截「插件要求更高版本 DSH」（**需升级 DSH**），也能识别「插件仅支持旧版宿主、已被当前 DSH 拒绝加载」（**插件版本过旧** / **版本不兼容**），以及 Monorepo 半安装兼容性问题，在卡片、安装弹窗、已安装/官方实验性卡片、更新列表与 AI 工具返回中统一呈现具体版本要求与修复指引（引导升级 DSH 或更新插件，并禁用无效启用按钮）。
   - **订阅多版本自动兼容回退**：当订阅插件最新版需要更高版本 DSH 时，自动从多版本索引中选用适配当前 DSH 的最新兼容稳定版，并在安装弹窗中给出内联说明；若安装包仍因版本不兼容被宿主拦截，则本地化展示失败详情并隐藏无效重试按钮。
 - **已安装管理、筛选与一键批量更新**：已安装插件卡片与精选/技能/MCP 统一卡片几何与视觉层次，读取本地插件 `locale/*.json` 多语言名称/简介与包内本地图标（去除头像圆角裁切）并关联目录品牌 Logo，支持随时启用/停用（立即生效，无需重启）、卸载（慢清理时实时显示耗时安抚与状态刷新）、按**全部状态 / 有新版**筛选，以及单插件多版本选择升级（对不兼容历史/新版给出方向性禁用原因）与**一键批量更新**（先弹窗确认清单、可勾选、依次更新、失败项自动跳过并支持重试、本插件自动最后更新）；无论哪个已安装插件有新版，主面板右上角都会直接显示 **一键更新 (N)** 快捷按钮。
+- **插件分享明信片（发给 DSH 即可一键复刻）**：在「已安装」页工具栏点击 **分享插件**，默认自动勾选所有目录可直装的第三方插件并点选增删，支持切换 **鲸语明信片 / 浅色原境 / 钛黑卡** 三款 DeepSeek 原生风格皮肤、自定义署名与一句话推荐语、实时 2× 高清 Canvas 预览，以及 **复制图片 / 下载 PNG / 复制纯文本指令**；导出图片自动内嵌 `dsh-market-pro` 邮票标识、`iTXt` 结构化元数据与精简安装引导，接收方只需把图片直接发给 DSH 对话框即可引导安装 `dsh-market-pro` 与清单中的全部插件。
 - **安装后 AI 审查**：支持对已安装插件生成审查草稿并填入对话框（由你确认发送），让 AI 协助排查本地插件代码中的联网请求、凭据读取或脚本执行等潜在风险。
 - **精选技能零依赖直装、来源校验与分组管理**：
   - **100 个精选 Agent 技能（源自 skills.sh All Time）**：与插件统一采用 7 大功能分类（顶栏提供分类 + 来源双下拉筛选），全量展示对应开源组织/作者的真实品牌 Logo；
@@ -198,6 +199,14 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 ![已安装面板](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-installed.png)
 
 ![批量更新确认清单](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-batch-update.png)
+
+### 插件分享明信片（一键生成与复刻安装）
+
+在 **已安装** 页工具栏点击 **分享插件** 打开分享卡片工坊：默认勾选所有目录可直装插件（可点击取消勾选不想分享的条目），自由切换 **鲸语明信片 / 浅色原境 / 钛黑卡** 三款 DeepSeek 风格卡片并填写署名与推荐语，确认预览后即可一键 **复制图片**、**下载 PNG** 或 **复制纯文本指令**；对方把卡片直接粘贴进 DSH 对话框发送，即可引导 Agent 安装启用 `dsh-market-pro` 与卡片中展示的全部插件。
+
+![插件分享卡片制作弹窗](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-dialog.png)
+
+![鲸语明信片分享卡片效果](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-card.png)
 
 ### 安装后 AI 安全审查
 

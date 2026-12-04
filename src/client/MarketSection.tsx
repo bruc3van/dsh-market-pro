@@ -14,6 +14,7 @@ import { PluginUpdatePanel } from './PluginUpdatePanel.tsx'
 import { BatchUpdatePanel } from './BatchUpdatePanel.tsx'
 import type { BatchUninstaller } from './batchUninstall.ts'
 import { BatchUninstallPanel } from './BatchUninstallPanel.tsx'
+import { SharePluginsPanel } from './SharePluginsPanel.tsx'
 import type { IgnoredUpdateRule, IgnoredUpdatesMap } from './updateIgnore.ts'
 import type { SkillsSessionSource } from './skillsSubscription.ts'
 import { buildRefreshTooltip, formatVersionTag } from './refreshTooltip.ts'
@@ -244,6 +245,7 @@ type MarketOverlay =
   | { readonly kind: 'update' }
   | { readonly kind: 'batch-update' }
   | { readonly kind: 'batch-uninstall' }
+  | { readonly kind: 'share' }
 
 /**
  * The installed set's own state and verbs: the plugins installed into this
@@ -1256,13 +1258,16 @@ function OfficialExperimentalCards({
 }
 
 /** The Plugins page. */
-function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenBatchUpdate, onOpenBatchUninstall, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
+function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onOpenShare, onCloseShare, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
   setDirectItem: (item: MarketPlugin) => void
   installedRevision: number
   appliedUpdateRevision: number
   onCheckUpdate?: (packageName: string) => void
   onOpenBatchUpdate?: () => void
   onOpenBatchUninstall?: () => void
+  shareOpen?: boolean
+  onOpenShare?: () => void
+  onCloseShare?: () => void
   availableUpdates?: Readonly<Record<string, string>>
   ignoredUpdates?: IgnoredUpdatesMap
   onIgnoreUpdateVersion?: (packageName: string, version: string) => void
@@ -1797,6 +1802,19 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 {t('installed.batchUninstall')}
               </MarketButton>
             )}
+            {installedSelected && onOpenShare && installed.count > 0 && (
+              <MarketButton
+                intent="secondary"
+                disabled={installBusy}
+                onClick={onOpenShare}
+                icon={<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 15V3m0 0-4 4m4-4 4 4" />
+                  <path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
+                </svg>}
+              >
+                {t('installed.share')}
+              </MarketButton>
+            )}
             {!installedSelected && !officialSelected && filterCategories.length > 0 && <MarketSelector
               value={scope} onChange={setFilterCategory} label={t('filter.category')} className="dsh_market_category"
               options={[{ value: '', label: t('filter.allCategories') }, ...filterCategories
@@ -2115,6 +2133,17 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
           </Tooltip>
         </div>
       </nav>}
+      {onCloseShare && (
+        <SharePluginsPanel
+          open={Boolean(shareOpen && installedSelected)}
+          packages={installedResult?.error === '' ? installedResult.packages : []}
+          catalog={catalog}
+          catalogLoading={enabled && (state.status === 'idle' || state.status === 'loading')}
+          english={english}
+          t={t}
+          onClose={onCloseShare}
+        />
+      )}
     </div>
   )
 }
@@ -2626,6 +2655,9 @@ export function MarketSection({
           onCheckUpdate={checkUpdate}
           onOpenBatchUpdate={showBatchUpdateEntry ? undefined : openBatchUpdate}
           onOpenBatchUninstall={openBatchUninstall}
+          shareOpen={overlay.kind === 'share'}
+          onOpenShare={() => setOverlay({ kind: 'share' })}
+          onCloseShare={() => setOverlay(current => (current.kind === 'share' ? { kind: 'none' } : current))}
           availableUpdates={updateState?.available}
           ignoredUpdates={updateState?.ignored}
           onIgnoreUpdateVersion={pluginUpdater ? (pkg, ver) => pluginUpdater.ignoreVersion(pkg, ver) : undefined}

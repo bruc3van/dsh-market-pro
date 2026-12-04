@@ -29,6 +29,7 @@ An agent-native third-party DSH plugin market for DeepSeek Harness (DSH) (web di
   - **Directional diagnosis**: distinguishes "plugin requires a newer DSH" (**DSH upgrade needed**) from "plugin only supports older DSH releases and was skipped by the runtime" (**Plugin outdated** / **Incompatible**), as well as partially compatible monorepos — presenting exact version constraints and remedies across catalog cards, install modals, Installed/Experimental cards, update selectors, and AI tool output while disabling invalid Enable buttons.
   - **Multi-version compatible fallback**: when the latest release in a subscription feed targets a newer DSH, automatically selects the newest compatible release for your running Host with an inline notice in the install dialog, and displays localized `incompatible-version` guidance (hiding invalid retry) if an install is blocked at runtime.
 - **Manage, Filter & Batch-Update Installed Plugins**: Installed plugin cards share the same unified card geometry as Skills and MCP, reading local DSH `locale/*.json` metadata and local package icons without circular avatar cropping alongside catalog brand logos (all searchable). Filter by **All installed / Updates available**, toggle enable/disable states live without restarting, uninstall with elapsed-time & refresh status feedback during slow cleanups, pick from scrollable version lists per plugin (with directional compatibility reasons on blocked versions), or run **Update all** (confirm checklist → sequential updates with skip-on-failure & retry failed → summary, automatically ordering `dsh-market-pro` last) right from the **Update all (N)** header button whenever any plugin has an update.
+- **Plugin Share Postcards (Paste into DSH to Replicate)**: Click **Share plugins** in the **Installed** toolbar to auto-select every catalog-installable third-party plugin, toggle items on/off, switch across **Postcard / DSH Light / Titanium** DeepSeek-native themes, add an optional handle and short note, preview the 2× Retina Canvas card live, and **Copy image**, **Download PNG**, or **Copy text prompt**. Exported PNGs embed `dsh-market-pro` attribution, `iTXt` JSON metadata, and a concise chat-ready install directive so anyone can paste the image into a DSH conversation to install `dsh-market-pro` and every listed plugin.
 - **Post-Install AI Review**: Prepare a review draft in your conversation input box (sent only when you confirm) to have your AI agent inspect installed plugin files for network calls, credential access, scripts, and other potential risks.
 - **Curated Skills Direct Install, Verified Provenance & Grouped Management**:
   - **100 curated Agent Skills (from skills.sh All Time)**: organized under the same 7 functional categories as Plugins (with category + source dropdown filters) and displaying real organization/author brand logos;
@@ -196,6 +197,14 @@ Manage your installed plugins under the **Installed** tab with local `locale/*.j
 ![Installed panel](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-installed.png)
 
 ![Batch update confirmation](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-batch-update.png)
+
+### Plugin Share Cards (Generate Postcards & One-Paste Replication)
+
+Click **Share plugins** in the **Installed** toolbar to build a shareable card: all catalog-installable plugins are pre-selected by default (toggle any item off), choose among **Postcard**, **DSH Light**, or **Titanium** styles, add an optional handle and recommendation note, and **Copy image**, **Download PNG**, or **Copy text prompt** from the live 2× Canvas preview. Recipients simply paste the card into any DSH chat to guide their agent to install `dsh-market-pro` and every plugin shown.
+
+![Plugin share card studio dialog](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-dialog.png)
+
+![Generated plugin share postcard](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-card.png)
 
 ### Post-Install AI Review
 
