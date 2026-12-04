@@ -58,6 +58,17 @@ Compared with other common discovery and management approaches, DSH Market Pro u
 
 ## Installation
 
+### Option 1: For Agents (Install in Chat)
+
+Paste the prompt below into any DSH conversation to let your agent install and enable `dsh-market-pro` directly (`/market-pro` activates immediately in the same chat; refresh DSH to show **DSH Market Pro** in the sidebar):
+
+```text
+Call `plugin_manager` with `action: "install_bundle"` and `target: "dsh-market-pro"` directly to install and enable this third-party npm plugin.
+Do not load `dsh-doc`, fetch npm, run terminal commands, or read local config files. Once it returns `application: applied` and `enabled: true`, stop and report the result without checking files or opening a browser. If `plugin_manager` is unavailable in this session, tell me to open Plugins in the left sidebar and install `dsh-market-pro` there.
+```
+
+### Option 2: For Humans (Manual UI Install)
+
 1. Open the **Plugins** page from the left navigation bar in DSH.
 2. Enter **`dsh-market-pro`** in the official plugin installation interface to install and enable it.
 3. Once installed, open **DSH Market Pro** anytime from the left navigation bar, the Plugins page tab, or the right sidebar inside a conversation — or simply ask DSH in chat / run **`/market-pro`** to let your agent pick plugins, skills, and MCP servers for you.

@@ -60,6 +60,17 @@ DeepSeek Harness（DSH）的 AI 原生第三方插件市场（官网与在线目
 
 ## 安装方式
 
+### 方式一：给 Agent（对话内一键安装）
+
+在任意 DSH 对话中直接粘贴下方提示词，由 Agent 直接调用插件管理器安装并启用（安装后同会话即可使用 `/market-pro`，刷新 DSH 界面可见左侧 **插件市场Pro**）：
+
+```text
+请直接调用 `plugin_manager` 的 `install_bundle`（`target: "dsh-market-pro"`）安装并启用该第三方 npm 插件。
+注意：不需要加载 `dsh-doc`、联网查 npm、运行终端命令或读取本地配置文件；看到返回 `application: applied` 且已启用后直接结束并告知结果即可，不要再检查文件或打开浏览器验收。如果当前会话没有 `plugin_manager` 工具，请直接告诉我去左侧「插件」页输入 `dsh-market-pro` 安装。
+```
+
+### 方式二：给人类（3 步手动安装）
+
 1. 打开 DSH 左侧导航栏的 **插件** 页面。
 2. 在官方插件安装界面中输入 **`dsh-market-pro`** 进行安装并启用。
 3. 安装完成后，即可从左侧导航栏的 **插件市场Pro**、插件页顶部标签或会话右侧边栏打开市场，也可以直接在对话中向 DSH 提问或使用 **`/market-pro`** 让 Agent 帮你选插件、挑技能、配 MCP。
