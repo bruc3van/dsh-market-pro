@@ -50,7 +50,7 @@ Only five event shapes can ever leave your machine:
 }
 ```
 
-3. **Curated MCP install outcome (`mcp_install`)** — sent only for the 100 built-in curated MCP servers, covering both config save and initial startup/connection outcomes (and never for local form-validation errors). Custom or private MCP servers are dropped without sending any request:
+3. **Curated MCP install outcome (`mcp_install`)** — sent only for the 200 built-in curated MCP servers, covering both config save and initial startup/connection outcomes (and never for local form-validation errors). Custom or private MCP servers are dropped without sending any request:
 
 ```json
 {
@@ -86,25 +86,25 @@ Only five event shapes can ever leave your machine:
 }
 ```
 
-5. **Plugin share-card interaction (`share_card`)** — sent only with closed enums when opening the Share Plugins dialog (`"open"`), attempting or completing a share (`"copy_image"` | `"download_png"` | `"copy_text"` with `"result": "ok" | "failed"`), or closing the dialog without completing any share (`"cancel"`), along with the selected card style (`"theme": "postcard" | "light" | "dark"`). It never collects your signature/nickname, custom note, selected or installed plugin list, plugin count, generated PNG bytes, filename, copied prompt text, or raw clipboard/canvas error messages:
+5. **Plugin share-card interaction (`share_card`)** — sent only with closed enums when opening the Share Plugins dialog (`"open"`), attempting or completing a share (`"copy_image"` | `"copy_text"` with `"result": "ok" | "failed"`), or closing the dialog without completing any share (`"cancel"`), along with the selected card style (`"theme": "whale-chibi" | "whale-portrait" | "light"`). Wire validation also retains legacy `"download_png"`, `"postcard"`, and `"dark"` for backward compatibility with earlier releases. It never collects your signature/nickname, selected or installed plugin list, plugin count, generated PNG bytes, copied prompt text, or raw clipboard/canvas error messages:
 
 ```json
 {
   "v": 1,
   "event": "share_card",
   "id": "550e8400-e29b-41d4-a716-446655440000",
-  "pluginVersion": "1.22.0",
+  "pluginVersion": "1.22.2",
   "dshVersion": "0.2.2-rc.5",
   "hostKind": "desktop",
   "os": "darwin",
   "locale": "zh",
   "action": "copy_image",
-  "theme": "postcard",
+  "theme": "whale-chibi",
   "result": "ok"
 }
 ```
 
-- `action` is strictly one of `"open" | "copy_image" | "download_png" | "copy_text" | "cancel"`, and `theme` is strictly one of `"postcard" | "light" | "dark"`. `result` (`"ok" | "failed"`) is included only for `"copy_image"`, `"download_png"`, and `"copy_text"`, and omitted on `"open"` and `"cancel"`.
+- `action` is strictly one of `"open" | "copy_image" | "download_png" | "copy_text" | "cancel"` (`"download_png"` retained for backward compatibility), and `theme` is strictly one of `"whale-chibi" | "whale-portrait" | "light" | "postcard" | "dark"` (`"postcard"` and `"dark"` retained for backward compatibility). `result` (`"ok" | "failed"`) is included only for `"copy_image"`, `"download_png"`, and `"copy_text"`, and omitted on `"open"` and `"cancel"`.
 
 - `mode` identifies the install source only: `"direct"` / `"featured"` (Market UI) vs `"ai"` (`/market-pro` Agent assistant). No prompt text or conversation history is ever included.
 - `errorCode` (present only when `result === "failed"`) is mapped client-side to a closed, privacy-safe enum: `"compat" | "unsupported_platform" | "not_bundle" | "already_installed" | "not_found" | "pnpm_missing" | "runtime_missing" | "build_blocked" | "build_failed" | "git_failed" | "tls_error" | "auth_failed" | "rate_limited" | "fs_locked" | "permission" | "disk_full" | "integrity" | "invalid_spec" | "network" | "timeout" | "refused" | "cancelled" | "write_failed" | "operation_error" | "unknown"`.
@@ -118,7 +118,7 @@ Only five event shapes can ever leave your machine:
 - API keys, credentials, headers, or environment variables
 - Private/internal plugin names, custom `catalogBase` catalog entries, custom skills, or custom MCP servers
 - Raw error stacks or local validation/overwrite prompts
-- Share-card signatures/nicknames, custom recommendation notes, selected or installed plugin lists, generated image bytes, filenames, and copied prompt text
+- Share-card signatures/nicknames, selected or installed plugin lists, generated image bytes, and copied prompt text
 
 ### 3. Transport & Server-Side Handling
 
@@ -163,7 +163,7 @@ DSH Market Pro 内置极简、可关闭的遥测，仅用于统计公共安装�
 
 2. **公开插件安装结果（`plugin_install`）**：仅当目标属于**官方公开目录**时发送（并尽量归一化为官方目录中的 `owner/repo` 标识）；私有包名、本地路径或自定义 `catalogBase` 目录中的条目会直接丢弃，不发任何请求。
 
-3. **精选 MCP 安装结果（`mcp_install`）**：仅针对内置 100 个精选 MCP 服务器发送，覆盖配置保存与首次启动连接结果（跳过纯本地表单校验拦截）；用户自定义或私有 MCP 会直接丢弃，不发任何请求。
+3. **精选 MCP 安装结果（`mcp_install`）**：仅针对内置 200 个精选 MCP 服务器发送，覆盖配置保存与首次启动连接结果（跳过纯本地表单校验拦截）；用户自定义或私有 MCP 会直接丢弃，不发任何请求。
 
 4. **精选技能安装结果（`skill_install`）**：仅针对内置 100 个精选 Agent Skills（`owner/repo/skillId`）发送，跳过本地目录已存在提示（`already-exists`）与本地路径校验错误；自定义或私有技能绝不上报。
 
@@ -183,25 +183,25 @@ DSH Market Pro 内置极简、可关闭的遥测，仅用于统计公共安装�
 }
 ```
 
-5. **插件分享卡交互（`share_card`）**：仅包含封闭枚举，用于统计打开分享弹窗（`"open"`）、执行分享方式与结果（`"copy_image"` / `"download_png"` / `"copy_text"`，附 `"result": "ok" | "failed"`）或未完成分享直接关闭弹窗（`"cancel"`），以及卡片风格（`"theme": "postcard" | "light" | "dark"`）。绝不采集署名/昵称、自定义推荐语、选中或已安装的插件清单、插件数量、生成图片内容、文件名、文本提示词或原始异常信息：
+5. **插件分享卡交互（`share_card`）**：仅包含封闭枚举，用于统计打开分享弹窗（`"open"`）、执行分享方式与结果（`"copy_image"` / `"copy_text"`，附 `"result": "ok" | "failed"`）或未完成分享直接关闭弹窗（`"cancel"`），以及卡片风格（`"theme": "whale-chibi" | "whale-portrait" | "light"`）；协议校验同时兼容保留旧版 `"download_png"` 与 `"postcard" | "dark"`。绝不采集署名/昵称、选中或已安装的插件清单、插件数量、生成图片内容、文本提示词或原始异常信息：
 
 ```json
 {
   "v": 1,
   "event": "share_card",
   "id": "550e8400-e29b-41d4-a716-446655440000",
-  "pluginVersion": "1.22.0",
+  "pluginVersion": "1.22.2",
   "dshVersion": "0.2.2-rc.5",
   "hostKind": "desktop",
   "os": "darwin",
   "locale": "zh",
   "action": "copy_image",
-  "theme": "postcard",
+  "theme": "whale-chibi",
   "result": "ok"
 }
 ```
 
-- `action` 仅限 `"open" | "copy_image" | "download_png" | "copy_text" | "cancel"`，`theme` 仅限 `"postcard" | "light" | "dark"`；`result`（`"ok" | "failed"`）仅在 `"copy_image"`、`"download_png"`、`"copy_text"` 时附带，`"open"` 与 `"cancel"` 不含 `result`。
+- `action` 仅限 `"open" | "copy_image" | "download_png" | "copy_text" | "cancel"`（`"download_png"` 为向后兼容保留），`theme` 仅限 `"whale-chibi" | "whale-portrait" | "light" | "postcard" | "dark"`（`"postcard"` 与 `"dark"` 为向后兼容保留）；`result`（`"ok" | "failed"`）仅在 `"copy_image"`、`"download_png"`、`"copy_text"` 时附带，`"open"` 与 `"cancel"` 不含 `result`。
 
 - `mode` 仅用于区分安装入口：`"direct"` / `"featured"`（市场图形界面）与 `"ai"`（`/market-pro` 对话助手），绝不包含对话文本或提示词内容。
 - `errorCode` 仅在失败时出现，且固定映射为封闭、脱敏枚举：`compat | unsupported_platform | not_bundle | already_installed | not_found | pnpm_missing | runtime_missing | build_blocked | build_failed | git_failed | tls_error | auth_failed | rate_limited | fs_locked | permission | disk_full | integrity | invalid_spec | network | timeout | refused | cancelled | write_failed | operation_error | unknown`。
@@ -215,7 +215,7 @@ DSH Market Pro 内置极简、可关闭的遥测，仅用于统计公共安装�
 - 密钥、凭据、请求头或环境变量
 - 私有插件名称、自定义 `catalogBase` 目录条目、自定义技能或自定义 MCP 服务器
 - 原始异常堆栈或本地表单/路径校验提示
-- 插件分享卡中的署名/昵称、自定义推荐语、已选或已安装插件清单、图片内容、文件名与文本提示词
+- 插件分享卡中的署名/昵称、已选或已安装插件清单、图片内容与文本提示词
 
 ### 3. 传输与服务端处理
 
