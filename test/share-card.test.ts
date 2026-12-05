@@ -4,14 +4,12 @@ import type { MarketCatalog, MarketInstalledPackage, MarketPlugin } from '../src
 import {
   buildCardGuidePrompt,
   buildPlainTextSharePrompt,
-  buildShareCardTitle,
   buildShareMetadataPayload,
   collectShareablePlugins,
   compactTagline,
   createShareTelemetrySession,
   defaultShareSelection,
   filterShareablePlugins,
-  formatShareFilename,
   SHARE_ITXT_KEYWORD,
   SHARE_RECOMMENDED_LIMIT,
   type ShareCardPlugin,
@@ -144,6 +142,10 @@ test('collectShareablePlugins selects catalog-installable plugins and excludes s
   ])
   assert.equal(zhResult.shareable[0]?.category, '协同办公')
   assert.equal(zhResult.shareable[0]?.tagline, '消息同步、云文档读写与群机器人协同')
+  assert.deepEqual(zhResult.shareable.map(item => item.avatarUrl), [
+    'https://avatars.githubusercontent.com/owner?s=96',
+    'https://avatars.githubusercontent.com/dsh-labs?s=96',
+  ])
 
   const enResult = collectShareablePlugins(installed, catalog, true)
   assert.equal(enResult.shareable[0]?.title, 'Feishu Workspace')
@@ -184,11 +186,6 @@ test('collectShareablePlugins skips catalog rows without a target that matches t
 })
 
 test('shareCard formatting helpers keep prompts jargon-free, clean, and count-accurate', () => {
-  assert.equal(buildShareCardTitle(' @Bruce ', false), '@Bruce 的 DSH 插件装备')
-  assert.equal(buildShareCardTitle('', false), '我的 DSH 插件装备')
-  assert.equal(buildShareCardTitle('@Bruce', true), "@Bruce's DSH plugin stack")
-  assert.equal(buildShareCardTitle('', true), 'My DSH plugin stack')
-
   const zhPrompt = buildCardGuidePrompt(6, false)
   assert.match(zhPrompt, /dsh-market-pro 及上方 6 个插件/)
   assert.ok(!zhPrompt.includes('install_bundle'))
@@ -207,7 +204,10 @@ test('shareCard formatting helpers keep prompts jargon-free, clean, and count-ac
   assert.equal(compactTagline('**`hello`**, world! more text', true), 'hello, world')
   assert.equal(compactTagline('为 DeepSeek Harness 提供可组合记忆系统。', false), '可组合记忆系统')
   assert.equal(compactTagline('DeepSeek Harness 上下文可视化与管理插件。', false), '上下文可视化与管理插件')
-  assert.equal(formatShareFilename('2026-12-05'), 'dsh-plugins-share-2026-12-05.png')
+  assert.equal(
+    compactTagline('集中查看各个工作区的会话与上下文，支持按项目筛选并在侧边栏快速切换。', false),
+    '集中查看各个工作区的会话与上下文，支持按项目筛选并在侧边栏快速切换',
+  )
 
   const meta = JSON.parse(buildShareMetadataPayload([
     { packageName: 'a', title: 'A', tagline: '', category: '', installTarget: 'dsh-plugin-a' },

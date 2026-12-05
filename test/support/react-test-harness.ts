@@ -105,6 +105,7 @@ export async function loadClientBundle(contents: string): Promise<Record<string,
     platform: 'node',
     format: 'cjs',
     jsx: 'automatic',
+    loader: { '.webp': 'dataurl' },
     external: ['react', 'react/jsx-runtime', 'react/jsx-dev-runtime'],
     alias: primitivesStub,
   })

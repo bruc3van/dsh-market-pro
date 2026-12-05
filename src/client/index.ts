@@ -773,6 +773,20 @@ export function apply(ctx: ClientContext): void {
     subscribeInstalledChanges,
     setInstalledEnabled,
     uninstallInstalled,
+    getShareNickname: () => {
+      // Reuse the account UI's existing snapshot so the dialog needs no account request.
+      const account = ctx.get('accountUi') as {
+        getSnapshot(): {
+          view?: { status: string }
+          details?: { profile?: { status: 'ready'; value: { name: string | null } } | { status: 'failed' } }
+        }
+      } | undefined
+      const snapshot = account?.getSnapshot()
+      const profile = snapshot?.details?.profile
+      return snapshot?.view?.status === 'credential-stored' && profile?.status === 'ready'
+        ? profile.value.name ?? undefined
+        : undefined
+    },
     reportShareCard: (event) => {
       sendTelemetry({
         kind: 'share_card',

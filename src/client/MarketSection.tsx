@@ -178,6 +178,7 @@ export interface MarketSectionInjected {
   uninstallInstalled: (packageName: string) => Promise<MarketInstalledResult>
   /** Report privacy-safe share-card interaction telemetry (closed enums only). */
   reportShareCard?: (event: ShareCardTelemetryPayload) => void
+  getShareNickname?: () => string | undefined
   /** The MCP page's store; absent where the client cannot mount it. */
   mcp?: McpController
 }
@@ -1261,7 +1262,7 @@ function OfficialExperimentalCards({
 }
 
 /** The Plugins page. */
-function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onOpenShare, onCloseShare, onShareTelemetry, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
+function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onCloseShare, onShareTelemetry, getShareNickname, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
   setDirectItem: (item: MarketPlugin) => void
   installedRevision: number
   appliedUpdateRevision: number
@@ -1269,9 +1270,9 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   onOpenBatchUpdate?: () => void
   onOpenBatchUninstall?: () => void
   shareOpen?: boolean
-  onOpenShare?: () => void
   onCloseShare?: () => void
   onShareTelemetry?: (event: ShareCardTelemetryPayload) => void
+  getShareNickname?: MarketSectionInjected['getShareNickname']
   availableUpdates?: Readonly<Record<string, string>>
   ignoredUpdates?: IgnoredUpdatesMap
   onIgnoreUpdateVersion?: (packageName: string, version: string) => void
@@ -1745,16 +1746,21 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
         </div>
         {(enabled || installedSelected || officialSelected) && (
           <div className="dsh_market_filterActions">
-            <input
-              ref={searchInputRef}
-              className="dsh_market_search dsh_market_filterSearch"
-              type="search"
-              spellCheck={false}
-              aria-label={t('search')}
-              placeholder={t('search')}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
+            <div className="dsh_market_pluginSearch">
+              <input
+                ref={searchInputRef}
+                className="dsh_market_search"
+                type="search"
+                spellCheck={false}
+                aria-label={t('search')}
+                placeholder={t('search')}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              <span className="dsh_market_searchHint" aria-hidden="true">
+                <span>{t('search')}</span>
+              </span>
+            </div>
             {installedSelected && (
               <MarketSelector
                 value={installedFilter}
@@ -1804,19 +1810,6 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 onClick={onOpenBatchUninstall}
               >
                 {t('installed.batchUninstall')}
-              </MarketButton>
-            )}
-            {installedSelected && onOpenShare && installed.count > 0 && (
-              <MarketButton
-                intent="secondary"
-                disabled={installBusy}
-                onClick={onOpenShare}
-                icon={<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 15V3m0 0-4 4m4-4 4 4" />
-                  <path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
-                </svg>}
-              >
-                {t('installed.share')}
               </MarketButton>
             )}
             {!installedSelected && !officialSelected && filterCategories.length > 0 && <MarketSelector
@@ -2139,12 +2132,13 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
       </nav>}
       {onCloseShare && (
         <SharePluginsPanel
-          open={Boolean(shareOpen && installedSelected)}
+          open={Boolean(shareOpen)}
           packages={installedResult?.error === '' ? installedResult.packages : []}
           catalog={catalog}
           catalogLoading={enabled && (state.status === 'idle' || state.status === 'loading')}
           english={english}
           t={t}
+          getShareNickname={getShareNickname}
           onTelemetry={onShareTelemetry}
           onClose={onCloseShare}
         />
@@ -2156,7 +2150,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
 /** The Marketplace section. */
 export function MarketSection({
   useScope, updateSettings, retrySettings, loadCatalog, peekCatalog, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
-  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, pluginUpdater, batchUninstaller, reportShareCard, mcp, close, t,
+  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, pluginUpdater, batchUninstaller, reportShareCard, getShareNickname, mcp, close, t,
 }: MarketSectionProps): ReactElement {
   const snapshot = useScope(value => value)
   // The slot props carry a translate function, not a locale tag; the
@@ -2500,6 +2494,20 @@ export function MarketSection({
               {t('update.to', { version: selfUpdateVersion })}
             </MarketButton>
           )}
+          {snapshot.settingsReady && installedPackages.length > 0 && (
+            <button
+              type="button"
+              className="dsh_market_headerAction"
+              disabled={installBusy}
+              onClick={() => setOverlay({ kind: 'share' })}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M12 15V3m0 0-4 4m4-4 4 4" />
+                <path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
+              </svg>
+              {t('installed.share')}
+            </button>
+          )}
           <a
             className="dsh_market_headerAction"
             href={STAR_REPOSITORY_URL}
@@ -2661,9 +2669,9 @@ export function MarketSection({
           onOpenBatchUpdate={showBatchUpdateEntry ? undefined : openBatchUpdate}
           onOpenBatchUninstall={openBatchUninstall}
           shareOpen={overlay.kind === 'share'}
-          onOpenShare={() => setOverlay({ kind: 'share' })}
           onCloseShare={() => setOverlay(current => (current.kind === 'share' ? { kind: 'none' } : current))}
           onShareTelemetry={reportShareCard}
+          getShareNickname={getShareNickname}
           availableUpdates={updateState?.available}
           ignoredUpdates={updateState?.ignored}
           onIgnoreUpdateVersion={pluginUpdater ? (pkg, ver) => pluginUpdater.ignoreVersion(pkg, ver) : undefined}

@@ -12,13 +12,16 @@ import type {
 } from '../contract.ts'
 import { isInstallSpec, packageNameFromInstallSpec } from '../installInfo.ts'
 import { PACKAGE_NAME } from '../shapes.ts'
+import { ownerAvatarUrl } from './avatar.ts'
 import { catalogIndexForInstalled, ownedByTarget, ownedIndexOf, shortName } from './owned.ts'
 
-export type ShareCardTheme = TelemetryShareCardTheme
+export const SHARE_CARD_THEMES = ['whale-chibi', 'whale-portrait', 'light'] as const
+export type ShareCardTheme = typeof SHARE_CARD_THEMES[number]
+type ShareTelemetryTheme = ShareCardTheme | TelemetryShareCardTheme
 
 export interface ShareCardTelemetryPayload {
   readonly action: TelemetryShareCardAction
-  readonly theme: ShareCardTheme
+  readonly theme: TelemetryShareCardTheme
   readonly result?: TelemetryShareCardResult
 }
 
@@ -27,15 +30,14 @@ export interface ShareTelemetryAttempt {
 }
 
 export interface ShareTelemetrySession {
-  open(theme: ShareCardTheme): void
-  beginShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareCardTheme): ShareTelemetryAttempt
-  recordShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareCardTheme, ok: boolean): void
-  close(theme: ShareCardTheme): void
+  open(theme: ShareTelemetryTheme): void
+  beginShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareTelemetryTheme): ShareTelemetryAttempt
+  recordShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareTelemetryTheme, ok: boolean): void
+  close(theme: ShareTelemetryTheme): void
 }
 
 export const SHARE_ITXT_KEYWORD = 'dsh-market-pro-stack'
 export const SHARE_AUTHOR_STORAGE_KEY = 'dsh-market-pro:share-author:v1'
-export const SHARE_NOTE_STORAGE_KEY = 'dsh-market-pro:share-note:v1'
 export const SHARE_THEME_STORAGE_KEY = 'dsh-market-pro:share-theme:v1'
 export const SHARE_RECOMMENDED_LIMIT = 15
 
@@ -46,6 +48,7 @@ export interface ShareCardPlugin {
   readonly category: string
   readonly installTarget: string
   readonly icon?: string
+  readonly avatarUrl?: string
   readonly enabled?: boolean
 }
 
@@ -80,12 +83,7 @@ export function compactTagline(raw: string, english: boolean): string {
     .trim()
   const base = withoutHostPrefix.length >= (english ? 12 : 5) ? withoutHostPrefix : cleaned
   const firstSentence = base.split(/[。！？；.!?\n]|(?:\s[-—–]\s)/)[0]?.trim() ?? ''
-  const maxLen = english ? 38 : 18
-  const candidate = firstSentence.length >= (english ? 10 : 4)
-    ? (firstSentence.length > maxLen ? (firstSentence.split(/[，]|,(?=\s)/)[0]?.trim() || firstSentence) : firstSentence)
-    : base
-  if (candidate.length <= maxLen) return candidate
-  return `${candidate.slice(0, maxLen - 1).trimEnd()}…`
+  return firstSentence.length >= (english ? 10 : 4) ? firstSentence : base
 }
 
 function resolveInstallTarget(pkg: MarketInstalledPackage, matched: MarketPlugin): string | undefined {
@@ -150,6 +148,7 @@ export function collectShareablePlugins(
     const tagline = compactTagline(rawDesc, english)
     const category = (english ? matched.categoryEn : matched.categoryZh || matched.categoryEn).trim()
     const icon = pkg.icon || matched.icon
+    const avatarUrl = ownerAvatarUrl(pkg.repository || matched.fullName)
 
     shareable.push({
       packageName: pkg.packageName,
@@ -158,6 +157,7 @@ export function collectShareablePlugins(
       category,
       installTarget,
       ...(icon ? { icon } : {}),
+      ...(avatarUrl ? { avatarUrl } : {}),
       enabled: pkg.enabled,
     })
   }
@@ -200,20 +200,11 @@ export function filterShareablePlugins(
   })
 }
 
-/** Build the card's personalized headline. */
-export function buildShareCardTitle(author: string, english: boolean): string {
-  const clean = author.trim()
-  if (clean === '') {
-    return english ? 'My DSH plugin stack' : '我的 DSH 插件装备'
-  }
-  return english ? `${clean}'s DSH plugin stack` : `${clean} 的 DSH 插件装备`
-}
-
-/** Default recommendation subtitle pre-filled in the share dialog. */
+/** Recommendation shown on cards created in the share dialog. */
 export function defaultShareNote(english: boolean): string {
   return english
-    ? 'My daily go-to DSH plugins, ready for one-paste setup'
-    : '日常高频在用的几款顺手插件，分享给同样用 DSH 的你'
+    ? 'Here are my go-to DSH plugins.'
+    : '推荐一下我的常用 DSH 插件清单'
 }
 
 /** Format `YYYY-MM-DD` in local time for the card stamp and export filename. */
@@ -222,12 +213,6 @@ export function formatLocalDateText(now: Date = new Date()): string {
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
   return `${y}-${m}-${d}`
-}
-
-/** Export filename for the downloaded PNG. */
-export function formatShareFilename(dateText: string): string {
-  const safe = dateText.replace(/[^0-9-]/g, '').slice(0, 16) || 'card'
-  return `dsh-plugins-share-${safe}.png`
 }
 
 /**
@@ -298,7 +283,7 @@ export function createShareTelemetrySession(
 ): ShareTelemetrySession {
   interface RoundState {
     closed: boolean
-    closeTheme: ShareCardTheme
+    closeTheme: ShareTelemetryTheme
     completedShare: boolean
     pendingCount: number
     cancelEmitted: boolean
@@ -306,10 +291,14 @@ export function createShareTelemetrySession(
 
   let current: RoundState | null = null
 
+  const emitSupportedTheme = (action: TelemetryShareCardAction, theme: ShareTelemetryTheme, result?: TelemetryShareCardResult): void => {
+    emit({ action, theme, ...(result !== undefined ? { result } : {}) })
+  }
+
   const maybeEmitCancel = (round: RoundState): void => {
     if (round.closed && round.pendingCount === 0 && !round.completedShare && !round.cancelEmitted) {
       round.cancelEmitted = true
-      emit({ action: 'cancel', theme: round.closeTheme })
+      emitSupportedTheme('cancel', round.closeTheme)
     }
   }
 
@@ -323,7 +312,7 @@ export function createShareTelemetrySession(
         pendingCount: 0,
         cancelEmitted: false,
       }
-      emit({ action: 'open', theme })
+      emitSupportedTheme('open', theme)
     },
     beginShare(action, theme) {
       const boundRound = current !== null && !current.closed ? current : null
@@ -339,7 +328,7 @@ export function createShareTelemetrySession(
             if (ok) boundRound.completedShare = true
             boundRound.pendingCount = Math.max(0, boundRound.pendingCount - 1)
           }
-          emit({ action, theme, result: ok ? 'ok' : 'failed' })
+          emitSupportedTheme(action, theme, ok ? 'ok' : 'failed')
           if (boundRound !== null) {
             maybeEmitCancel(boundRound)
           }

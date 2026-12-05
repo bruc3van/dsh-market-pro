@@ -823,11 +823,13 @@ export const cssText = `
   display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap;
   flex: 1 1 320px; gap: 6px; min-width: 0; margin-left: auto;
 }
-.dsh_market_search.dsh_market_filterSearch {
+.dsh_market_search.dsh_market_filterSearch,
+.dsh_market_pluginSearch {
   flex: 1 1 130px;
   min-width: 110px;
 }
 .dsh_market_search.dsh_market_filterSearch,
+.dsh_market_pluginSearch > .dsh_market_search,
 .dsh_market_search.dsh_market_skillSearch,
 .dsh_market_category .dsh_market_modeTrigger,
 .dsh_market_sort .dsh_market_modeTrigger,
@@ -1201,8 +1203,33 @@ export const cssText = `
 .dsh_market_search:focus {
   border-color: var(--dsw-alias-state-business-primary);
 }
+.dsh_market_pluginSearch { position: relative; }
+.dsh_market_pluginSearch > .dsh_market_search { display: block; width: 100%; }
+.dsh_market_pluginSearch > .dsh_market_search::placeholder { color: transparent; }
+.dsh_market_searchHint {
+  position: absolute;
+  inset: 0 13px;
+  display: none;
+  align-items: center;
+  overflow: hidden;
+  container-type: inline-size;
+  pointer-events: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+.dsh_market_pluginSearch > :placeholder-shown + .dsh_market_searchHint { display: flex; }
+.dsh_market_searchHint > span { flex: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .dsh_market_searchHint > span { animation: dsh_market_scrollSearchHint 5s ease-in-out infinite alternate; }
+}
+@keyframes dsh_market_scrollSearchHint {
+  0%, 15% { transform: translateX(0); }
+  85%, 100% { transform: translateX(min(0px, calc(100cqi - 100%))); }
+}
 @media (pointer: coarse) {
-  .dsh_market_search { font-size: 16px; }
+  .dsh_market_search, .dsh_market_searchHint { font-size: 16px; }
 }
 /* The engine's own clear control is drawn in its accent blue; this redraws
    it as a neutral cross that follows the theme. */
@@ -2154,7 +2181,8 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 @container (max-width: 840px) {
   .dsh_market_filterBar { gap: 8px; align-items: flex-start; }
   .dsh_market_filterActions { flex: 1 0 100%; width: 100%; margin-left: 0; justify-content: flex-start; }
-  .dsh_market_search.dsh_market_filterSearch { min-width: 140px; }
+  .dsh_market_search.dsh_market_filterSearch,
+  .dsh_market_pluginSearch { min-width: 140px; }
 }
 
 /* Responsive layout for narrow containers (mobile screens, split panes, sidebars):
@@ -2175,6 +2203,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   .dsh_market_scopeButton { flex: 1 0 auto; justify-content: center; min-width: max-content; padding: 0 10px; gap: 5px; }
   .dsh_market_filterActions { flex: 1 0 100%; width: 100%; margin-left: 0; justify-content: flex-start; flex-wrap: wrap; }
   .dsh_market_search.dsh_market_filterSearch,
+  .dsh_market_pluginSearch,
   .dsh_market_search.dsh_market_skillSearch,
   .dsh_market_projectSkills .dsh_market_search.dsh_market_skillSearch { flex: 1 0 100%; width: 100%; min-width: 0; margin-left: 0; }
   .dsh_market_category,
@@ -2465,6 +2494,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 }
 @media (pointer: coarse) {
   .dsh_market_search.dsh_market_filterSearch,
+  .dsh_market_pluginSearch > .dsh_market_search,
   .dsh_market_search.dsh_market_skillSearch,
   .dsh_market_category .dsh_market_modeTrigger,
   .dsh_market_sort .dsh_market_modeTrigger,
@@ -2512,12 +2542,6 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
-.dsh_market_shareInputsRow {
-  flex: none;
-  display: grid;
-  grid-template-columns: minmax(108px, 0.72fr) minmax(0, 1.28fr);
-  gap: 8px;
-}
 .dsh_market_shareField {
   flex: none;
   display: flex;
@@ -2546,7 +2570,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 .dsh_market_shareInput::placeholder { color: var(--dsw-alias-label-tertiary); }
 .dsh_market_shareInput:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
+  outline-offset: calc(0px - var(--dsw-focus-ring-width));
 }
 .dsh_market_shareThemes {
   display: grid;
@@ -2617,7 +2641,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 .dsh_market_shareSearchInput::placeholder { color: var(--dsw-alias-label-tertiary); }
 .dsh_market_shareSearchInput:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 1px;
+  outline-offset: calc(0px - var(--dsw-focus-ring-width));
 }
 .dsh_market_shareFilterBtn {
   flex: none;
@@ -2746,6 +2770,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   flex-direction: column;
   gap: 3px;
 }
+.dsh_market_shareHintStack:empty { display: none; }
 .dsh_market_shareHint {
   margin: 0;
   font-size: 11.5px;

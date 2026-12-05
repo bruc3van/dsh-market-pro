@@ -50,7 +50,7 @@ const SHARE_CARD_ACTIONS = new Set<TelemetryShareCardAction>([
   'copy_text',
   'cancel',
 ])
-const SHARE_CARD_THEMES = new Set<TelemetryShareCardTheme>(['postcard', 'light', 'dark'])
+const SHARE_CARD_THEMES = new Set<TelemetryShareCardTheme>(['postcard', 'light', 'dark', 'whale-chibi', 'whale-portrait'])
 const SHARE_EXECUTION_ACTIONS = new Set<TelemetryShareCardAction>([
   'copy_image',
   'download_png',

@@ -11,9 +11,8 @@ import {
   defaultShareSelection,
   filterShareablePlugins,
   formatLocalDateText,
-  formatShareFilename,
   SHARE_AUTHOR_STORAGE_KEY,
-  SHARE_NOTE_STORAGE_KEY,
+  SHARE_CARD_THEMES,
   SHARE_RECOMMENDED_LIMIT,
   SHARE_THEME_STORAGE_KEY,
   type ShareCardOptions,
@@ -24,6 +23,7 @@ import {
 import {
   exportShareCardPngBlob,
   loadSafePluginIcons,
+  loadShareCardArtwork,
   renderShareCardCanvas,
 } from './shareCardRenderer.ts'
 
@@ -45,7 +45,7 @@ function writeStoredString(key: string, value: string): void {
 
 function readStoredTheme(): ShareCardTheme {
   const raw = readStoredString(SHARE_THEME_STORAGE_KEY)
-  return raw === 'light' || raw === 'dark' || raw === 'postcard' ? raw : 'postcard'
+  return SHARE_CARD_THEMES.find(theme => theme === raw) ?? SHARE_CARD_THEMES[0]
 }
 
 type ShareFeedback =
@@ -53,18 +53,19 @@ type ShareFeedback =
   | { readonly kind: 'ok' | 'warn' | 'error'; readonly text: string }
 
 /**
- * Interactive share-card builder opened from the "已安装" view.
+ * Interactive share-card builder opened from the marketplace header.
  * Defaults to selecting every catalog-installable installed plugin, supports
- * click-to-remove curation, live 2x Canvas preview, PNG download, clipboard
- * image copy, and plain-text prompt fallback.
+ * click-to-remove curation, live 2x Canvas preview, clipboard image copy,
+ * and plain-text prompt fallback.
  */
-export function SharePluginsPanel({ open, packages, catalog, catalogLoading, english, t, onTelemetry, onClose }: {
+export function SharePluginsPanel({ open, packages, catalog, catalogLoading, english, t, getShareNickname, onTelemetry, onClose }: {
   open: boolean
   packages: readonly MarketInstalledPackage[]
   catalog: MarketCatalog | null
   catalogLoading: boolean
   english: boolean
   t: MarketLocale
+  getShareNickname?: () => string | undefined
   onTelemetry?: (event: ShareCardTelemetryPayload) => void
   onClose: () => void
 }): ReactElement {
@@ -79,16 +80,15 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
   const [selected, setSelected] = useState<readonly string[] | null>(null)
   const [query, setQuery] = useState('')
   const [selectedOnly, setSelectedOnly] = useState(false)
-  const [author, setAuthor] = useState(() => readStoredString(SHARE_AUTHOR_STORAGE_KEY) ?? '')
-  const [note, setNote] = useState(() => {
-    const stored = readStoredString(SHARE_NOTE_STORAGE_KEY)
-    return stored !== null ? stored : defaultShareNote(english)
-  })
+  const [savedAuthor, setSavedAuthor] = useState(() => readStoredString(SHARE_AUTHOR_STORAGE_KEY))
+  // An explicitly cleared name ('') is respected; the nickname only seeds a never-edited field.
+  const author = savedAuthor ?? (open ? getShareNickname?.()?.trim().slice(0, 28) : undefined) ?? ''
   const [theme, setTheme] = useState<ShareCardTheme>(readStoredTheme)
   const [includePrompt, setIncludePrompt] = useState(true)
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<ShareFeedback>({ kind: 'none' })
   const [icons, setIcons] = useState<ReadonlyMap<string, HTMLImageElement>>(() => new Map())
+  const iconLoadRef = useRef<Promise<ReadonlyMap<string, HTMLImageElement>> | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const themeRef = useRef(theme)
   themeRef.current = theme
@@ -122,10 +122,15 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
   useEffect(() => {
     if (!open || shareable.length === 0) return
     let cancelled = false
-    void loadSafePluginIcons(shareable).then((loaded) => {
+    const iconLoad = loadSafePluginIcons(shareable)
+    iconLoadRef.current = iconLoad
+    void iconLoad.then((loaded) => {
       if (!cancelled) setIcons(loaded)
     })
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      iconLoadRef.current = null
+    }
   }, [open, shareable])
 
   const defaultSelectedNames = useMemo(() => defaultShareSelection(shareable), [shareable])
@@ -145,17 +150,26 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
   const cardOptions: ShareCardOptions = useMemo(() => ({
     theme,
     author,
-    note,
+    note: defaultShareNote(english),
     includePrompt,
     dateText,
     english,
-  }), [theme, author, note, includePrompt, dateText, english])
+  }), [theme, author, includePrompt, dateText, english])
 
   useEffect(() => {
     if (!open || catalogLoading) return
     const canvas = canvasRef.current
     if (!canvas) return
-    renderShareCardCanvas(canvas, selectedPlugins, cardOptions, icons)
+    const artwork = loadShareCardArtwork(cardOptions.theme)
+    if (artwork === undefined) {
+      renderShareCardCanvas(canvas, selectedPlugins, cardOptions, icons)
+      return
+    }
+    let cancelled = false
+    void artwork.then(image => {
+      if (!cancelled) renderShareCardCanvas(canvas, selectedPlugins, cardOptions, icons, image)
+    })
+    return () => { cancelled = true }
   }, [open, catalogLoading, selectedPlugins, cardOptions, icons])
 
   const togglePackage = (packageName: string): void => {
@@ -182,13 +196,8 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
   }
 
   const updateAuthor = (value: string): void => {
-    setAuthor(value)
+    setSavedAuthor(value)
     writeStoredString(SHARE_AUTHOR_STORAGE_KEY, value)
-  }
-
-  const updateNote = (value: string): void => {
-    setNote(value)
-    writeStoredString(SHARE_NOTE_STORAGE_KEY, value)
   }
 
   const updateTheme = (next: ShareCardTheme): void => {
@@ -213,40 +222,6 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
     }
   }
 
-  const downloadPng = async (): Promise<void> => {
-    if (busy) return
-    const activeTheme = theme
-    const attempt = telemetrySessionRef.current?.beginShare('download_png', activeTheme)
-    setBusy(true)
-    setFeedback({ kind: 'none' })
-    try {
-      const blob = await exportShareCardPngBlob(selectedPlugins, cardOptions, icons)
-      const filename = formatShareFilename(dateText)
-      const url = URL.createObjectURL(blob)
-      try {
-        const anchor = document.createElement('a')
-        anchor.href = url
-        anchor.download = filename
-        anchor.rel = 'noopener'
-        document.body.appendChild(anchor)
-        anchor.click()
-        anchor.remove()
-      } finally {
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      }
-      attempt?.finish(true)
-      setFeedback({ kind: 'ok', text: t('share.downloaded', { filename }) })
-    } catch (error) {
-      attempt?.finish(false)
-      setFeedback({
-        kind: 'error',
-        text: t('share.exportFailed', { reason: error instanceof Error ? error.message : String(error) }),
-      })
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const copyImage = async (): Promise<void> => {
     if (busy) return
     const activeTheme = theme
@@ -258,16 +233,17 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
     const attempt = telemetrySessionRef.current?.beginShare('copy_image', activeTheme)
     setBusy(true)
     setFeedback({ kind: 'none' })
+    const blobPromise = (iconLoadRef.current ?? loadSafePluginIcons(selectedPlugins))
+      .then(loaded => exportShareCardPngBlob(selectedPlugins, cardOptions, loaded))
     try {
       // Pass the promise into ClipboardItem synchronously inside the click gesture
       // so Safari/WebKit keeps clipboard-write user activation alive.
-      const blobPromise = exportShareCardPngBlob(selectedPlugins, cardOptions, icons)
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })])
       attempt?.finish(true)
       setFeedback({ kind: 'ok', text: t('share.imageCopied') })
     } catch {
       try {
-        const blob = await exportShareCardPngBlob(selectedPlugins, cardOptions, icons)
+        const blob = await blobPromise
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         attempt?.finish(true)
         setFeedback({ kind: 'ok', text: t('share.imageCopied') })
@@ -310,7 +286,7 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
             <div className="dsh_market_shareField">
               <span className="dsh_market_shareLabel">{t('share.themeLabel')}</span>
               <div className="dsh_market_shareThemes" role="group" aria-label={t('share.themeLabel')}>
-                {(['postcard', 'light', 'dark'] as const).map(item => (
+                {SHARE_CARD_THEMES.map(item => (
                   <button
                     key={item}
                     type="button"
@@ -324,31 +300,17 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
               </div>
             </div>
 
-            <div className="dsh_market_shareInputsRow">
-              <label className="dsh_market_shareField">
-                <span className="dsh_market_shareLabel">{t('share.authorLabel')}</span>
-                <input
-                  type="text"
-                  className="dsh_market_shareInput"
-                  maxLength={28}
-                  value={author}
-                  placeholder={t('share.authorPlaceholder')}
-                  onChange={event => updateAuthor(event.target.value)}
-                />
-              </label>
-
-              <label className="dsh_market_shareField">
-                <span className="dsh_market_shareLabel">{t('share.noteLabel')}</span>
-                <input
-                  type="text"
-                  className="dsh_market_shareInput"
-                  maxLength={64}
-                  value={note}
-                  placeholder={t('share.notePlaceholder')}
-                  onChange={event => updateNote(event.target.value)}
-                />
-              </label>
-            </div>
+            <label className="dsh_market_shareField">
+              <span className="dsh_market_shareLabel">{t('share.authorLabel')}</span>
+              <input
+                type="text"
+                className="dsh_market_shareInput"
+                maxLength={28}
+                value={author}
+                placeholder={t('share.authorPlaceholder')}
+                onChange={event => updateAuthor(event.target.value)}
+              />
+            </label>
 
             <div className="dsh_market_shareSwitchRow">
               <span className="dsh_market_shareLabel">{t('share.includePrompt')}</span>
@@ -455,7 +417,6 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
             </div>
 
             <div className="dsh_market_shareHintStack">
-              <p className="dsh_market_shareHint">{t('share.baseHint')}</p>
               {!catalogLoading && shareable.length > SHARE_RECOMMENDED_LIMIT && selected === null && (
                 <p className="dsh_market_shareHint">
                   {t('share.autoCappedNotice', {
@@ -498,9 +459,6 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
           <div className="dsh_market_shareButtons">
             <MarketButton intent="secondary" disabled={catalogLoading} onClick={() => void copyPlainText()}>
               {t('share.copyText')}
-            </MarketButton>
-            <MarketButton intent="secondary" disabled={catalogLoading || busy} onClick={() => void downloadPng()}>
-              {t('share.downloadPng')}
             </MarketButton>
             <MarketButton intent="primary" disabled={catalogLoading || busy} onClick={() => void copyImage()}>
               {busy ? t('share.copying') : t('share.copyImage')}

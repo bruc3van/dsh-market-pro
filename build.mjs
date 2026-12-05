@@ -95,6 +95,7 @@ await build({
   format: 'cjs',
   platform: 'browser',
   target: ['es2022'],
+  loader: { '.webp': 'dataurl' },
   sourcemap: true,
   ...minified,
   jsx: 'automatic',
