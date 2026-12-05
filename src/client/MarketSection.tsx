@@ -15,6 +15,7 @@ import { BatchUpdatePanel } from './BatchUpdatePanel.tsx'
 import type { BatchUninstaller } from './batchUninstall.ts'
 import { BatchUninstallPanel } from './BatchUninstallPanel.tsx'
 import { SharePluginsPanel } from './SharePluginsPanel.tsx'
+import type { ShareCardTelemetryPayload } from './shareCard.ts'
 import type { IgnoredUpdateRule, IgnoredUpdatesMap } from './updateIgnore.ts'
 import type { SkillsSessionSource } from './skillsSubscription.ts'
 import { buildRefreshTooltip, formatVersionTag } from './refreshTooltip.ts'
@@ -175,6 +176,8 @@ export interface MarketSectionInjected {
   setInstalledEnabled: (packageName: string, enabled: boolean) => Promise<MarketInstalledResult>
   /** Uninstall one installed package (stops now, finishes on restart). */
   uninstallInstalled: (packageName: string) => Promise<MarketInstalledResult>
+  /** Report privacy-safe share-card interaction telemetry (closed enums only). */
+  reportShareCard?: (event: ShareCardTelemetryPayload) => void
   /** The MCP page's store; absent where the client cannot mount it. */
   mcp?: McpController
 }
@@ -1258,7 +1261,7 @@ function OfficialExperimentalCards({
 }
 
 /** The Plugins page. */
-function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onOpenShare, onCloseShare, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
+function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onOpenShare, onCloseShare, onShareTelemetry, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
   setDirectItem: (item: MarketPlugin) => void
   installedRevision: number
   appliedUpdateRevision: number
@@ -1268,6 +1271,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   shareOpen?: boolean
   onOpenShare?: () => void
   onCloseShare?: () => void
+  onShareTelemetry?: (event: ShareCardTelemetryPayload) => void
   availableUpdates?: Readonly<Record<string, string>>
   ignoredUpdates?: IgnoredUpdatesMap
   onIgnoreUpdateVersion?: (packageName: string, version: string) => void
@@ -2141,6 +2145,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
           catalogLoading={enabled && (state.status === 'idle' || state.status === 'loading')}
           english={english}
           t={t}
+          onTelemetry={onShareTelemetry}
           onClose={onCloseShare}
         />
       )}
@@ -2151,7 +2156,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
 /** The Marketplace section. */
 export function MarketSection({
   useScope, updateSettings, retrySettings, loadCatalog, peekCatalog, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
-  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, pluginUpdater, batchUninstaller, mcp, close, t,
+  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, pluginUpdater, batchUninstaller, reportShareCard, mcp, close, t,
 }: MarketSectionProps): ReactElement {
   const snapshot = useScope(value => value)
   // The slot props carry a translate function, not a locale tag; the
@@ -2658,6 +2663,7 @@ export function MarketSection({
           shareOpen={overlay.kind === 'share'}
           onOpenShare={() => setOverlay({ kind: 'share' })}
           onCloseShare={() => setOverlay(current => (current.kind === 'share' ? { kind: 'none' } : current))}
+          onShareTelemetry={reportShareCard}
           availableUpdates={updateState?.available}
           ignoredUpdates={updateState?.ignored}
           onIgnoreUpdateVersion={pluginUpdater ? (pkg, ver) => pluginUpdater.ignoreVersion(pkg, ver) : undefined}

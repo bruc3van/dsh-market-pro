@@ -6,7 +6,10 @@ import { MarketButton } from './MarketButton.tsx'
 import {
   buildPlainTextSharePrompt,
   collectShareablePlugins,
+  createShareTelemetrySession,
   defaultShareNote,
+  defaultShareSelection,
+  filterShareablePlugins,
   formatLocalDateText,
   formatShareFilename,
   SHARE_AUTHOR_STORAGE_KEY,
@@ -14,7 +17,9 @@ import {
   SHARE_RECOMMENDED_LIMIT,
   SHARE_THEME_STORAGE_KEY,
   type ShareCardOptions,
+  type ShareCardTelemetryPayload,
   type ShareCardTheme,
+  type ShareTelemetrySession,
 } from './shareCard.ts'
 import {
   exportShareCardPngBlob,
@@ -53,13 +58,14 @@ type ShareFeedback =
  * click-to-remove curation, live 2x Canvas preview, PNG download, clipboard
  * image copy, and plain-text prompt fallback.
  */
-export function SharePluginsPanel({ open, packages, catalog, catalogLoading, english, t, onClose }: {
+export function SharePluginsPanel({ open, packages, catalog, catalogLoading, english, t, onTelemetry, onClose }: {
   open: boolean
   packages: readonly MarketInstalledPackage[]
   catalog: MarketCatalog | null
   catalogLoading: boolean
   english: boolean
   t: MarketLocale
+  onTelemetry?: (event: ShareCardTelemetryPayload) => void
   onClose: () => void
 }): ReactElement {
   const inventory = useMemo(
@@ -68,9 +74,11 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
   )
   const shareable = inventory.shareable
 
-  // Until the user edits the selection, every verified plugin is selected,
-  // including those discovered after the dialog opens.
+  // Until the user edits the selection, `defaultShareSelection` picks all
+  // shareable plugins (up to SHARE_RECOMMENDED_LIMIT, enabled plugins first).
   const [selected, setSelected] = useState<readonly string[] | null>(null)
+  const [query, setQuery] = useState('')
+  const [selectedOnly, setSelectedOnly] = useState(false)
   const [author, setAuthor] = useState(() => readStoredString(SHARE_AUTHOR_STORAGE_KEY) ?? '')
   const [note, setNote] = useState(() => {
     const stored = readStoredString(SHARE_NOTE_STORAGE_KEY)
@@ -82,13 +90,34 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
   const [feedback, setFeedback] = useState<ShareFeedback>({ kind: 'none' })
   const [icons, setIcons] = useState<ReadonlyMap<string, HTMLImageElement>>(() => new Map())
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const themeRef = useRef(theme)
+  themeRef.current = theme
+  const onTelemetryRef = useRef(onTelemetry)
+  onTelemetryRef.current = onTelemetry
+  const telemetrySessionRef = useRef<ShareTelemetrySession | null>(null)
+  if (telemetrySessionRef.current === null) {
+    telemetrySessionRef.current = createShareTelemetrySession(event => {
+      onTelemetryRef.current?.(event)
+    })
+  }
 
   useEffect(() => {
-    if (!open) {
-      setSelected(null)
-      setFeedback({ kind: 'none' })
+    const session = telemetrySessionRef.current
+    if (!session) return
+    if (open) {
+      session.open(themeRef.current)
+      return
     }
+    session.close(themeRef.current)
+    setSelected(null)
+    setQuery('')
+    setSelectedOnly(false)
+    setFeedback({ kind: 'none' })
   }, [open])
+
+  useEffect(() => () => {
+    telemetrySessionRef.current?.close(themeRef.current)
+  }, [])
 
   useEffect(() => {
     if (!open || shareable.length === 0) return
@@ -99,10 +128,18 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
     return () => { cancelled = true }
   }, [open, shareable])
 
-  const selectedSet = useMemo(() => selected === null ? null : new Set(selected), [selected])
+  const defaultSelectedNames = useMemo(() => defaultShareSelection(shareable), [shareable])
+  const selectedSet = useMemo(
+    () => new Set(selected ?? defaultSelectedNames),
+    [selected, defaultSelectedNames],
+  )
   const selectedPlugins = useMemo(
-    () => selectedSet === null ? shareable : shareable.filter(item => selectedSet.has(item.packageName)),
+    () => shareable.filter(item => selectedSet.has(item.packageName)),
     [shareable, selectedSet],
+  )
+  const visiblePlugins = useMemo(
+    () => filterShareablePlugins(shareable, query, selectedOnly, selectedSet),
+    [shareable, query, selectedOnly, selectedSet],
   )
   const dateText = useMemo(() => formatLocalDateText(), [open])
   const cardOptions: ShareCardOptions = useMemo(() => ({
@@ -124,10 +161,23 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
   const togglePackage = (packageName: string): void => {
     setFeedback({ kind: 'none' })
     setSelected(previous => {
-      const current = previous ?? shareable.map(item => item.packageName)
+      const current = previous ?? defaultSelectedNames
       return current.includes(packageName)
         ? current.filter(name => name !== packageName)
         : [...current, packageName]
+    })
+  }
+
+  const selectVisibleOrAll = (): void => {
+    setFeedback({ kind: 'none' })
+    if (query.trim() === '' && !selectedOnly) {
+      setSelected(shareable.map(item => item.packageName))
+      return
+    }
+    setSelected(previous => {
+      const merged = new Set(previous ?? defaultSelectedNames)
+      for (const item of visiblePlugins) merged.add(item.packageName)
+      return [...merged]
     })
   }
 
@@ -147,11 +197,15 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
   }
 
   const copyPlainText = async (): Promise<void> => {
+    const activeTheme = theme
+    const attempt = telemetrySessionRef.current?.beginShare('copy_text', activeTheme)
     const prompt = buildPlainTextSharePrompt(selectedPlugins, english)
     try {
       await navigator.clipboard.writeText(prompt)
+      attempt?.finish(true)
       setFeedback({ kind: 'ok', text: t('share.textCopied') })
     } catch (error) {
+      attempt?.finish(false)
       setFeedback({
         kind: 'error',
         text: t('share.exportFailed', { reason: error instanceof Error ? error.message : String(error) }),
@@ -161,6 +215,8 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
 
   const downloadPng = async (): Promise<void> => {
     if (busy) return
+    const activeTheme = theme
+    const attempt = telemetrySessionRef.current?.beginShare('download_png', activeTheme)
     setBusy(true)
     setFeedback({ kind: 'none' })
     try {
@@ -178,8 +234,10 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
       } finally {
         window.setTimeout(() => URL.revokeObjectURL(url), 1000)
       }
+      attempt?.finish(true)
       setFeedback({ kind: 'ok', text: t('share.downloaded', { filename }) })
     } catch (error) {
+      attempt?.finish(false)
       setFeedback({
         kind: 'error',
         text: t('share.exportFailed', { reason: error instanceof Error ? error.message : String(error) }),
@@ -191,10 +249,13 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
 
   const copyImage = async (): Promise<void> => {
     if (busy) return
+    const activeTheme = theme
     if (typeof ClipboardItem === 'undefined' || typeof navigator?.clipboard?.write !== 'function') {
+      telemetrySessionRef.current?.recordShare('copy_image', activeTheme, false)
       setFeedback({ kind: 'warn', text: t('share.copyUnsupported') })
       return
     }
+    const attempt = telemetrySessionRef.current?.beginShare('copy_image', activeTheme)
     setBusy(true)
     setFeedback({ kind: 'none' })
     try {
@@ -202,13 +263,16 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
       // so Safari/WebKit keeps clipboard-write user activation alive.
       const blobPromise = exportShareCardPngBlob(selectedPlugins, cardOptions, icons)
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })])
+      attempt?.finish(true)
       setFeedback({ kind: 'ok', text: t('share.imageCopied') })
     } catch {
       try {
         const blob = await exportShareCardPngBlob(selectedPlugins, cardOptions, icons)
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+        attempt?.finish(true)
         setFeedback({ kind: 'ok', text: t('share.imageCopied') })
       } catch {
+        attempt?.finish(false)
         setFeedback({ kind: 'warn', text: t('share.copyUnsupported') })
       }
     } finally {
@@ -216,7 +280,11 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
     }
   }
 
-  const allSelected = shareable.length > 0 && selectedPlugins.length === shareable.length
+  const allVisibleSelected = visiblePlugins.length > 0 && visiblePlugins.every(item => selectedSet.has(item.packageName))
+  const isRecommendedSelection = selected === null
+    || (selectedPlugins.length === defaultSelectedNames.length
+      && defaultSelectedNames.every(name => selectedSet.has(name)))
+  const showFilterBar = shareable.length > 6
 
   return (
     <Modal open={open} headless title={t('share.title')} onClose={onClose} className="dsh_market_modal dsh_market_modalShare">
@@ -256,29 +324,31 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
               </div>
             </div>
 
-            <label className="dsh_market_shareField">
-              <span className="dsh_market_shareLabel">{t('share.authorLabel')}</span>
-              <input
-                type="text"
-                className="dsh_market_shareInput"
-                maxLength={28}
-                value={author}
-                placeholder={t('share.authorPlaceholder')}
-                onChange={event => updateAuthor(event.target.value)}
-              />
-            </label>
+            <div className="dsh_market_shareInputsRow">
+              <label className="dsh_market_shareField">
+                <span className="dsh_market_shareLabel">{t('share.authorLabel')}</span>
+                <input
+                  type="text"
+                  className="dsh_market_shareInput"
+                  maxLength={28}
+                  value={author}
+                  placeholder={t('share.authorPlaceholder')}
+                  onChange={event => updateAuthor(event.target.value)}
+                />
+              </label>
 
-            <label className="dsh_market_shareField">
-              <span className="dsh_market_shareLabel">{t('share.noteLabel')}</span>
-              <input
-                type="text"
-                className="dsh_market_shareInput"
-                maxLength={64}
-                value={note}
-                placeholder={t('share.notePlaceholder')}
-                onChange={event => updateNote(event.target.value)}
-              />
-            </label>
+              <label className="dsh_market_shareField">
+                <span className="dsh_market_shareLabel">{t('share.noteLabel')}</span>
+                <input
+                  type="text"
+                  className="dsh_market_shareInput"
+                  maxLength={64}
+                  value={note}
+                  placeholder={t('share.notePlaceholder')}
+                  onChange={event => updateNote(event.target.value)}
+                />
+              </label>
+            </div>
 
             <div className="dsh_market_shareSwitchRow">
               <span className="dsh_market_shareLabel">{t('share.includePrompt')}</span>
@@ -289,7 +359,7 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
               />
             </div>
 
-            <div className="dsh_market_shareField">
+            <div className="dsh_market_sharePicker">
               <div className="dsh_market_shareListHead">
                 <span className="dsh_market_shareLabel">
                   {t('share.listTitle')} · {t('share.selectedCount', {
@@ -299,11 +369,21 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
                 </span>
                 {shareable.length > 0 && (
                   <span className="dsh_market_shareListActions">
+                    {shareable.length > SHARE_RECOMMENDED_LIMIT && (
+                      <button
+                        type="button"
+                        className="dsh_market_shareTextBtn"
+                        disabled={isRecommendedSelection}
+                        onClick={() => setSelected(defaultSelectedNames)}
+                      >
+                        {t('share.pickRecommended', { limit: String(SHARE_RECOMMENDED_LIMIT) })}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="dsh_market_shareTextBtn"
-                      disabled={allSelected}
-                      onClick={() => setSelected(shareable.map(item => item.packageName))}
+                      disabled={allVisibleSelected}
+                      onClick={selectVisibleOrAll}
                     >
                       {t('share.selectAll')}
                     </button>
@@ -319,45 +399,85 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
                 )}
               </div>
 
+              {!catalogLoading && showFilterBar && (
+                <div className="dsh_market_shareFilterRow">
+                  <input
+                    type="search"
+                    className="dsh_market_shareSearchInput"
+                    value={query}
+                    aria-label={t('share.searchPlaceholder')}
+                    placeholder={t('share.searchPlaceholder')}
+                    onChange={event => setQuery(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="dsh_market_shareFilterBtn"
+                    aria-pressed={selectedOnly}
+                    onClick={() => setSelectedOnly(current => !current)}
+                  >
+                    {selectedOnly
+                      ? t('share.filterAll')
+                      : t('share.filterSelected', { count: String(selectedPlugins.length) })}
+                  </button>
+                </div>
+              )}
+
               {catalogLoading ? (
                 <p className="dsh_market_shareHint" role="status">{t('loading.title')}</p>
-              ) : shareable.length > 0 ? (
+              ) : shareable.length === 0 ? (
+                <p className="dsh_market_shareHint">{t('share.emptyNotice')}</p>
+              ) : visiblePlugins.length === 0 ? (
+                <p className="dsh_market_shareHint">{t('share.noMatches')}</p>
+              ) : (
                 <ul className="dsh_market_shareList">
-                  {shareable.map(item => (
+                  {visiblePlugins.map(item => (
                     <li key={item.packageName}>
                       <label className="dsh_market_shareItem">
                         <input
                           type="checkbox"
-                          checked={selectedSet === null || selectedSet.has(item.packageName)}
+                          checked={selectedSet.has(item.packageName)}
                           onChange={() => togglePackage(item.packageName)}
                         />
                         <span className="dsh_market_shareItemText">
-                          <span className="dsh_market_shareItemTitle">{item.title}</span>
+                          <span className="dsh_market_shareItemHead">
+                            <span className="dsh_market_shareItemTitle">{item.title}</span>
+                            {item.enabled === false && (
+                              <span className="dsh_market_shareDisabledBadge">{t('share.disabledBadge')}</span>
+                            )}
+                          </span>
                           <span className="dsh_market_shareItemTarget">{item.installTarget}</span>
                         </span>
                       </label>
                     </li>
                   ))}
                 </ul>
-              ) : (
-                <p className="dsh_market_shareHint">{t('share.emptyNotice')}</p>
               )}
             </div>
 
-            <p className="dsh_market_shareHint">{t('share.baseHint')}</p>
-            {!catalogLoading && inventory.skippedCount > 0 && (
-              <p className="dsh_market_shareHint">
-                {t('share.skippedNotice', { count: String(inventory.skippedCount) })}
-              </p>
-            )}
-            {shareable.length > 0 && selectedPlugins.length === 0 && (
-              <p className="dsh_market_shareHint">{t('share.emptySelection')}</p>
-            )}
-            {selectedPlugins.length > SHARE_RECOMMENDED_LIMIT && (
-              <p className="dsh_market_shareHint">
-                {t('share.tooManyNotice', { limit: String(SHARE_RECOMMENDED_LIMIT) })}
-              </p>
-            )}
+            <div className="dsh_market_shareHintStack">
+              <p className="dsh_market_shareHint">{t('share.baseHint')}</p>
+              {!catalogLoading && shareable.length > SHARE_RECOMMENDED_LIMIT && selected === null && (
+                <p className="dsh_market_shareHint">
+                  {t('share.autoCappedNotice', {
+                    limit: String(SHARE_RECOMMENDED_LIMIT),
+                    total: String(shareable.length),
+                  })}
+                </p>
+              )}
+              {!catalogLoading && inventory.skippedCount > 0 && (
+                <p className="dsh_market_shareHint">
+                  {t('share.skippedNotice', { count: String(inventory.skippedCount) })}
+                </p>
+              )}
+              {shareable.length > 0 && selectedPlugins.length === 0 && (
+                <p className="dsh_market_shareHint">{t('share.emptySelection')}</p>
+              )}
+              {selectedPlugins.length > SHARE_RECOMMENDED_LIMIT && (
+                <p className="dsh_market_shareHint">
+                  {t('share.tooManyNotice', { limit: String(SHARE_RECOMMENDED_LIMIT) })}
+                </p>
+              )}
+            </div>
           </div>
 
           <div className="dsh_market_sharePreviewPane" aria-label={t('share.previewAria')}>

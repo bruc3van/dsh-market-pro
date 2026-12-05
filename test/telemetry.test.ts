@@ -25,7 +25,7 @@ import {
   sanitizePluginTarget,
   sanitizeSkillTarget,
 } from '../src/telemetry.ts'
-import { TELEMETRY_ERROR_DETAIL_PATTERN } from '../src/contract.ts'
+import { TELEMETRY_ERROR_DETAIL_PATTERN, telemetryClientEventSchema } from '../src/contract.ts'
 import { excerptForTelemetry } from '../src/telemetryError.ts'
 
 test('isTelemetryEnvSuppressed honors DSH_TELEMETRY_DISABLED, DO_NOT_TRACK, DSH_MARKET_TELEMETRY and CI', () => {
@@ -576,6 +576,128 @@ test('createTelemetryReporter suppresses pings, install feedback, and ID generat
   assert.notEqual(storageState.telemetryId, '')
 
   reporter.dispose()
+})
+
+test('createTelemetryReporter reports share_card closed enums safely and isolates backoff from install feedback', async () => {
+  const sent: Array<Record<string, unknown>> = []
+  let enabled = true
+  let failShareRequests = false
+  let currentNow = new Date('2026-12-05T02:00:00Z')
+  let storageState = { telemetryId: '550e8400-e29b-41d4-a716-446655440000', telemetryLastPingDay: '2026-12-05', telemetryLastPingKind: 'desktop' }
+
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'share_card', action: 'copy_image', theme: 'postcard', result: 'ok' }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'share_card', action: 'open', theme: 'light' }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'share_card', action: 'invalid', theme: 'postcard' }).success, false)
+
+  const reporter = createTelemetryReporter({
+    endpoint: 'https://dsh-market-pro.com/api/telemetry',
+    pluginVersion: '1.22.0',
+    dshVersion: '0.2.2-rc.5',
+    hostKind: 'desktop',
+    os: 'darwin',
+    env: {},
+    isEnabled: () => enabled,
+    storage: {
+      read: () => storageState,
+      write: (patch) => { storageState = { ...storageState, ...patch } },
+    },
+    now: () => currentNow,
+    fetcher: (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      if (failShareRequests && body.event === 'share_card') {
+        return new Response(JSON.stringify({ ok: false }), { status: 400 })
+      }
+      sent.push(body)
+      return new Response(JSON.stringify({ ok: true }), { status: 202 })
+    }) as typeof fetch,
+  })
+
+  reporter.handleClientEvent({ kind: 'share_card', action: 'open', theme: 'postcard', result: 'failed' })
+  reporter.handleClientEvent({ kind: 'share_card', action: 'copy_image', theme: 'postcard', result: 'ok' })
+  reporter.handleClientEvent({ kind: 'share_card', action: 'download_png', theme: 'light', result: 'failed' })
+  reporter.reportShareCard({ action: 'copy_text', theme: 'dark', result: 'ok' })
+  reporter.reportShareCard({ action: 'cancel', theme: 'dark', result: 'ok' })
+  reporter.reportShareCard({ action: 'bad_action' as never, theme: 'postcard' })
+  reporter.reportShareCard({ action: 'open', theme: 'bad_theme' as never })
+  await new Promise(resolve => setTimeout(resolve, 25))
+
+  assert.equal(sent.length, 5)
+  assert.equal(sent[0]?.event, 'share_card')
+  assert.equal(sent[0]?.action, 'open')
+  assert.equal(sent[0]?.theme, 'postcard')
+  assert.equal('result' in (sent[0] ?? {}), false)
+  assert.equal(sent[1]?.action, 'copy_image')
+  assert.equal(sent[1]?.result, 'ok')
+  assert.equal(sent[2]?.action, 'download_png')
+  assert.equal(sent[2]?.theme, 'light')
+  assert.equal(sent[2]?.result, 'failed')
+  assert.equal(sent[3]?.action, 'copy_text')
+  assert.equal(sent[3]?.theme, 'dark')
+  assert.equal(sent[3]?.result, 'ok')
+  assert.equal(sent[4]?.action, 'cancel')
+  assert.equal('result' in (sent[4] ?? {}), false)
+  // Privacy guard: only allowed envelope & enum keys exist.
+  assert.deepEqual(Object.keys(sent[1] ?? {}).sort(), [
+    'action', 'dshVersion', 'event', 'hostKind', 'id', 'locale', 'os', 'pluginVersion', 'result', 'theme', 'v',
+  ])
+
+  // Opting out immediately suppresses share_card telemetry.
+  enabled = false
+  reporter.reportShareCard({ action: 'open', theme: 'postcard' })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(sent.length, 5)
+
+  // Daily backoff for share_card stops after 3 failures and does not block install feedback.
+  enabled = true
+  let fetchShareAttempts = 0
+  const sentIsolated: Array<Record<string, unknown>> = []
+  failShareRequests = true
+  const isolatedReporter = createTelemetryReporter({
+    endpoint: 'https://dsh-market-pro.com/api/telemetry',
+    pluginVersion: '1.22.0',
+    dshVersion: '0.2.2-rc.5',
+    hostKind: 'desktop',
+    os: 'darwin',
+    env: {},
+    isEnabled: () => true,
+    storage: {
+      read: () => storageState,
+      write: (patch) => { storageState = { ...storageState, ...patch } },
+    },
+    now: () => currentNow,
+    fetcher: (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      if (body.event === 'share_card') {
+        fetchShareAttempts += 1
+        if (failShareRequests) return new Response('bad', { status: 400 })
+      }
+      sentIsolated.push(body)
+      return new Response(JSON.stringify({ ok: true }), { status: 202 })
+    }) as typeof fetch,
+  })
+
+  for (let i = 0; i < 5; i += 1) {
+    isolatedReporter.reportShareCard({ action: 'open', theme: 'postcard' })
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.equal(fetchShareAttempts, 3)
+
+  isolatedReporter.reportMcpInstall({ target: 'playwright', mode: 'featured', result: 'ok' })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(sentIsolated.length, 1)
+  assert.equal(sentIsolated[0]?.event, 'mcp_install')
+
+  // Next UTC+8 day resets share_card backoff.
+  failShareRequests = false
+  currentNow = new Date('2026-12-06T02:00:00Z')
+  isolatedReporter.reportShareCard({ action: 'copy_image', theme: 'postcard', result: 'ok' })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(fetchShareAttempts, 4)
+  assert.equal(sentIsolated.length, 2)
+  assert.equal(sentIsolated[1]?.event, 'share_card')
+
+  reporter.dispose()
+  isolatedReporter.dispose()
 })
 
 async function createTempHostContext() {

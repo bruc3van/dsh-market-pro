@@ -8,10 +8,12 @@
  * - Strictly low-frequency: at most one daily heartbeat per UTC+8 day (plus a
  *   single refinement ping if the UI attaches after a headless boot and adds
  *   exact `desktop`/`web` + locale context), with daily backoff on failure.
- * - Public targets only: plugin/MCP install feedback is checked against known
- *   official public catalog entries and built-in curated MCP IDs; anything else
- *   (including private/custom servers or custom catalog feeds) is dropped
- *   without sending any network request.
+ * - Public targets & closed interaction enums only: plugin/MCP install feedback
+ *   is checked against known official public catalog entries and built-in
+ *   curated MCP IDs (anything else, including private/custom servers or custom
+ *   catalog feeds, is dropped); share-card interaction telemetry records only
+ *   closed enums (`action`, `theme`, optional `result`) and never collects
+ *   author names, notes, plugin lists, images, filenames, or prompt text.
  * - Fail-silent & non-blocking: every request has a short timeout and swallows
  *   network failures without touching the marketplace UI or console error logs.
  */
@@ -26,6 +28,9 @@ import type {
   TelemetryHostKind,
   TelemetryLocale,
   TelemetryOs,
+  TelemetryShareCardAction,
+  TelemetryShareCardResult,
+  TelemetryShareCardTheme,
 } from './contract.ts'
 import { PACKAGE_NAME_PATTERN, TELEMETRY_ERROR_DETAIL_PATTERN } from './shapes.ts'
 import { classifyInstallError, extractInstallErrorDetail, type InstallErrorHints } from './telemetryError.ts'
@@ -38,6 +43,19 @@ const BOOT_PING_DELAY_MS = 8_000
 
 const FEATURED_MCP_IDS = new Set(FEATURED_MCP_SERVERS.map(server => server.id))
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const SHARE_CARD_ACTIONS = new Set<TelemetryShareCardAction>([
+  'open',
+  'copy_image',
+  'download_png',
+  'copy_text',
+  'cancel',
+])
+const SHARE_CARD_THEMES = new Set<TelemetryShareCardTheme>(['postcard', 'light', 'dark'])
+const SHARE_EXECUTION_ACTIONS = new Set<TelemetryShareCardAction>([
+  'copy_image',
+  'download_png',
+  'copy_text',
+])
 
 export interface TelemetryStoragePort {
   read(): {
@@ -100,6 +118,11 @@ export interface TelemetryReporter {
     readonly result: 'ok' | 'failed'
     readonly errorCode?: TelemetryErrorCode
     readonly errorDetail?: string
+  }): void
+  reportShareCard(input: {
+    readonly action: TelemetryShareCardAction
+    readonly theme: TelemetryShareCardTheme
+    readonly result?: TelemetryShareCardResult
   }): void
   dispose(): void
 }
@@ -211,6 +234,9 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
   let feedbackFailureDay = ''
   let feedbackFailuresToday = 0
   const MAX_DAILY_FEEDBACK_FAILURES = 3
+  let shareCardFailureDay = ''
+  let shareCardFailuresToday = 0
+  const MAX_DAILY_SHARE_FAILURES = 3
 
   const canSend = (): boolean =>
     !disposed
@@ -345,6 +371,43 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     else feedbackFailuresToday += 1
   }
 
+  const sendShareCard = async (
+    action: TelemetryShareCardAction,
+    theme: TelemetryShareCardTheme,
+    result?: TelemetryShareCardResult,
+  ): Promise<void> => {
+    if (!SHARE_CARD_ACTIONS.has(action) || !SHARE_CARD_THEMES.has(theme)) return
+    if (options.storage.ready !== undefined) {
+      await options.storage.ready.catch(() => undefined)
+    }
+    if (!canSend()) return
+    const today = telemetryDay(now())
+    if (shareCardFailureDay !== today) {
+      shareCardFailureDay = today
+      shareCardFailuresToday = 0
+    }
+    if (shareCardFailuresToday >= MAX_DAILY_SHARE_FAILURES) return
+    const id = ensureInstallId()
+    const safeResult = SHARE_EXECUTION_ACTIONS.has(action)
+      ? (result === 'failed' ? 'failed' : 'ok')
+      : undefined
+    const ok = await post({
+      v: 1,
+      event: 'share_card',
+      id,
+      pluginVersion,
+      dshVersion,
+      hostKind: observedHostKind,
+      os,
+      locale: observedLocale,
+      action,
+      theme,
+      ...(safeResult !== undefined ? { result: safeResult } : {}),
+    })
+    if (ok) shareCardFailuresToday = 0
+    else shareCardFailuresToday += 1
+  }
+
   const pluginTargetResolver = options.resolvePublicPluginTarget ?? options.isPublicPluginTarget
 
   return {
@@ -384,6 +447,10 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
         const cleanTarget = sanitizeSkillTarget(event.target)
         if (cleanTarget === 'custom') return
         void sendFeedback('skill_install', cleanTarget, event.mode, event.result, event.errorCode, event.errorDetail)
+        return
+      }
+      if (event.kind === 'share_card') {
+        void sendShareCard(event.action, event.theme, event.result)
       }
     },
 
@@ -403,6 +470,10 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       const cleanTarget = sanitizeSkillTarget(input.target)
       if (cleanTarget === 'custom') return
       void sendFeedback('skill_install', cleanTarget, input.mode, input.result, input.errorCode, input.errorDetail)
+    },
+
+    reportShareCard(input) {
+      void sendShareCard(input.action, input.theme, input.result)
     },
 
     dispose() {

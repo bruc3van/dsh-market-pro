@@ -267,6 +267,9 @@ export type SafeMarketSettingsUpdate =
 export type TelemetryHostKind = 'desktop' | 'web' | 'other'
 export type TelemetryOs = 'darwin' | 'win32' | 'linux' | 'other'
 export type TelemetryLocale = 'zh' | 'en' | 'other'
+export type TelemetryShareCardAction = 'open' | 'copy_image' | 'download_png' | 'copy_text' | 'cancel'
+export type TelemetryShareCardTheme = 'postcard' | 'light' | 'dark'
+export type TelemetryShareCardResult = 'ok' | 'failed'
 export type TelemetryErrorCode =
   | 'compat'
   | 'unsupported_platform'
@@ -323,6 +326,12 @@ export type TelemetryClientEvent =
     readonly result: 'ok' | 'failed'
     readonly errorCode?: TelemetryErrorCode
     readonly errorDetail?: string
+  }
+  | {
+    readonly kind: 'share_card'
+    readonly action: TelemetryShareCardAction
+    readonly theme: TelemetryShareCardTheme
+    readonly result?: TelemetryShareCardResult
   }
 
 /** Live state of one loader entry an installed bundle introduces. */
@@ -640,6 +649,12 @@ export const telemetryClientEventSchema = z.discriminatedUnion('kind', [
     result: z.enum(['ok', 'failed']),
     errorCode: telemetryErrorCodeSchema.optional(),
     errorDetail: telemetryErrorDetailSchema.optional(),
+  }).readonly(),
+  z.object({
+    kind: z.literal('share_card'),
+    action: z.enum(['open', 'copy_image', 'download_png', 'copy_text', 'cancel']),
+    theme: z.enum(['postcard', 'light', 'dark']),
+    result: z.enum(['ok', 'failed']).optional(),
   }).readonly(),
 ])
 

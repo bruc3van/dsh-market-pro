@@ -773,6 +773,14 @@ export function apply(ctx: ClientContext): void {
     subscribeInstalledChanges,
     setInstalledEnabled,
     uninstallInstalled,
+    reportShareCard: (event) => {
+      sendTelemetry({
+        kind: 'share_card',
+        action: event.action,
+        theme: event.theme,
+        ...(event.result !== undefined ? { result: event.result } : {}),
+      })
+    },
     mcp,
   })
 

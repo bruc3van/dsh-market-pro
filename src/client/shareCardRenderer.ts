@@ -495,9 +495,15 @@ function pillWidth(ctx: CanvasRenderingContext2D, text: string, font: string, pa
   return Math.ceil(ctx.measureText(text).width) + padX * 2
 }
 
-interface MeasuredRow {
+interface MeasuredColumnCell {
   readonly plugin: ShareCardPlugin
   readonly targetLines: readonly string[]
+  readonly contentHeight: number
+}
+
+interface MeasuredRow {
+  readonly left: MeasuredColumnCell
+  readonly right?: MeasuredColumnCell
   readonly rowHeight: number
 }
 
@@ -516,7 +522,9 @@ interface MeasuredLayout {
   readonly promptLines: readonly string[]
   readonly footerBoxHeight: number
   readonly totalHeight: number
-  readonly compact: boolean
+  readonly twoColumn: boolean
+  readonly colWidth: number
+  readonly colGap: number
 }
 
 function measureLayout(
@@ -528,9 +536,11 @@ function measureLayout(
   const cardY = STAGE_PAD
   const contentX = cardX + CARD_PAD_X
   const headerY = cardY + 30
-  const compact = plugins.length > 12
-  const iconSize = compact ? 28 : 34
-  const rowPadY = compact ? 8 : 11
+  const twoColumn = plugins.length > 12
+  const colGap = twoColumn ? 16 : 0
+  const colWidth = twoColumn ? (CONTENT_WIDTH - colGap) / 2 : CONTENT_WIDTH
+  const iconSize = twoColumn ? 24 : 34
+  const rowPadY = twoColumn ? 8 : 11
 
   const cleanNote = options.note.trim()
   let quoteLines: string[] = []
@@ -555,20 +565,45 @@ function measureLayout(
         installTarget: 'dsh-market-pro',
       }]
 
-  const textColWidth = CONTENT_WIDTH - iconSize - 13
-  ctx.font = `500 ${compact ? 11.2 : 11.8}px ${MONO_FONT}`
-  const rows: MeasuredRow[] = displayPlugins.map((plugin) => {
+  const textGap = twoColumn ? 10 : 13
+  const textColWidth = colWidth - iconSize - textGap
+  const targetFontSize = twoColumn ? 10.6 : 11.8
+  const targetLineHeight = twoColumn ? 14.5 : 17
+  const line1Height = twoColumn ? 17 : 20
+  ctx.font = `500 ${targetFontSize}px ${MONO_FONT}`
+
+  const measureCell = (plugin: ShareCardPlugin): MeasuredColumnCell => {
     const targetLines = wrapTextLines(ctx, plugin.installTarget, textColWidth)
-    const line1Height = 20
-    const targetLineHeight = compact ? 15.5 : 17
-    const contentHeight = line1Height + 2 + targetLines.length * targetLineHeight
-    const innerHeight = Math.max(iconSize, contentHeight)
+    const textHeight = line1Height + 2 + targetLines.length * targetLineHeight
     return {
       plugin,
       targetLines,
-      rowHeight: innerHeight + rowPadY * 2,
+      contentHeight: Math.max(iconSize, textHeight),
     }
-  })
+  }
+
+  const rows: MeasuredRow[] = []
+  if (twoColumn) {
+    for (let i = 0; i < displayPlugins.length; i += 2) {
+      const left = measureCell(displayPlugins[i]!)
+      const rightPlugin = displayPlugins[i + 1]
+      const right = rightPlugin !== undefined ? measureCell(rightPlugin) : undefined
+      const innerHeight = Math.max(left.contentHeight, right?.contentHeight ?? 0)
+      rows.push({
+        left,
+        ...(right !== undefined ? { right } : {}),
+        rowHeight: innerHeight + rowPadY * 2,
+      })
+    }
+  } else {
+    for (const plugin of displayPlugins) {
+      const left = measureCell(plugin)
+      rows.push({
+        left,
+        rowHeight: left.contentHeight + rowPadY * 2,
+      })
+    }
+  }
 
   const listHeight = rows.reduce((sum, row) => sum + row.rowHeight, 0)
   const footerTopY = headerY + heroHeight + listHeight + 6
@@ -603,7 +638,9 @@ function measureLayout(
     promptLines,
     footerBoxHeight,
     totalHeight,
-    compact,
+    twoColumn,
+    colWidth,
+    colGap,
   }
 }
 
@@ -795,7 +832,74 @@ export function renderShareCardCanvas(
   ctx.fillText('dsh-market-pro', attrX + 7, cursorY - 3.8)
   ctx.textBaseline = 'alphabetic'
 
-  // 4. Plugin list rows
+  // 4. Plugin list rows (1 column for <= 12 plugins, 2 columns when > 12)
+  const drawCell = (cell: MeasuredColumnCell, cellX: number, rowTopY: number, rowHeight: number): void => {
+    const textGap = layout.twoColumn ? 10 : 13
+    const iconX = cellX
+    const iconY = rowTopY + Math.round((rowHeight - layout.iconSize) / 2)
+    drawRowIconTile(
+      ctx,
+      iconX,
+      iconY,
+      layout.iconSize,
+      cell.plugin.title,
+      palette,
+      icons?.get(cell.plugin.packageName),
+    )
+
+    const textX = iconX + layout.iconSize + textGap
+    const headY = rowTopY + layout.rowPadY + (layout.twoColumn ? 12 : 14)
+    const cellRightX = cellX + layout.colWidth
+
+    // Category on right (single-column mode only to keep 2-col crisp)
+    let catWidth = 0
+    if (!layout.twoColumn && cell.plugin.category !== '') {
+      ctx.font = `400 11px ${SANS_FONT}`
+      ctx.fillStyle = palette.inkCaption
+      ctx.textAlign = 'right'
+      ctx.fillText(cell.plugin.category, cellRightX, headY)
+      catWidth = ctx.measureText(cell.plugin.category).width + 12
+      ctx.textAlign = 'left'
+    }
+
+    const titleFont = `500 ${layout.twoColumn ? 12.8 : 14}px ${SANS_FONT}`
+    ctx.font = titleFont
+    ctx.fillStyle = palette.inkPrimary
+    const maxHeadLeft = layout.colWidth - layout.iconSize - textGap - catWidth
+    const maxTitleRatio = layout.twoColumn ? 0.98 : 0.72
+    let rowTitle = cell.plugin.title
+    while (rowTitle.length > 4 && ctx.measureText(rowTitle).width > maxHeadLeft * maxTitleRatio) {
+      rowTitle = `${rowTitle.slice(0, -2)}…`
+    }
+    ctx.fillText(rowTitle, textX, headY)
+    const rowTitleW = ctx.measureText(rowTitle).width
+
+    if (!layout.twoColumn && cell.plugin.tagline !== '') {
+      const sepX = textX + rowTitleW + 6
+      const remaining = maxHeadLeft - rowTitleW - 14
+      if (remaining > 36) {
+        ctx.fillStyle = palette.inkCaption
+        ctx.font = `400 12px ${SANS_FONT}`
+        ctx.fillText('·', sepX, headY)
+        let tagText = cell.plugin.tagline
+        while (tagText.length > 2 && ctx.measureText(tagText).width > remaining) {
+          tagText = `${tagText.slice(0, -2)}…`
+        }
+        ctx.fillStyle = palette.inkTertiary
+        ctx.fillText(tagText, sepX + 10, headY)
+      }
+    }
+
+    // Complete monospace installTarget (never truncated so Vision OCR stays 100% accurate)
+    ctx.fillStyle = palette.targetInk
+    ctx.font = `500 ${layout.twoColumn ? 10.6 : 11.8}px ${MONO_FONT}`
+    let targetY = headY + (layout.twoColumn ? 15.5 : 18)
+    for (const line of cell.targetLines) {
+      ctx.fillText(line, textX, targetY)
+      targetY += layout.twoColumn ? 14.5 : 17
+    }
+  }
+
   let rowTopY = layout.headerY + layout.heroHeight
   for (const row of layout.rows) {
     ctx.save()
@@ -807,67 +911,19 @@ export function renderShareCardCanvas(
     ctx.stroke()
     ctx.restore()
 
-    const iconX = layout.contentX
-    const iconY = rowTopY + Math.round((row.rowHeight - layout.iconSize) / 2)
-    drawRowIconTile(
-      ctx,
-      iconX,
-      iconY,
-      layout.iconSize,
-      row.plugin.title,
-      palette,
-      icons?.get(row.plugin.packageName),
-    )
+    drawCell(row.left, layout.contentX, rowTopY, row.rowHeight)
+    if (row.right !== undefined) {
+      const dividerX = layout.contentX + layout.colWidth + layout.colGap / 2
+      ctx.save()
+      ctx.strokeStyle = palette.divider
+      ctx.lineWidth = 0.6
+      ctx.beginPath()
+      ctx.moveTo(dividerX, rowTopY + 8)
+      ctx.lineTo(dividerX, rowTopY + row.rowHeight - 8)
+      ctx.stroke()
+      ctx.restore()
 
-    const textX = iconX + layout.iconSize + 13
-    const headY = rowTopY + layout.rowPadY + 14
-
-    // Category on right
-    let catWidth = 0
-    if (row.plugin.category !== '') {
-      ctx.font = `400 11px ${SANS_FONT}`
-      ctx.fillStyle = palette.inkCaption
-      ctx.textAlign = 'right'
-      ctx.fillText(row.plugin.category, rightEdgeX, headY)
-      catWidth = ctx.measureText(row.plugin.category).width + 12
-      ctx.textAlign = 'left'
-    }
-
-    // Title + tagline on left
-    const titleFont = `500 14px ${SANS_FONT}`
-    ctx.font = titleFont
-    ctx.fillStyle = palette.inkPrimary
-    const maxHeadLeft = CONTENT_WIDTH - layout.iconSize - 13 - catWidth
-    let rowTitle = row.plugin.title
-    while (rowTitle.length > 4 && ctx.measureText(rowTitle).width > maxHeadLeft * 0.72) {
-      rowTitle = `${rowTitle.slice(0, -2)}…`
-    }
-    ctx.fillText(rowTitle, textX, headY)
-    const rowTitleW = ctx.measureText(rowTitle).width
-
-    if (row.plugin.tagline !== '') {
-      const sepX = textX + rowTitleW + 6
-      const remaining = maxHeadLeft - rowTitleW - 14
-      if (remaining > 36) {
-        ctx.fillStyle = palette.inkCaption
-        ctx.font = `400 12px ${SANS_FONT}`
-        ctx.fillText('·', sepX, headY)
-        let tagText = row.plugin.tagline
-        while (tagText.length > 2 && ctx.measureText(tagText).width > remaining) {
-          tagText = `${tagText.slice(0, -2)}…`
-        }
-        ctx.fillStyle = palette.inkTertiary
-        ctx.fillText(tagText, sepX + 10, headY)
-      }
-    }
-
-    // Bare monospace installTarget
-    ctx.fillStyle = palette.targetInk
-    ctx.font = `500 ${layout.compact ? 11.2 : 11.8}px ${MONO_FONT}`
-    let targetY = headY + 18
-    for (const line of row.targetLines) {
-      ctx.fillText(line, textX, targetY)
-      targetY += layout.compact ? 15.5 : 17
+      drawCell(row.right, layout.contentX + layout.colWidth + layout.colGap, rowTopY, row.rowHeight)
     }
 
     rowTopY += row.rowHeight

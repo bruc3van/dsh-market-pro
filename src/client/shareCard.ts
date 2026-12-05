@@ -2,12 +2,36 @@
  * Pure data selection, copy formatting, and metadata serialization for the
  * "分享插件" (Share Plugins) card feature.
  */
-import type { MarketCatalog, MarketInstalledPackage, MarketPlugin } from '../contract.ts'
+import type {
+  MarketCatalog,
+  MarketInstalledPackage,
+  MarketPlugin,
+  TelemetryShareCardAction,
+  TelemetryShareCardResult,
+  TelemetryShareCardTheme,
+} from '../contract.ts'
 import { isInstallSpec, packageNameFromInstallSpec } from '../installInfo.ts'
 import { PACKAGE_NAME } from '../shapes.ts'
 import { catalogIndexForInstalled, ownedByTarget, ownedIndexOf, shortName } from './owned.ts'
 
-export type ShareCardTheme = 'postcard' | 'light' | 'dark'
+export type ShareCardTheme = TelemetryShareCardTheme
+
+export interface ShareCardTelemetryPayload {
+  readonly action: TelemetryShareCardAction
+  readonly theme: ShareCardTheme
+  readonly result?: TelemetryShareCardResult
+}
+
+export interface ShareTelemetryAttempt {
+  finish(ok: boolean): void
+}
+
+export interface ShareTelemetrySession {
+  open(theme: ShareCardTheme): void
+  beginShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareCardTheme): ShareTelemetryAttempt
+  recordShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareCardTheme, ok: boolean): void
+  close(theme: ShareCardTheme): void
+}
 
 export const SHARE_ITXT_KEYWORD = 'dsh-market-pro-stack'
 export const SHARE_AUTHOR_STORAGE_KEY = 'dsh-market-pro:share-author:v1'
@@ -22,6 +46,7 @@ export interface ShareCardPlugin {
   readonly category: string
   readonly installTarget: string
   readonly icon?: string
+  readonly enabled?: boolean
 }
 
 export interface ShareCardInventory {
@@ -133,10 +158,46 @@ export function collectShareablePlugins(
       category,
       installTarget,
       ...(icon ? { icon } : {}),
+      enabled: pkg.enabled,
     })
   }
 
-  return { shareable, skippedCount }
+  // Keep enabled plugins ahead of disabled ones while preserving catalog/install order.
+  const ordered = [
+    ...shareable.filter(item => item.enabled !== false),
+    ...shareable.filter(item => item.enabled === false),
+  ]
+
+  return { shareable: ordered, skippedCount }
+}
+
+/**
+ * Default checked package names when opening the Share Plugins dialog.
+ * Caps auto-selection at `SHARE_RECOMMENDED_LIMIT` (15) on large profiles so
+ * the initial card stays crisp without forcing the user to uncheck dozens of rows.
+ */
+export function defaultShareSelection(shareable: readonly ShareCardPlugin[]): readonly string[] {
+  return shareable.slice(0, SHARE_RECOMMENDED_LIMIT).map(item => item.packageName)
+}
+
+/**
+ * Filter shareable plugins by search text and optional selected-only toggle.
+ */
+export function filterShareablePlugins(
+  shareable: readonly ShareCardPlugin[],
+  query: string,
+  selectedOnly: boolean,
+  selectedSet: ReadonlySet<string>,
+): readonly ShareCardPlugin[] {
+  const needle = query.trim().toLowerCase()
+  return shareable.filter((item) => {
+    if (selectedOnly && !selectedSet.has(item.packageName)) return false
+    if (needle === '') return true
+    return item.title.toLowerCase().includes(needle)
+      || item.packageName.toLowerCase().includes(needle)
+      || item.installTarget.toLowerCase().includes(needle)
+      || item.category.toLowerCase().includes(needle)
+  })
 }
 
 /** Build the card's personalized headline. */
@@ -225,4 +286,76 @@ export function buildShareMetadataPayload(
     ...(cleanNote !== '' ? { note: cleanNote } : {}),
     targets: [PACKAGE_NAME, ...plugins.map(item => item.installTarget)],
   })
+}
+
+/**
+ * Tracks individual share-dialog rounds so in-flight async exports are bound to
+ * the round that started them, deferring any `cancel` decision until pending
+ * attempts settle without leaking completions across close/reopen cycles.
+ */
+export function createShareTelemetrySession(
+  emit: (event: ShareCardTelemetryPayload) => void,
+): ShareTelemetrySession {
+  interface RoundState {
+    closed: boolean
+    closeTheme: ShareCardTheme
+    completedShare: boolean
+    pendingCount: number
+    cancelEmitted: boolean
+  }
+
+  let current: RoundState | null = null
+
+  const maybeEmitCancel = (round: RoundState): void => {
+    if (round.closed && round.pendingCount === 0 && !round.completedShare && !round.cancelEmitted) {
+      round.cancelEmitted = true
+      emit({ action: 'cancel', theme: round.closeTheme })
+    }
+  }
+
+  return {
+    open(theme) {
+      if (current !== null && !current.closed) return
+      current = {
+        closed: false,
+        closeTheme: theme,
+        completedShare: false,
+        pendingCount: 0,
+        cancelEmitted: false,
+      }
+      emit({ action: 'open', theme })
+    },
+    beginShare(action, theme) {
+      const boundRound = current !== null && !current.closed ? current : null
+      if (boundRound !== null) {
+        boundRound.pendingCount += 1
+      }
+      let settled = false
+      return {
+        finish(ok) {
+          if (settled) return
+          settled = true
+          if (boundRound !== null) {
+            if (ok) boundRound.completedShare = true
+            boundRound.pendingCount = Math.max(0, boundRound.pendingCount - 1)
+          }
+          emit({ action, theme, result: ok ? 'ok' : 'failed' })
+          if (boundRound !== null) {
+            maybeEmitCancel(boundRound)
+          }
+        },
+      }
+    },
+    recordShare(action, theme, ok) {
+      this.beginShare(action, theme).finish(ok)
+    },
+    close(theme) {
+      if (current === null || current.closed) return
+      const round = current
+      round.closed = true
+      round.closeTheme = theme
+      current = null
+      maybeEmitCancel(round)
+    },
+  }
 }
