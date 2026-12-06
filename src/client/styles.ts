@@ -2816,6 +2816,50 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 }
 .dsh_market_shareFeedback[data-tone="warn"] { color: var(--dsw-alias-state-warn-label); }
 .dsh_market_shareFeedback[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
+.dsh_market_cardShareBtn {
+  flex: none;
+}
+.dsh_market_shareSingleSummary {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.dsh_market_shareSingleSummaryText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dsh_market_shareSingleSummaryTitle {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh_market_shareSingleSummaryId {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh_market_shareSingleBadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
 .dsh_market_shareButtons {
   display: inline-flex;
   align-items: center;

@@ -222,10 +222,17 @@ export function sortMarketRows(items: readonly MarketPlugin[], sort: MarketSort,
     .map(entry => entry.item)
 }
 
+/** Compact star/download metric formatting (`1998` → `2.0k`, `12400` → `12k`). */
+export function formatCompactCount(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0'
+  const rounded = Math.round(value)
+  if (rounded < 1_000) return String(rounded)
+  return `${(rounded / 1_000).toFixed(rounded < 10_000 ? 1 : 0)}k`
+}
+
 /** `1998` → `2.0k`: a card has room for the magnitude, not the digits. */
 export function starCount(stars: number): string {
-  if (stars < 1_000) return String(stars)
-  return `${(stars / 1_000).toFixed(stars < 10_000 ? 1 : 0)}k`
+  return formatCompactCount(stars)
 }
 
 /** Whether one row survives the current query and category filter. */

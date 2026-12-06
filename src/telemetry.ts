@@ -12,7 +12,7 @@
  *   is checked against known official public catalog entries and built-in
  *   curated MCP IDs (anything else, including private/custom servers or custom
  *   catalog feeds, is dropped); share-card interaction telemetry records only
- *   closed enums (`action`, `theme`, optional `result`) and never collects
+ *   closed enums (`action`, `theme`, optional `mode`, optional `result`) and never collects
  *   author names, notes, plugin lists, images, filenames, or prompt text.
  * - Fail-silent & non-blocking: every request has a short timeout and swallows
  *   network failures without touching the marketplace UI or console error logs.
@@ -29,6 +29,7 @@ import type {
   TelemetryLocale,
   TelemetryOs,
   TelemetryShareCardAction,
+  TelemetryShareCardMode,
   TelemetryShareCardResult,
   TelemetryShareCardTheme,
 } from './contract.ts'
@@ -51,6 +52,7 @@ const SHARE_CARD_ACTIONS = new Set<TelemetryShareCardAction>([
   'cancel',
 ])
 const SHARE_CARD_THEMES = new Set<TelemetryShareCardTheme>(['postcard', 'light', 'dark', 'whale-chibi', 'whale-portrait'])
+const SHARE_CARD_MODES = new Set<TelemetryShareCardMode>(['stack', 'single'])
 const SHARE_EXECUTION_ACTIONS = new Set<TelemetryShareCardAction>([
   'copy_image',
   'download_png',
@@ -122,6 +124,7 @@ export interface TelemetryReporter {
   reportShareCard(input: {
     readonly action: TelemetryShareCardAction
     readonly theme: TelemetryShareCardTheme
+    readonly mode?: TelemetryShareCardMode
     readonly result?: TelemetryShareCardResult
   }): void
   dispose(): void
@@ -375,6 +378,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     action: TelemetryShareCardAction,
     theme: TelemetryShareCardTheme,
     result?: TelemetryShareCardResult,
+    mode?: TelemetryShareCardMode,
   ): Promise<void> => {
     if (!SHARE_CARD_ACTIONS.has(action) || !SHARE_CARD_THEMES.has(theme)) return
     if (options.storage.ready !== undefined) {
@@ -388,6 +392,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     }
     if (shareCardFailuresToday >= MAX_DAILY_SHARE_FAILURES) return
     const id = ensureInstallId()
+    const safeMode = mode !== undefined && SHARE_CARD_MODES.has(mode) ? mode : undefined
     const safeResult = SHARE_EXECUTION_ACTIONS.has(action)
       ? (result === 'failed' ? 'failed' : 'ok')
       : undefined
@@ -402,6 +407,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       locale: observedLocale,
       action,
       theme,
+      ...(safeMode !== undefined ? { mode: safeMode } : {}),
       ...(safeResult !== undefined ? { result: safeResult } : {}),
     })
     if (ok) shareCardFailuresToday = 0
@@ -450,7 +456,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
         return
       }
       if (event.kind === 'share_card') {
-        void sendShareCard(event.action, event.theme, event.result)
+        void sendShareCard(event.action, event.theme, event.result, event.mode)
       }
     },
 
@@ -473,7 +479,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     },
 
     reportShareCard(input) {
-      void sendShareCard(input.action, input.theme, input.result)
+      void sendShareCard(input.action, input.theme, input.result, input.mode)
     },
 
     dispose() {

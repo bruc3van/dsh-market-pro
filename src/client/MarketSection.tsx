@@ -15,7 +15,14 @@ import { BatchUpdatePanel } from './BatchUpdatePanel.tsx'
 import type { BatchUninstaller } from './batchUninstall.ts'
 import { BatchUninstallPanel } from './BatchUninstallPanel.tsx'
 import { SharePluginsPanel } from './SharePluginsPanel.tsx'
+import { ShareSinglePluginPanel } from './ShareSinglePluginPanel.tsx'
 import type { ShareCardTelemetryPayload } from './shareCard.ts'
+import {
+  buildSingleSharePluginFromCatalog,
+  buildSingleSharePluginFromInstalled,
+  buildSingleSharePluginFromOfficial,
+  type SingleSharePlugin,
+} from './shareCardSingle.ts'
 import type { IgnoredUpdateRule, IgnoredUpdatesMap } from './updateIgnore.ts'
 import type { SkillsSessionSource } from './skillsSubscription.ts'
 import { buildRefreshTooltip, formatVersionTag } from './refreshTooltip.ts'
@@ -54,7 +61,7 @@ import type {
 } from '../contract.ts'
 import { FEATURED_CATEGORY, PACKAGE_NAME, SUBSCRIPTION_CATEGORY, isSafeVersion } from '../shapes.ts'
 import type { MarketLocale } from './copy.ts'
-import { catalogIndexForInstalled, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
 import {
   INSTALLED_FILTER, LAST_MONTH_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, installedReviewCardKey, isCompatibleCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortMarketRows, starCount, stateOf, type MarketSort,
 } from './rows.ts'
@@ -250,6 +257,36 @@ type MarketOverlay =
   | { readonly kind: 'batch-update' }
   | { readonly kind: 'batch-uninstall' }
   | { readonly kind: 'share' }
+  | { readonly kind: 'share-single'; readonly plugin: SingleSharePlugin }
+
+function ShareCardIcon({ size = 13 }: { readonly size?: number }): ReactElement {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 15V3m0 0-4 4m4-4 4 4" />
+      <path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
+    </svg>
+  )
+}
+
+function CardShareButton({ name, disabled, t, onClick }: {
+  readonly name: string
+  readonly disabled?: boolean
+  readonly t: MarketLocale
+  readonly onClick: () => void
+}): ReactElement {
+  return (
+    <MarketButton
+      intent="secondary"
+      className="dsh_market_cardShareBtn"
+      aria-label={t('share.cardButtonAria', { name })}
+      disabled={disabled}
+      icon={<ShareCardIcon />}
+      onClick={onClick}
+    >
+      {t('share.cardButton')}
+    </MarketButton>
+  )
+}
 
 /**
  * The installed set's own state and verbs: the plugins installed into this
@@ -458,17 +495,19 @@ function UninstallProgressFooter({ t, name, onRefresh }: {
  * stays one grid and the eye does not have to re-learn the layout when the
  * filter changes.
  */
-function InstalledCard({ t, english, item, matched, installed, snapshot, card, installBusy, readiness, onReview, onCheckUpdate, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates }: {
+function InstalledCard({ t, english, item, matched, reason, installed, snapshot, card, installBusy, readiness, onReview, onShare, onCheckUpdate, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates }: {
   t: MarketLocale
   english: boolean
   item: MarketInstalledPackage
   matched?: MarketPlugin
+  reason?: string
   installed: ReturnType<typeof useInstalled>
   snapshot: SafeMarketSnapshot
   card: CardState | undefined
   installBusy: boolean
   readiness: WorkspaceReadiness
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
+  onShare?: (plugin: SingleSharePlugin) => void
   onCheckUpdate?: (packageName: string) => void
   availableVersion?: string
   ignoredRule?: IgnoredUpdateRule
@@ -620,6 +659,14 @@ function InstalledCard({ t, english, item, matched, installed, snapshot, card, i
               )
           : (
             <>
+              {onShare && (
+                <CardShareButton
+                  name={displayName}
+                  disabled={anyBusy || installBusy || item.error !== ''}
+                  t={t}
+                  onClick={() => onShare(buildSingleSharePluginFromInstalled(item, { matched, reason, english }))}
+                />
+              )}
               {onCheckUpdate && (availableVersion && (onIgnoreUpdateVersion || onIgnoreAllUpdates)
                 ? (
                   <div className="dsh_market_updateSplit">
@@ -843,7 +890,7 @@ function MarketLoadingState({ t, mode, installedCount = 0, onViewInstalled }: {
 }
 
 /** The installed set as a card grid, with its own status lines above it. */
-function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, onReview, onCheckUpdate, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters }: {
+function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, onReview, onSharePlugin, onCheckUpdate, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters }: {
   t: MarketLocale
   installed: ReturnType<typeof useInstalled>
   needle: string
@@ -858,6 +905,7 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
   installBusy: boolean
   readiness: WorkspaceReadiness
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
+  onSharePlugin?: (plugin: SingleSharePlugin) => void
   onCheckUpdate?: (packageName: string) => void
   availableUpdates?: Readonly<Record<string, string>>
   ignoredUpdates?: IgnoredUpdatesMap
@@ -877,12 +925,7 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
     : state.status === 'error' ? state.message : undefined
   const catalogByPackage = useMemo(() => {
     if (catalog === null) return new Map<string, MarketPlugin>()
-    const candidates = [
-      ...catalog.items,
-      ...(catalog.featured?.entries.map(entry => entry.item) ?? []),
-      ...(catalog.subscription?.entries.map(entry => entry.item) ?? []),
-    ]
-    return catalogIndexForInstalled(installedPackages, candidates)
+    return catalogIndexForInstalled(installedPackages, allCatalogPlugins(catalog))
   }, [installedPackages, catalog])
   const scoped = installedFilter === 'updatable'
     ? installedPackages.filter(item => Boolean(availableUpdates?.[item.packageName]))
@@ -1011,19 +1054,23 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
       )}
       {shown.length > 0 && (
         <ul className="dsh_market_cards dsh_market_cardsUniform">
-          {shown.map(item => (
-            <InstalledCard
-              key={item.packageName}
-              t={t}
-              english={english}
-              item={item}
-              matched={catalogByPackage.get(item.packageName)}
-              installed={installed}
+          {shown.map(item => {
+            const matched = catalogByPackage.get(item.packageName)
+            return (
+              <InstalledCard
+                key={item.packageName}
+                t={t}
+                english={english}
+                item={item}
+                matched={matched}
+                reason={findFeaturedReason(catalog, matched)}
+                installed={installed}
               snapshot={snapshot}
               card={cards[installedReviewCardKey(item.packageName)]}
               installBusy={installBusy}
               readiness={readiness}
               onReview={onReview}
+              onShare={onSharePlugin}
               onCheckUpdate={onCheckUpdate}
               availableVersion={availableUpdates?.[item.packageName]}
               ignoredRule={ignoredUpdates?.[item.packageName]}
@@ -1031,7 +1078,8 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
               onIgnoreAllUpdates={onIgnoreAllUpdates}
               onUnignoreUpdates={onUnignoreUpdates}
             />
-          ))}
+            )
+          })}
         </ul>
       )}
     </>
@@ -1047,6 +1095,7 @@ function OfficialExperimentalCards({
   officialFilter,
   installDisabled = false,
   onInstallOnDemand,
+  onSharePlugin,
   onClearFilters,
   onShowAllOfficial,
 }: {
@@ -1058,6 +1107,7 @@ function OfficialExperimentalCards({
   readonly officialFilter: 'all' | 'enabled' | 'disabled'
   readonly installDisabled?: boolean
   readonly onInstallOnDemand: (bundle: HostBundleInfo, enabled: boolean) => void
+  readonly onSharePlugin?: (plugin: SingleSharePlugin) => void
   readonly onClearFilters: () => void
   readonly onShowAllOfficial: () => void
 }): ReactElement {
@@ -1138,7 +1188,7 @@ function OfficialExperimentalCards({
             const confirming = state.confirmingUninstall === bundle.name
             const showInstallButton = display.notInstalled && bundle.installTarget !== undefined
             const showUninstall = bundle.installed && bundle.removable
-            const hasActions = showInstallButton || display.updatable || showUninstall || isUninstalling
+            const hasActions = Boolean(onSharePlugin) || showInstallButton || display.updatable || showUninstall || isUninstalling
             return (
               <li
                 key={bundle.name}
@@ -1221,6 +1271,13 @@ function OfficialExperimentalCards({
                       </>
                     ) : (
                       <>
+                        {onSharePlugin && (
+                          <CardShareButton
+                            name={display.title}
+                            t={t}
+                            onClick={() => onSharePlugin(buildSingleSharePluginFromOfficial(bundle, english))}
+                          />
+                        )}
                         {showInstallButton && (
                           <MarketButton
                             intent="primary"
@@ -1262,7 +1319,7 @@ function OfficialExperimentalCards({
 }
 
 /** The Plugins page. */
-function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onCloseShare, onShareTelemetry, getShareNickname, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
+function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onCloseShare, onSharePlugin, onShareTelemetry, getShareNickname, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
   setDirectItem: (item: MarketPlugin) => void
   installedRevision: number
   appliedUpdateRevision: number
@@ -1271,6 +1328,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   onOpenBatchUninstall?: () => void
   shareOpen?: boolean
   onCloseShare?: () => void
+  onSharePlugin?: (plugin: SingleSharePlugin) => void
   onShareTelemetry?: (event: ShareCardTelemetryPayload) => void
   getShareNickname?: MarketSectionInjected['getShareNickname']
   availableUpdates?: Readonly<Record<string, string>>
@@ -1861,6 +1919,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             officialFilter={officialFilter}
             installDisabled={directBusy}
             onInstallOnDemand={onInstallOfficialBundle ?? (() => {})}
+            onSharePlugin={onSharePlugin}
             onClearFilters={clearFilters}
             onShowAllOfficial={() => { setOfficialFilter('all'); setQuery('') }}
           />
@@ -1882,6 +1941,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             installBusy={installBusy}
             readiness={readiness}
             onReview={reviewInstalledPackage}
+            onSharePlugin={onSharePlugin}
             onCheckUpdate={onCheckUpdate}
             availableUpdates={availableUpdates}
             ignoredUpdates={ignoredUpdates}
@@ -2076,6 +2136,13 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 </p>
                 {description !== '' && <MarketDescription text={description} />}
                 <div className="dsh_market_foot">
+                  {onSharePlugin && (
+                    <CardShareButton
+                      name={(english ? item.titleEn : item.titleZh) || item.name}
+                      t={t}
+                      onClick={() => onSharePlugin(buildSingleSharePluginFromCatalog(item, { owned, reason, english }))}
+                    />
+                  )}
                   <a className="dsh_market_link" href={item.url} target="_blank" rel="noreferrer">{t(item.fullName ? 'repo' : 'package.page')}</a>
                   {/* Manage updates using the installed package's exact identity. */}
                   {owned !== undefined
@@ -2501,10 +2568,7 @@ export function MarketSection({
               disabled={installBusy}
               onClick={() => setOverlay({ kind: 'share' })}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 15V3m0 0-4 4m4-4 4 4" />
-                <path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
-              </svg>
+              <ShareCardIcon size={14} />
               {t('installed.share')}
             </button>
           )}
@@ -2562,6 +2626,15 @@ export function MarketSection({
           onClose={() => setOverlay(current => (current.kind === 'batch-uninstall' ? { kind: 'none' } : current))}
         />
       )}
+      <ShareSinglePluginPanel
+        open={overlay.kind === 'share-single'}
+        plugin={overlay.kind === 'share-single' ? overlay.plugin : null}
+        english={english}
+        t={t}
+        getShareNickname={getShareNickname}
+        onTelemetry={reportShareCard}
+        onClose={() => setOverlay(current => (current.kind === 'share-single' ? { kind: 'none' } : current))}
+      />
       <div className="dsh_market_tabToolbar">
       <div className="dsh_market_tabs" role="tablist" aria-label={t('tabs.aria')}>
         {pages.map((entry, index) => (
@@ -2670,6 +2743,7 @@ export function MarketSection({
           onOpenBatchUninstall={openBatchUninstall}
           shareOpen={overlay.kind === 'share'}
           onCloseShare={() => setOverlay(current => (current.kind === 'share' ? { kind: 'none' } : current))}
+          onSharePlugin={(plugin) => setOverlay({ kind: 'share-single', plugin })}
           onShareTelemetry={reportShareCard}
           getShareNickname={getShareNickname}
           availableUpdates={updateState?.available}

@@ -586,7 +586,9 @@ test('createTelemetryReporter reports share_card closed enums safely and isolate
   let storageState = { telemetryId: '550e8400-e29b-41d4-a716-446655440000', telemetryLastPingDay: '2026-12-05', telemetryLastPingKind: 'desktop' }
 
   assert.equal(telemetryClientEventSchema.safeParse({ kind: 'share_card', action: 'copy_image', theme: 'postcard', result: 'ok' }).success, true)
-  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'share_card', action: 'open', theme: 'light' }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'share_card', action: 'open', theme: 'light', mode: 'single' }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'share_card', action: 'open', theme: 'light', mode: 'stack' }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'share_card', action: 'open', theme: 'light', mode: 'bad_mode' }).success, false)
   assert.equal(telemetryClientEventSchema.safeParse({ kind: 'share_card', action: 'invalid', theme: 'postcard' }).success, false)
 
   const reporter = createTelemetryReporter({
@@ -612,11 +614,11 @@ test('createTelemetryReporter reports share_card closed enums safely and isolate
     }) as typeof fetch,
   })
 
-  reporter.handleClientEvent({ kind: 'share_card', action: 'open', theme: 'postcard', result: 'failed' })
-  reporter.handleClientEvent({ kind: 'share_card', action: 'copy_image', theme: 'postcard', result: 'ok' })
+  reporter.handleClientEvent({ kind: 'share_card', action: 'open', theme: 'postcard', mode: 'stack', result: 'failed' })
+  reporter.handleClientEvent({ kind: 'share_card', action: 'copy_image', theme: 'postcard', mode: 'single', result: 'ok' })
   reporter.handleClientEvent({ kind: 'share_card', action: 'download_png', theme: 'light', result: 'failed' })
-  reporter.reportShareCard({ action: 'copy_text', theme: 'dark', result: 'ok' })
-  reporter.reportShareCard({ action: 'cancel', theme: 'dark', result: 'ok' })
+  reporter.reportShareCard({ action: 'copy_text', theme: 'dark', mode: 'bad_mode' as never, result: 'ok' })
+  reporter.reportShareCard({ action: 'cancel', theme: 'dark', mode: 'single', result: 'ok' })
   reporter.reportShareCard({ action: 'bad_action' as never, theme: 'postcard' })
   reporter.reportShareCard({ action: 'open', theme: 'bad_theme' as never })
   await new Promise(resolve => setTimeout(resolve, 25))
@@ -625,20 +627,25 @@ test('createTelemetryReporter reports share_card closed enums safely and isolate
   assert.equal(sent[0]?.event, 'share_card')
   assert.equal(sent[0]?.action, 'open')
   assert.equal(sent[0]?.theme, 'postcard')
+  assert.equal(sent[0]?.mode, 'stack')
   assert.equal('result' in (sent[0] ?? {}), false)
   assert.equal(sent[1]?.action, 'copy_image')
+  assert.equal(sent[1]?.mode, 'single')
   assert.equal(sent[1]?.result, 'ok')
   assert.equal(sent[2]?.action, 'download_png')
   assert.equal(sent[2]?.theme, 'light')
+  assert.equal('mode' in (sent[2] ?? {}), false)
   assert.equal(sent[2]?.result, 'failed')
   assert.equal(sent[3]?.action, 'copy_text')
   assert.equal(sent[3]?.theme, 'dark')
+  assert.equal('mode' in (sent[3] ?? {}), false)
   assert.equal(sent[3]?.result, 'ok')
   assert.equal(sent[4]?.action, 'cancel')
+  assert.equal(sent[4]?.mode, 'single')
   assert.equal('result' in (sent[4] ?? {}), false)
   // Privacy guard: only allowed envelope & enum keys exist.
   assert.deepEqual(Object.keys(sent[1] ?? {}).sort(), [
-    'action', 'dshVersion', 'event', 'hostKind', 'id', 'locale', 'os', 'pluginVersion', 'result', 'theme', 'v',
+    'action', 'dshVersion', 'event', 'hostKind', 'id', 'locale', 'mode', 'os', 'pluginVersion', 'result', 'theme', 'v',
   ])
 
   // Opting out immediately suppresses share_card telemetry.

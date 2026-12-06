@@ -352,7 +352,7 @@ test('list page (MarketSection) and detail view (DirectInstallPanel) propagate i
       assert.equal(cards.length, 2)
       assert.deepEqual(cards.map(card => findAll([card], node => node.type === 'img')[0]?.props.src), [icons.alpha, icons.beta])
 
-      const firstInstallButton = findAll([cards[0]!], node => node.type === 'button')[0]!
+      const firstInstallButton = findAll([cards[0]!], node => node.type === 'button' && textOf(node) === t('direct.install'))[0]!
       firstInstallButton.props.onClick()
       const withDetailTree = renderer.render(React.createElement(MarketSection, props))
       const detailHead = findAll(withDetailTree, node => node.props.className === 'dsh_market_directHead')[0]!

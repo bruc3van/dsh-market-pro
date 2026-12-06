@@ -183,7 +183,7 @@ export const zh = {
   'settings.featuredRandom.title': '精选首页随机推荐',
   'settings.featuredRandom.desc': '每次打开插件市场时，从全部精选插件中随机展示首页 50 个，盘活推荐；关闭后按精选默认顺序展示。',
   'settings.telemetry.title': '匿名使用统计',
-  'settings.telemetry.desc': '仅向 dsh-market-pro.com 发送每日心跳（本地随机安装 ID 与基本运行环境）、公开目录插件 / 精选技能 / 精选 MCP 安装结果，以及分享卡片操作枚举（打开、复制图片、复制文本指令、取消及卡片风格），用于统计规模与改进体验。绝不采集对话、路径、密钥、私有扩展或分享署名与插件清单；关闭后立即停发并清除本地 ID。',
+  'settings.telemetry.desc': '仅向 dsh-market-pro.com 发送每日心跳（本地随机安装 ID 与基本运行环境）、公开目录插件 / 精选技能 / 精选 MCP 安装结果，以及分享卡片操作枚举（打开、复制图片、复制文本指令、取消、卡片风格与单卡/清单模式），用于统计规模与改进体验。绝不采集对话、路径、密钥、私有扩展或分享署名与插件清单；关闭后立即停发并清除本地 ID。',
   'settings.telemetry.privacyLink': '查看遥测字段与隐私说明',
   'settings.telemetry.envSuppressed': '当前已由环境变量（DO_NOT_TRACK / DSH_TELEMETRY_DISABLED / DSH_MARKET_TELEMETRY / CI）禁用，不会发送任何数据。',
   'settings.star.title': '支持 DSH Market Pro',
@@ -902,6 +902,15 @@ export const zh = {
   "share.imageCopied": "已复制图片，可直接粘贴到微信或 DSH 对话框",
   "share.copyUnsupported": "当前环境无法复制图片，请使用「复制纯文本指令」。",
   "share.exportFailed": "导出失败：{reason}",
+  "share.cardButton": "分享",
+  "share.cardButtonAria": "分享 {name}",
+  "share.singleAutoSwitchNotice": "当前仅选中 1 个插件，已自动切换为单插件详情卡。",
+  "share.single.chip": "单插件分享",
+  "share.single.title": "生成插件详情分享卡",
+  "share.single.subtitle": "展示完整简介、指标与安装信息，复制图片发给 DSH 对话框即可引导安装。",
+  "share.single.noteLabel": "推荐语（选填）",
+  "share.single.officialHint": "此插件为 DSH 内置官方插件，底部引导将提示接收者在 DSH 中直接开启。",
+  "share.single.manualHint": "该插件暂无直装命令目标，底部引导将由 AI 先核对仓库再协助安装。",
 } as const
 
 /** English dictionary. */
@@ -1087,7 +1096,7 @@ export const en: Record<SafeMarketLocaleKey, string> = {
   'settings.featuredRandom.title': 'Randomize featured home page',
   'settings.featuredRandom.desc': 'Shuffle curated plugins on each market open so the first 50 featured plugins vary every visit; turn off to restore the default curated order.',
   'settings.telemetry.title': 'Anonymous Usage Telemetry',
-  'settings.telemetry.desc': 'Sends a daily heartbeat (local random install ID and basic runtime info), official-catalog public plugin / curated skill / curated MCP install outcomes, and closed-enum share-card actions (open, copy image, copy text prompt, cancel, and card theme) to dsh-market-pro.com to measure adoption and improve reliability. Never collects chats, paths, secrets, private extensions, or your share signature or plugin list; turning it off stops immediately and clears the local ID.',
+  'settings.telemetry.desc': 'Sends a daily heartbeat (local random install ID and basic runtime info), official-catalog public plugin / curated skill / curated MCP install outcomes, and closed-enum share-card actions (open, copy image, copy text prompt, cancel, card theme, and stack/single mode) to dsh-market-pro.com to measure adoption and improve reliability. Never collects chats, paths, secrets, private extensions, or your share signature or plugin list; turning it off stops immediately and clears the local ID.',
   'settings.telemetry.privacyLink': 'View telemetry fields & privacy notice',
   'settings.telemetry.envSuppressed': 'Currently disabled by environment variable (DO_NOT_TRACK / DSH_TELEMETRY_DISABLED / DSH_MARKET_TELEMETRY / CI); no data is sent.',
   'settings.star.title': 'Support DSH Market Pro',
@@ -1806,6 +1815,15 @@ export const en: Record<SafeMarketLocaleKey, string> = {
   "share.imageCopied": "Image copied — paste directly into DSH chat or messaging apps",
   "share.copyUnsupported": "This browser couldn’t copy the image. Use Copy text prompt instead.",
   "share.exportFailed": "Export failed: {reason}",
+  "share.cardButton": "Share",
+  "share.cardButtonAria": "Share {name}",
+  "share.singleAutoSwitchNotice": "1 plugin selected — automatically switched to the detailed single-plugin card.",
+  "share.single.chip": "Plugin spotlight",
+  "share.single.title": "Share plugin card",
+  "share.single.subtitle": "Includes full description, metadata, and install details. Copy and paste into DSH chat to install.",
+  "share.single.noteLabel": "Recommendation note (optional)",
+  "share.single.officialHint": "This official plugin ships with DSH; the card guide helps recipients enable it directly.",
+  "share.single.manualHint": "No direct install target is indexed yet; the card guide asks DSH to verify the repo first.",
 }
 
 /** The dictionary's key set. */

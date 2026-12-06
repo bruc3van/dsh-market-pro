@@ -792,6 +792,7 @@ export function apply(ctx: ClientContext): void {
         kind: 'share_card',
         action: event.action,
         theme: event.theme,
+        ...(event.mode !== undefined ? { mode: event.mode } : {}),
         ...(event.result !== undefined ? { result: event.result } : {}),
       })
     },

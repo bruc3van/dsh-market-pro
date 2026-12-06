@@ -269,6 +269,7 @@ export type TelemetryOs = 'darwin' | 'win32' | 'linux' | 'other'
 export type TelemetryLocale = 'zh' | 'en' | 'other'
 export type TelemetryShareCardAction = 'open' | 'copy_image' | 'download_png' | 'copy_text' | 'cancel'
 export type TelemetryShareCardTheme = 'postcard' | 'light' | 'dark' | 'whale-chibi' | 'whale-portrait'
+export type TelemetryShareCardMode = 'stack' | 'single'
 export type TelemetryShareCardResult = 'ok' | 'failed'
 export type TelemetryErrorCode =
   | 'compat'
@@ -331,6 +332,7 @@ export type TelemetryClientEvent =
     readonly kind: 'share_card'
     readonly action: TelemetryShareCardAction
     readonly theme: TelemetryShareCardTheme
+    readonly mode?: TelemetryShareCardMode
     readonly result?: TelemetryShareCardResult
   }
 
@@ -654,6 +656,7 @@ export const telemetryClientEventSchema = z.discriminatedUnion('kind', [
     kind: z.literal('share_card'),
     action: z.enum(['open', 'copy_image', 'download_png', 'copy_text', 'cancel']),
     theme: z.enum(['postcard', 'light', 'dark', 'whale-chibi', 'whale-portrait']),
+    mode: z.enum(['stack', 'single']).optional(),
     result: z.enum(['ok', 'failed']).optional(),
   }).readonly(),
 ])

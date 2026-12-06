@@ -86,7 +86,7 @@ Only five event shapes can ever leave your machine:
 }
 ```
 
-5. **Plugin share-card interaction (`share_card`)** — sent only with closed enums when opening the Share Plugins dialog (`"open"`), attempting or completing a share (`"copy_image"` | `"copy_text"` with `"result": "ok" | "failed"`), or closing the dialog without completing any share (`"cancel"`), along with the selected card style (`"theme": "whale-chibi" | "whale-portrait" | "light"`). Wire validation also retains legacy `"download_png"`, `"postcard"`, and `"dark"` for backward compatibility with earlier releases. It never collects your signature/nickname, selected or installed plugin list, plugin count, generated PNG bytes, copied prompt text, or raw clipboard/canvas error messages:
+5. **Plugin share-card interaction (`share_card`)** — sent only with closed enums when opening a Share Card dialog (`"open"`), attempting or completing a share (`"copy_image"` | `"copy_text"` with `"result": "ok" | "failed"`), or closing the dialog without completing any share (`"cancel"`), along with the selected card style (`"theme": "whale-chibi" | "whale-portrait" | "light"`) and optional card layout mode (`"mode": "stack" | "single"`). Wire validation also retains legacy `"download_png"`, `"postcard"`, and `"dark"` for backward compatibility with earlier releases. Both single-plugin and stack share cards never collect your signature/nickname, recommendation note, plugin names/lists, plugin count, generated PNG bytes, copied prompt text, or raw clipboard/canvas error messages:
 
 ```json
 {
@@ -100,11 +100,12 @@ Only five event shapes can ever leave your machine:
   "locale": "zh",
   "action": "copy_image",
   "theme": "whale-chibi",
+  "mode": "single",
   "result": "ok"
 }
 ```
 
-- `action` is strictly one of `"open" | "copy_image" | "download_png" | "copy_text" | "cancel"` (`"download_png"` retained for backward compatibility), and `theme` is strictly one of `"whale-chibi" | "whale-portrait" | "light" | "postcard" | "dark"` (`"postcard"` and `"dark"` retained for backward compatibility). `result` (`"ok" | "failed"`) is included only for `"copy_image"`, `"download_png"`, and `"copy_text"`, and omitted on `"open"` and `"cancel"`.
+- `action` is strictly one of `"open" | "copy_image" | "download_png" | "copy_text" | "cancel"` (`"download_png"` retained for backward compatibility), `theme` is strictly one of `"whale-chibi" | "whale-portrait" | "light" | "postcard" | "dark"` (`"postcard"` and `"dark"` retained for backward compatibility), and `mode` on `share_card` (optional) is `"stack" | "single"` (multi-plugin stack vs single-plugin spotlight). `result` (`"ok" | "failed"`) is included only for `"copy_image"`, `"download_png"`, and `"copy_text"`, and omitted on `"open"` and `"cancel"`.
 
 - `mode` identifies the install source only: `"direct"` / `"featured"` (Market UI) vs `"ai"` (`/market-pro` Agent assistant). No prompt text or conversation history is ever included.
 - `errorCode` (present only when `result === "failed"`) is mapped client-side to a closed, privacy-safe enum: `"compat" | "unsupported_platform" | "not_bundle" | "already_installed" | "not_found" | "pnpm_missing" | "runtime_missing" | "build_blocked" | "build_failed" | "git_failed" | "tls_error" | "auth_failed" | "rate_limited" | "fs_locked" | "permission" | "disk_full" | "integrity" | "invalid_spec" | "network" | "timeout" | "refused" | "cancelled" | "write_failed" | "operation_error" | "unknown"`.
@@ -183,7 +184,7 @@ DSH Market Pro 内置极简、可关闭的遥测，仅用于统计公共安装�
 }
 ```
 
-5. **插件分享卡交互（`share_card`）**：仅包含封闭枚举，用于统计打开分享弹窗（`"open"`）、执行分享方式与结果（`"copy_image"` / `"copy_text"`，附 `"result": "ok" | "failed"`）或未完成分享直接关闭弹窗（`"cancel"`），以及卡片风格（`"theme": "whale-chibi" | "whale-portrait" | "light"`）；协议校验同时兼容保留旧版 `"download_png"` 与 `"postcard" | "dark"`。绝不采集署名/昵称、选中或已安装的插件清单、插件数量、生成图片内容、文本提示词或原始异常信息：
+5. **插件分享卡交互（`share_card`）**：仅包含封闭枚举，用于统计打开分享弹窗（`"open"`）、执行分享方式与结果（`"copy_image"` / `"copy_text"`，附 `"result": "ok" | "failed"`）或未完成分享直接关闭弹窗（`"cancel"`），以及卡片风格（`"theme": "whale-chibi" | "whale-portrait" | "light"`）与可选卡片模式（`"mode": "stack" | "single"`）；协议校验同时兼容保留旧版 `"download_png"` 与 `"postcard" | "dark"`。无论是单插件详情卡还是多插件清单卡，都绝不采集署名/昵称、自定义推荐语、选中或已安装的插件名称与清单、插件数量、生成图片内容、文本提示词或原始异常信息：
 
 ```json
 {
@@ -197,11 +198,12 @@ DSH Market Pro 内置极简、可关闭的遥测，仅用于统计公共安装�
   "locale": "zh",
   "action": "copy_image",
   "theme": "whale-chibi",
+  "mode": "single",
   "result": "ok"
 }
 ```
 
-- `action` 仅限 `"open" | "copy_image" | "download_png" | "copy_text" | "cancel"`（`"download_png"` 为向后兼容保留），`theme` 仅限 `"whale-chibi" | "whale-portrait" | "light" | "postcard" | "dark"`（`"postcard"` 与 `"dark"` 为向后兼容保留）；`result`（`"ok" | "failed"`）仅在 `"copy_image"`、`"download_png"`、`"copy_text"` 时附带，`"open"` 与 `"cancel"` 不含 `result`。
+- `action` 仅限 `"open" | "copy_image" | "download_png" | "copy_text" | "cancel"`（`"download_png"` 为向后兼容保留），`theme` 仅限 `"whale-chibi" | "whale-portrait" | "light" | "postcard" | "dark"`（`"postcard"` 与 `"dark"` 为向后兼容保留），`share_card` 的可选 `mode` 仅限 `"stack" | "single"`（清单卡 / 单插件详情卡）；`result`（`"ok" | "failed"`）仅在 `"copy_image"`、`"download_png"`、`"copy_text"` 时附带，`"open"` 与 `"cancel"` 不含 `result`。
 
 - `mode` 仅用于区分安装入口：`"direct"` / `"featured"`（市场图形界面）与 `"ai"`（`/market-pro` 对话助手），绝不包含对话文本或提示词内容。
 - `errorCode` 仅在失败时出现，且固定映射为封闭、脱敏枚举：`compat | unsupported_platform | not_bundle | already_installed | not_found | pnpm_missing | runtime_missing | build_blocked | build_failed | git_failed | tls_error | auth_failed | rate_limited | fs_locked | permission | disk_full | integrity | invalid_spec | network | timeout | refused | cancelled | write_failed | operation_error | unknown`。

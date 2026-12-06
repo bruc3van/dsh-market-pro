@@ -1,27 +1,62 @@
 /**
- * Pure data selection, copy formatting, and metadata serialization for the
- * "分享插件" (Share Plugins) card feature.
+ * Shared data selection, storage, telemetry, copy formatting, and metadata
+ * serialization for DSH Market Pro share cards.
  */
 import type {
   MarketCatalog,
   MarketInstalledPackage,
   MarketPlugin,
   TelemetryShareCardAction,
+  TelemetryShareCardMode,
   TelemetryShareCardResult,
   TelemetryShareCardTheme,
 } from '../contract.ts'
 import { isInstallSpec, packageNameFromInstallSpec } from '../installInfo.ts'
 import { PACKAGE_NAME } from '../shapes.ts'
 import { ownerAvatarUrl } from './avatar.ts'
-import { catalogIndexForInstalled, ownedByTarget, ownedIndexOf, shortName } from './owned.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, ownedByTarget, ownedIndexOf, shortName } from './owned.ts'
 
 export const SHARE_CARD_THEMES = ['whale-chibi', 'whale-portrait', 'light'] as const
 export type ShareCardTheme = typeof SHARE_CARD_THEMES[number]
 type ShareTelemetryTheme = ShareCardTheme | TelemetryShareCardTheme
 
+function readStoredString(key: string): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null
+  } catch {
+    return null
+  }
+}
+
+function writeStoredString(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(key, value)
+  } catch {
+    /* ignore quota / privacy mode failures */
+  }
+}
+
+export function readStoredShareAuthor(): string | null {
+  return readStoredString(SHARE_AUTHOR_STORAGE_KEY)
+}
+
+export function writeStoredShareAuthor(value: string): void {
+  writeStoredString(SHARE_AUTHOR_STORAGE_KEY, value)
+}
+
+export function readStoredShareTheme(): ShareCardTheme {
+  const raw = readStoredString(SHARE_THEME_STORAGE_KEY)
+  return SHARE_CARD_THEMES.find(theme => theme === raw) ?? SHARE_CARD_THEMES[0]
+}
+
+export function writeStoredShareTheme(theme: ShareCardTheme): void {
+  writeStoredString(SHARE_THEME_STORAGE_KEY, theme)
+}
+
 export interface ShareCardTelemetryPayload {
   readonly action: TelemetryShareCardAction
   readonly theme: TelemetryShareCardTheme
+  readonly mode?: TelemetryShareCardMode
   readonly result?: TelemetryShareCardResult
 }
 
@@ -30,10 +65,10 @@ export interface ShareTelemetryAttempt {
 }
 
 export interface ShareTelemetrySession {
-  open(theme: ShareTelemetryTheme): void
-  beginShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareTelemetryTheme): ShareTelemetryAttempt
-  recordShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareTelemetryTheme, ok: boolean): void
-  close(theme: ShareTelemetryTheme): void
+  open(theme: ShareTelemetryTheme, mode?: TelemetryShareCardMode): void
+  beginShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareTelemetryTheme, mode?: TelemetryShareCardMode): ShareTelemetryAttempt
+  recordShare(action: 'copy_image' | 'download_png' | 'copy_text', theme: ShareTelemetryTheme, ok: boolean, mode?: TelemetryShareCardMode): void
+  close(theme: ShareTelemetryTheme, mode?: TelemetryShareCardMode): void
 }
 
 export const SHARE_ITXT_KEYWORD = 'dsh-market-pro-stack'
@@ -66,16 +101,35 @@ export interface ShareCardOptions {
   readonly english: boolean
 }
 
-/** Collapse markdown/newlines into one concise phrase suitable for postcard rows. */
-export function compactTagline(raw: string, english: boolean): string {
-  const cleaned = raw
+/** Deduplicate trimmed non-empty strings while preserving order. */
+export function dedupeStrings(values: readonly string[], limit?: number): readonly string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of values) {
+    const clean = raw.trim()
+    if (clean === '' || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+    if (limit !== undefined && out.length >= limit) break
+  }
+  return out
+}
+
+/** Strip markdown syntax while preserving multi-sentence descriptions and inline comparison operators. */
+export function cleanDetailedDescription(raw: string): string {
+  return raw
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`([^`]*)`/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/[*_~]+/g, '')
-    .replace(/[>#]+/g, ' ')
+    .replace(/(?:^|\n)\s*(?:>+|#{1,6})\s*/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+/** Collapse markdown/newlines into one concise phrase suitable for postcard rows. */
+export function compactTagline(raw: string, english: boolean): string {
+  const cleaned = cleanDetailedDescription(raw)
   if (cleaned === '') return ''
   // Strip common "For DeepSeek Harness..." boilerplate prefixes when meaningful text follows.
   const withoutHostPrefix = cleaned
@@ -86,7 +140,8 @@ export function compactTagline(raw: string, english: boolean): string {
   return firstSentence.length >= (english ? 10 : 4) ? firstSentence : base
 }
 
-function resolveInstallTarget(pkg: MarketInstalledPackage, matched: MarketPlugin): string | undefined {
+/** Find the verified direct-install target matching an installed package in its catalog row. */
+export function resolveInstallTarget(pkg: MarketInstalledPackage, matched: MarketPlugin): string | undefined {
   const info = matched.installInfo
   if (info?.mode !== 'command') return undefined
   const pkgIndex = ownedIndexOf([pkg])
@@ -111,14 +166,7 @@ export function collectShareablePlugins(
   if (installedPackages.length === 0) {
     return { shareable: [], skippedCount: 0 }
   }
-  const candidates = catalog === null
-    ? []
-    : [
-        ...catalog.items,
-        ...(catalog.featured?.entries.map(entry => entry.item) ?? []),
-        ...(catalog.subscription?.entries.map(entry => entry.item) ?? []),
-      ]
-  const matchedMap = catalogIndexForInstalled(installedPackages, candidates)
+  const matchedMap = catalogIndexForInstalled(installedPackages, allCatalogPlugins(catalog))
   const shareable: ShareCardPlugin[] = []
   let skippedCount = 0
 
@@ -180,9 +228,7 @@ export function defaultShareSelection(shareable: readonly ShareCardPlugin[]): re
   return shareable.slice(0, SHARE_RECOMMENDED_LIMIT).map(item => item.packageName)
 }
 
-/**
- * Filter shareable plugins by search text and optional selected-only toggle.
- */
+/** Filter shareable plugins by search text and optional selected-only toggle. */
 export function filterShareablePlugins(
   shareable: readonly ShareCardPlugin[],
   query: string,
@@ -200,7 +246,7 @@ export function filterShareablePlugins(
   })
 }
 
-/** Recommendation shown on cards created in the share dialog. */
+/** Recommendation shown on stack cards created in the share dialog. */
 export function defaultShareNote(english: boolean): string {
   return english
     ? 'Here are my go-to DSH plugins.'
@@ -213,6 +259,30 @@ export function formatLocalDateText(now: Date = new Date()): string {
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
   return `${y}-${m}-${d}`
+}
+
+/** Shared bilingual plain-text installation instructions block for command-installable plugins. */
+export function formatCommandInstallPrompt(
+  targets: readonly string[],
+  english: boolean,
+  header?: string,
+): string {
+  const ordered = dedupeStrings(targets)
+  const lines = ordered.map((target, index) => `${String(index + 1).padStart(2, '0')}. ${target}`)
+  const body = english
+    ? [
+        'Please use the plugin installation tool to install and enable these DSH plugins in order (skip any already installed):',
+        ...lines,
+        '',
+        'Notes: Do not load dsh-doc, search npm online, run terminal commands, or inspect local config files; once applied/restart-required and enabled, summarize the result and finish. If no plugin install tool is available in this session, tell me to open the Plugins page on the left and enter dsh-market-pro (and the targets above) to install.',
+      ]
+    : [
+        '请直接调用插件安装工具，按顺序安装并启用以下 DSH 插件（已安装的跳过）：',
+        ...lines,
+        '',
+        '注意：不需要加载 dsh-doc、联网查 npm、运行终端命令或读取本地配置文件；看到返回已应用（applied / restart-required）且已启用后直接汇总结果结束，不再检查文件或打开浏览器验收。如果当前会话没有插件安装工具，请直接告诉我去左侧「插件」页输入 dsh-market-pro 及上述插件安装。',
+      ]
+  return header ? [header, '', ...body].join('\n') : body.join('\n')
 }
 
 /**
@@ -238,22 +308,7 @@ export function buildPlainTextSharePrompt(
   plugins: readonly ShareCardPlugin[],
   english: boolean,
 ): string {
-  const targets = ['dsh-market-pro', ...plugins.map(item => item.installTarget)]
-  const lines = targets.map((target, index) => `${String(index + 1).padStart(2, '0')}. ${target}`)
-  if (english) {
-    return [
-      'Please use the plugin installation tool to install and enable these DSH plugins in order (skip any already installed):',
-      ...lines,
-      '',
-      'Notes: Do not load dsh-doc, search npm online, run terminal commands, or inspect local config files; once applied/restart-required and enabled, summarize the result and finish. If no plugin install tool is available in this session, tell me to open the Plugins page on the left and enter dsh-market-pro (and the targets above) to install.',
-    ].join('\n')
-  }
-  return [
-    '请直接调用插件安装工具，按顺序安装并启用以下 DSH 插件（已安装的跳过）：',
-    ...lines,
-    '',
-    '注意：不需要加载 dsh-doc、联网查 npm、运行终端命令或读取本地配置文件；看到返回已应用（applied / restart-required）且已启用后直接汇总结果结束，不再检查文件或打开浏览器验收。如果当前会话没有插件安装工具，请直接告诉我去左侧「插件」页输入 dsh-market-pro 及上述插件安装。',
-  ].join('\n')
+  return formatCommandInstallPrompt([PACKAGE_NAME, ...plugins.map(item => item.installTarget)], english)
 }
 
 /** Compact JSON payload written into the exported PNG's `iTXt` chunk. */
@@ -284,6 +339,7 @@ export function createShareTelemetrySession(
   interface RoundState {
     closed: boolean
     closeTheme: ShareTelemetryTheme
+    closeMode?: TelemetryShareCardMode
     completedShare: boolean
     pendingCount: number
     cancelEmitted: boolean
@@ -291,30 +347,41 @@ export function createShareTelemetrySession(
 
   let current: RoundState | null = null
 
-  const emitSupportedTheme = (action: TelemetryShareCardAction, theme: ShareTelemetryTheme, result?: TelemetryShareCardResult): void => {
-    emit({ action, theme, ...(result !== undefined ? { result } : {}) })
+  const emitSupportedTheme = (
+    action: TelemetryShareCardAction,
+    theme: ShareTelemetryTheme,
+    result?: TelemetryShareCardResult,
+    mode?: TelemetryShareCardMode,
+  ): void => {
+    emit({
+      action,
+      theme,
+      ...(mode !== undefined ? { mode } : {}),
+      ...(result !== undefined ? { result } : {}),
+    })
   }
 
   const maybeEmitCancel = (round: RoundState): void => {
     if (round.closed && round.pendingCount === 0 && !round.completedShare && !round.cancelEmitted) {
       round.cancelEmitted = true
-      emitSupportedTheme('cancel', round.closeTheme)
+      emitSupportedTheme('cancel', round.closeTheme, undefined, round.closeMode)
     }
   }
 
   return {
-    open(theme) {
+    open(theme, mode) {
       if (current !== null && !current.closed) return
       current = {
         closed: false,
         closeTheme: theme,
+        ...(mode !== undefined ? { closeMode: mode } : {}),
         completedShare: false,
         pendingCount: 0,
         cancelEmitted: false,
       }
-      emitSupportedTheme('open', theme)
+      emitSupportedTheme('open', theme, undefined, mode)
     },
-    beginShare(action, theme) {
+    beginShare(action, theme, mode) {
       const boundRound = current !== null && !current.closed ? current : null
       if (boundRound !== null) {
         boundRound.pendingCount += 1
@@ -328,21 +395,22 @@ export function createShareTelemetrySession(
             if (ok) boundRound.completedShare = true
             boundRound.pendingCount = Math.max(0, boundRound.pendingCount - 1)
           }
-          emitSupportedTheme(action, theme, ok ? 'ok' : 'failed')
+          emitSupportedTheme(action, theme, ok ? 'ok' : 'failed', mode)
           if (boundRound !== null) {
             maybeEmitCancel(boundRound)
           }
         },
       }
     },
-    recordShare(action, theme, ok) {
-      this.beginShare(action, theme).finish(ok)
+    recordShare(action, theme, ok, mode) {
+      this.beginShare(action, theme, mode).finish(ok)
     },
-    close(theme) {
+    close(theme, mode) {
       if (current === null || current.closed) return
       const round = current
       round.closed = true
       round.closeTheme = theme
+      if (mode !== undefined) round.closeMode = mode
       current = null
       maybeEmitCancel(round)
     },

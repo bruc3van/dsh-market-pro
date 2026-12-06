@@ -224,7 +224,6 @@ test('shareCard formatting helpers keep prompts jargon-free, clean, and count-ac
 })
 
 test('PNG iTXt injector embeds and extracts UTF-8 metadata cleanly before IEND', () => {
-  // Minimal valid PNG: signature + 1x1 IHDR + empty IDAT + IEND
   const makeChunk = (type: string, data: Uint8Array): Uint8Array => {
     const out = new Uint8Array(12 + data.length)
     const dv = new DataView(out.buffer)
@@ -258,21 +257,21 @@ test('createShareTelemetrySession tracks open, share outcomes, theme switches, a
   const events: ShareCardTelemetryPayload[] = []
   const session = createShareTelemetrySession(event => events.push(event))
 
-  // 1. Open -> copy image successfully -> close (no cancel).
-  session.open('postcard')
-  session.open('light') // duplicate open while active is ignored
-  session.recordShare('copy_image', 'postcard', true)
-  session.close('postcard')
-  session.close('postcard') // duplicate close is ignored
+  // 1. Open -> copy image successfully -> close (no cancel), preserving mode.
+  session.open('postcard', 'single')
+  session.open('light', 'stack') // duplicate open while active is ignored
+  session.recordShare('copy_image', 'postcard', true, 'single')
+  session.close('postcard', 'single')
+  session.close('postcard', 'single') // duplicate close is ignored
 
-  // 2. Re-open -> switch theme -> close without sharing (emits cancel on final theme).
-  session.open('postcard')
-  session.close('dark')
+  // 2. Re-open -> switch theme & mode -> close without sharing (emits cancel on final theme & mode).
+  session.open('postcard', 'stack')
+  session.close('dark', 'single')
 
   // 3. Failed share followed by close still emits cancel.
-  session.open('light')
-  session.recordShare('copy_image', 'light', false)
-  session.close('light')
+  session.open('light', 'stack')
+  session.recordShare('copy_image', 'light', false, 'stack')
+  session.close('light', 'stack')
 
   // 4. Failed share recovered by download_png -> no cancel on close, and multiple shares stay clean.
   session.open('postcard')
@@ -282,13 +281,13 @@ test('createShareTelemetrySession tracks open, share outcomes, theme switches, a
   session.close('dark')
 
   assert.deepEqual(events, [
-    { action: 'open', theme: 'postcard' },
-    { action: 'copy_image', theme: 'postcard', result: 'ok' },
-    { action: 'open', theme: 'postcard' },
-    { action: 'cancel', theme: 'dark' },
-    { action: 'open', theme: 'light' },
-    { action: 'copy_image', theme: 'light', result: 'failed' },
-    { action: 'cancel', theme: 'light' },
+    { action: 'open', theme: 'postcard', mode: 'single' },
+    { action: 'copy_image', theme: 'postcard', mode: 'single', result: 'ok' },
+    { action: 'open', theme: 'postcard', mode: 'stack' },
+    { action: 'cancel', theme: 'dark', mode: 'single' },
+    { action: 'open', theme: 'light', mode: 'stack' },
+    { action: 'copy_image', theme: 'light', mode: 'stack', result: 'failed' },
+    { action: 'cancel', theme: 'light', mode: 'stack' },
     { action: 'open', theme: 'postcard' },
     { action: 'copy_image', theme: 'postcard', result: 'failed' },
     { action: 'download_png', theme: 'dark', result: 'ok' },
@@ -300,9 +299,6 @@ test('createShareTelemetrySession binds in-flight async exports to their origina
   const events: ShareCardTelemetryPayload[] = []
   const session = createShareTelemetrySession(event => events.push(event))
 
-  // Case A: start PNG export in round 1, close round 1 before it finishes, reopen round 2,
-  // let round 1 export succeed, then close round 2 without sharing -> round 2 still emits cancel,
-  // and round 1 does NOT emit premature cancel.
   session.open('postcard')
   const round1Attempt = session.beginShare('download_png', 'postcard')
   session.close('postcard')
@@ -310,7 +306,7 @@ test('createShareTelemetrySession binds in-flight async exports to their origina
 
   session.open('light')
   round1Attempt.finish(true)
-  round1Attempt.finish(false) // idempotent duplicate finish is ignored
+  round1Attempt.finish(false)
   session.close('light')
 
   assert.deepEqual(events, [
@@ -320,8 +316,6 @@ test('createShareTelemetrySession binds in-flight async exports to their origina
     { action: 'cancel', theme: 'light' },
   ])
 
-  // Case B: start PNG export in round 3, close round 3 while in flight, and export fails later ->
-  // cancel is emitted for round 3 using round 3's close theme.
   events.length = 0
   session.open('postcard')
   const round3Attempt = session.beginShare('copy_image', 'postcard')
