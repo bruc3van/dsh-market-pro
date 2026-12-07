@@ -176,6 +176,34 @@ test('classifyInstallError maps arbitrary error strings and structured hints to 
     classifyInstallError('fetch failed for commit a429bc1', { skillErrorCode: 'download-failed', stage: 'connect' }),
     'network',
   )
+
+  // Previously-unknown blind spots: machine codes already extracted to errorDetail, proxy/npm short codes, lockfiles, Windows ZH, and git exit codes.
+  assert.equal(classifyInstallError('Plugin installation is unavailable in this host.'), 'operation_error')
+  assert.equal(classifyInstallError('unreadable pnpm view output: Unexpected token', { stage: 'inspect', inspectProblem: 'unknown' }), 'operation_error')
+  assert.equal(classifyInstallError('settings-unavailable: Host Settings service is unavailable', { stage: 'install' }), 'operation_error')
+  assert.equal(classifyInstallError('manager-unavailable: this DSH runtime has no dsh-mcp-manager', { stage: 'install' }), 'operation_error')
+  assert.equal(classifyInstallError('namespace-missing: dsh-mcp-manager Settings namespace is unavailable', { stage: 'install' }), 'operation_error')
+  assert.equal(classifyInstallError('credentials-unavailable', { stage: 'install' }), 'operation_error')
+  assert.equal(classifyInstallError('plaintext-secrets', { stage: 'install' }), 'refused')
+  assert.equal(classifyInstallError('Error: ESOCKETTIMEDOUT'), 'timeout')
+  assert.equal(classifyInstallError('npm error code E401'), 'auth_failed')
+  assert.equal(classifyInstallError('npm error code E403'), 'auth_failed')
+  assert.equal(classifyInstallError('npm error code E429'), 'rate_limited')
+  assert.equal(classifyInstallError('HTTP 407 Proxy Authentication Required'), 'auth_failed')
+  assert.equal(classifyInstallError('tunneling socket could not be established, cause=connect ECONNREFUSED'), 'network')
+  assert.equal(classifyInstallError('tunneling socket could not be established, statusCode=502'), 'network')
+  assert.equal(classifyInstallError('ERR_PNPM_TARBALL_EXTRACT failed to extract tarball'), 'integrity')
+  assert.equal(classifyInstallError('ERR_PNPM_LOCKFILE_BREAKING_CHANGE cannot update lockfile'), 'operation_error')
+  assert.equal(classifyInstallError('ERR_PNPM_LIFECYCLE_SCRIPT_FAILED build exited with 1'), 'build_failed')
+  assert.equal(classifyInstallError('ERR_PNPM_INVALID_PACKAGE_NAME bad name'), 'invalid_spec')
+  assert.equal(classifyInstallError('EMFILE: too many open files'), 'fs_locked')
+  assert.equal(classifyInstallError('EISDIR: illegal operation on a directory'), 'write_failed')
+  assert.equal(classifyInstallError('EEXIST: file already exists'), 'already_installed')
+  assert.equal(classifyInstallError("'pnpm' 不是内部或外部命令，也不是可运行的程序或批处理文件。"), 'pnpm_missing')
+  assert.equal(classifyInstallError("'uvx' 不是内部或外部命令，也不是可运行的程序或批处理文件。"), 'runtime_missing')
+  assert.equal(classifyInstallError('拒绝访问。'), 'permission')
+  assert.equal(classifyInstallError('opaque git error', { stage: 'install', specKind: 'git', exitCode: 128 }), 'git_failed')
+  assert.equal(classifyInstallError('failed', { inspectProblem: 'unknown', errorCode: 'incompatible-version' }), 'compat')
 })
 
 test('extractInstallErrorDetail returns strictly whitelisted <stage>:<machineCode> without leaking sensitive text', () => {
@@ -256,6 +284,14 @@ test('extractInstallErrorDetail returns strictly whitelisted <stage>:<machineCod
   const longPnpmDetail = extractInstallErrorDetail('ERR_PNPM_THIS_CODE_NAME_IS_EXTREMELY_LONG_AND_EXCEEDS_LIMIT', { stage: 'install' })
   assert.ok(longPnpmDetail)
   assert.match(longPnpmDetail, TELEMETRY_ERROR_DETAIL_PATTERN)
+
+  assert.equal(extractInstallErrorDetail('Error: ESOCKETTIMEDOUT', { stage: 'connect' }), 'connect:ESOCKETTIMEDOUT')
+  assert.equal(extractInstallErrorDetail('tunneling socket could not be established', { stage: 'install' }), 'install:PROXY_ERROR')
+  assert.equal(extractInstallErrorDetail('plaintext-secrets', { stage: 'install' }), 'install:PLAINTEXT_SECRETS')
+  assert.equal(extractInstallErrorDetail('SyntaxError: Unexpected token < in JSON at position 0', { stage: 'inspect' }), 'inspect:JSON_PARSE_ERROR')
+  assert.equal(extractInstallErrorDetail('net::ERR_CONNECTION_RESET while loading', { stage: 'connect' }), 'connect:NET_ERR_CONNECTION_RESET')
+  assert.equal(extractInstallErrorDetail("'uvx' 不是内部或外部命令，也不是可运行的程序或批处理文件。", { stage: 'connect' }), 'connect:SPAWN_UVX_ENOENT')
+  assert.equal(extractInstallErrorDetail("'pnpm' 不是内部或外部命令，也不是可运行的程序或批处理文件。", { stage: 'install' }), 'install:PNPM_ENOENT')
 })
 
 test('createTelemetryReporter sends at most one daily ping, respects toggle, and reports sanitized feedback', async () => {

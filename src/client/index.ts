@@ -630,7 +630,7 @@ export function apply(ctx: ClientContext): void {
       const cancelled = signal?.aborted === true
       const message = cancelled ? 'installation cancelled' : `${result.error.code}: ${result.error.message}`
       if (!cancelled) {
-        const hints = { stage: 'connect' } as const
+        const hints = { stage: 'connect', ...(result.error.code ? { errorCode: result.error.code } : {}) } as const
         const errorCode = classifyInstallError(message, hints)
         const errorDetail = extractInstallErrorDetail(message, hints)
         sendTelemetry({

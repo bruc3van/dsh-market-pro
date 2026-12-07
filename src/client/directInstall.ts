@@ -7,7 +7,7 @@ import { ownedByTarget } from './owned.ts'
 
 // Structural boundary for the optional host service. Do not rely on ambient
 // plugin-manager declarations contributed by unrelated development packages.
-type Reply<T> = { ok: true; value: T } | { ok: false; error: { message: string } }
+type Reply<T> = { ok: true; value: T } | { ok: false; error: { code?: string; message: string } }
 type RequestId = string | undefined
 interface InstallResult {
   application: 'applied' | 'restart-required' | 'overridden' | 'failed' | 'cancelled'
@@ -298,11 +298,13 @@ export function createDirectInstaller(
       ...(initialQueue !== undefined ? { queue: initialQueue } : {}),
     })
     let inspectError: InspectRefusal | undefined
+    let inspectRpcCode: string | undefined
     try {
       const api = manager()
       // The strict Remote counts every business parameter, even optional ones.
       const inspection = await api.inspect(spec, options.registry !== undefined ? { registry: options.registry } : {})
       if (!inspection.ok) {
+        inspectRpcCode = inspection.error.code
         inspectError = { problem: 'unknown', reason: inspection.error.message }
         throw new Error(inspection.error.message)
       }
@@ -342,6 +344,7 @@ export function createDirectInstaller(
         message: errMsg,
         stage: 'inspect',
         ...(manual ? { manual: true } : {}),
+        ...(inspectRpcCode !== undefined ? { errorCode: inspectRpcCode } : {}),
         ...(inspectError !== undefined ? { inspectProblem: inspectError.problem } : {}),
       })
     }

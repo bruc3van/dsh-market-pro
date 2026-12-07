@@ -125,7 +125,7 @@ Only five event shapes can ever leave your machine:
 
 - **No IP or header collection**: Although HTTPS connections carry a source IP at the transport layer, the `/api/telemetry` Cloudflare Pages Function never reads or stores `CF-Connecting-IP`, `X-Forwarded-For`, `User-Agent`, or geolocation headers, and never logs request bodies.
 - **No plaintext `id` stored (day-level granularity only)**: The incoming `id` is hashed server-side via HMAC-SHA256 (`id_hash`) before storage. Presence tables store only `first_day` / `last_day` and daily active deduplication (`YYYY-MM-DD`, UTC+8) — no sub-day timestamps are kept.
-- **Decoupled install & share feedback**: Plugin, curated skill, and curated MCP install outcomes (`plugin_feedback_daily`) are written solely as daily aggregate counters `(day, kind, target, mode, error_code, error_detail, ok_count, fail_count)` with **no `id_hash` column**, so individual per-user install histories cannot be reconstructed. Share-card interaction counts are likewise aggregated solely by `(day, action, theme, result)` with no `id_hash`.
+- **Decoupled install & share feedback**: Plugin, curated skill, and curated MCP install outcomes (`plugin_feedback_daily`, plus sanitized `<stage>:<machineCode>` counts in `plugin_feedback_error_details_daily`) are written solely as daily aggregate counters `(day, kind, target, mode, error_code, error_detail, ok_count, fail_count)` with **no `id_hash` column**, so individual per-user install histories cannot be reconstructed. Share-card interaction counts are likewise aggregated solely by `(day, action, theme, result)` with no `id_hash`.
 - **Non-blocking**: Requests have a 3-second timeout, swallow failures silently, and back off for the rest of the UTC+8 day if unreachable.
 
 ### 4. How to Disable Telemetry
@@ -223,7 +223,7 @@ DSH Market Pro 内置极简、可关闭的遥测，仅用于统计公共安装�
 
 - **不读取、不存储 IP 与请求头**：虽然 HTTPS 连接在传输层必然携带源 IP，但 `/api/telemetry` Cloudflare Pages Function 不读取也不存储 `CF-Connecting-IP`、`X-Forwarded-For`、`User-Agent` 或地理位置头，且不记录请求体日志。
 - **不存储明文 `id`（时间粒度仅到自然日）**：服务端在入库前会先对 `id` 做 HMAC-SHA256 哈希（`id_hash`），活跃记录仅保存按 UTC+8 自然日统计的 `first_day` / `last_day` 与日活去重记录，不保存精确到时分秒的时间戳。
-- **安装与交互反馈彻底脱钩**：插件、精选技能与精选 MCP 安装结果表（`plugin_feedback_daily`）**不含 `id_hash` 字段**，仅按 `(day, kind, target, mode, error_code, error_detail)` 累加每日成功与失败次数；分享卡交互统计也仅按自然日、操作枚举、卡片风格与结果累计，服务端无法还原单个用户的安装或分享画像。
+- **安装与交互反馈彻底脱钩**：插件、精选技能与精选 MCP 安装结果表（`plugin_feedback_daily` 及脱敏指纹表 `plugin_feedback_error_details_daily`）**均不含 `id_hash` 字段**，仅按 `(day, kind, target, mode, error_code, error_detail)` 累加每日成功与失败次数；分享卡交互统计也仅按自然日、操作枚举、卡片风格与结果累计，服务端无法还原单个用户的安装或分享画像。
 - **静默退避**：所有请求 3 秒超时并静默吞掉错误；若域名不可达或被拦截，当日不再重试刷屏。
 
 ### 4. 如何关闭

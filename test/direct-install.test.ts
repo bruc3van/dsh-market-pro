@@ -570,3 +570,21 @@ test('DirectState records structured incompatible error details and reconcileSel
   await fallbackInstaller.start('demo@2.0.0')
   assert.deepEqual(fallbackInstaller.getSnapshot().incompatible, incompatible)
 })
+
+test('failed inspect RPC forwards error.code into onOutcome telemetry hints', async () => {
+  const outcomes: Array<Record<string, unknown>> = []
+  const installer = createDirectInstaller(
+    () => host({
+      inspect: async () => ({
+        ok: false,
+        error: { code: 'incompatible-version', message: 'inspect rejected' },
+      }),
+    }),
+    outcome => { outcomes.push(outcome as unknown as Record<string, unknown>) },
+  )
+  await installer.start('demo@2.0.0')
+  assert.equal(installer.getSnapshot().phase, 'failed')
+  assert.equal(outcomes.length, 1)
+  assert.equal(outcomes[0]?.inspectProblem, 'unknown')
+  assert.equal(outcomes[0]?.errorCode, 'incompatible-version')
+})
