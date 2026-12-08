@@ -86,6 +86,10 @@
   "files": [
     "assets/logo.svg",
     "assets/logo.png",
+    "docs/DETAIL.md",
+    "docs/DETAIL.zh.md",
+    "docs/preview-market.webp",
+    "docs/preview-mcp.webp",
     "locale/*.json",
     "lib",
     "!lib/**/*.map",

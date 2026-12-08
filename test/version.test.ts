@@ -81,10 +81,23 @@ test('package metadata and bundle entry agree on the plugin identity and version
   assert.ok(pkg.files.includes('locale/*.json'))
   for (const lang of ['en', 'zh'] as const) {
     const locale = JSON.parse(await readFile(resolve(root, 'locale', `${lang}.json`), 'utf8')) as {
-      meta?: { title?: string; description?: string }
+      meta?: { title?: string; description?: string; detail?: string }
     }
     assert.ok(typeof locale.meta?.title === 'string' && locale.meta.title.trim() !== '', `locale/${lang}.json must declare meta.title`)
     assert.ok(typeof locale.meta?.description === 'string' && locale.meta.description.trim() !== '', `locale/${lang}.json must declare meta.description`)
+    assert.ok(typeof locale.meta?.detail === 'string' && /^docs\/DETAIL(?:\.[a-z-]+)?\.md$/.test(locale.meta.detail), `locale/${lang}.json must declare meta.detail`)
+    assert.ok(pkg.files.includes(locale.meta.detail), `package.json files must publish ${locale.meta.detail}`)
+    const detailText = await readFile(resolve(root, locale.meta.detail), 'utf8')
+    assert.ok(detailText.trim().length > 0, `${locale.meta.detail} must not be empty`)
+    assert.doesNotMatch(detailText, /<(?:img|div|p|a|span|br|table)\b/i, `${locale.meta.detail} must avoid raw HTML (host DetailDocument omits HTML)`)
+    const imageRefs = [...detailText.matchAll(/!\[[^\]]*\]\((\.\/[^)\s]+)\)/g)].map(m => m[1]!)
+    assert.ok(imageRefs.length > 0, `${locale.meta.detail} must reference package-local preview images`)
+    for (const rel of imageRefs) {
+      const normalized = `docs/${rel.slice(2)}`
+      assert.ok(pkg.files.includes(normalized), `package.json files must publish ${normalized}`)
+      const bytes = await readFile(resolve(root, normalized))
+      assert.ok(bytes.byteLength > 0 && bytes.byteLength <= 512 * 1024, `${normalized} must exist and stay compact`)
+    }
   }
 })
 
