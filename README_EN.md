@@ -7,7 +7,7 @@
 [![npm downloads](https://img.shields.io/npm/dw/dsh-market-pro?style=flat-square)](https://www.npmjs.com/package/dsh-market-pro)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](https://github.com/bruc3van/dsh-market-pro/blob/master/LICENSE)
 
-**An agent-native DSH plugin market for DeepSeek Harness (DSH): 30,000+ verified plugins, 100 curated Agent Skills, 200 curated MCP servers, built-in `/market-pro` AI discovery, batch updates, and security review in one place.**
+**An agent-native DSH plugin market for DeepSeek Harness (DSH): 30,000+ verified plugins, 500 curated Agent Skills, 500 curated MCP servers, built-in `/market-pro` AI discovery, batch updates, and security review in one place.**
 
 [中文](https://github.com/bruc3van/dsh-market-pro/blob/master/README.md) | English | [Web Directory](https://dsh-market-pro.com/en/) | [DSH Market Guide](https://dsh-market-pro.com/en/guide/dsh-plugin-market/) | [vs dsh-market](https://dsh-market-pro.com/en/compare/) | [GitHub](https://github.com/bruc3van/dsh-market-pro) | [npm](https://www.npmjs.com/package/dsh-market-pro)
 
@@ -36,7 +36,7 @@ Do not load `dsh-doc`, fetch npm, run terminal commands, or read local config fi
 
 ### Agent-Native AI Discovery & Actions (`/market-pro`)
 
-- **Bundled Skill & Three Specialized Tools**: Enabled automatically when `dsh-market-pro` is installed, registering the unified **`market-pro`** skill alongside **`dsh_market_pro`** (plugins, compatibility checks, direct install & batch updates), **`dsh_skills_pro`** (100 curated skills & approval-gated direct install), and **`dsh_mcp_pro`** (curated & custom MCP setup); automatically cleaned up on disable or uninstall.
+- **Bundled Skill & Three Specialized Tools**: Enabled automatically when `dsh-market-pro` is installed, registering the unified **`market-pro`** skill alongside **`dsh_market_pro`** (plugins, compatibility checks, direct install & batch updates), **`dsh_skills_pro`** (500 curated skills & approval-gated direct install), and **`dsh_mcp_pro`** (curated & custom MCP setup); automatically cleaned up on disable or uninstall.
 - **Natural Language & Toolbar Triggers**: Ask naturally in any chat, invoke **`/market-pro`** (including cross-type plugin, skill, and MCP recommendations with deduplication), or click **Ask AI to pick plugins**, **Ask AI to pick skills**, or **Ask AI to pick MCP** on the right side of the tab toolbar.
 - **High-Precision Search, Environment Audit & Compatibility**: Supports CJK 2-gram fallback, bilingual multi-synonym queries, and local catalog caching; audits installed plugins, skills, and live MCP servers before recommending to avoid duplicates while checking bidirectional DSH compatibility and fallback releases.
 - **Defense-in-Depth Anti-Injection, Native Approval & Zero Plaintext Secrets**: Discovery and update checks are strictly read-only, stripping invisible Unicode, neutralizing angle brackets, isolating untrusted metadata, and keeping tool guidance outside the untrusted envelope so third-party text cannot forge instructions. All mutations (plugin installs with build-script authorization, pinned batch updates, skill installs, and MCP installs/toggles) require your confirmation and trigger DSH native approval in Standard mode; MCP rejects plaintext secrets and auto-binds `${credential:REF}` templates, while custom MCP approval prompts additionally flag inline code, shell wrappers, credential destination hosts, and unencrypted HTTP endpoints.
@@ -54,15 +54,15 @@ Do not load `dsh-doc`, fetch npm, run terminal commands, or read local config fi
 - **Batch Uninstall & Post-Install AI Review**: **Batch uninstall** in **Installed** lets you multi-select and sequentially remove plugins (`dsh-market-pro` ordered last, skipping failures with retry). Click **AI review** after installation or on any installed card to prepare a read-only security review prompt in your chat input box (sent only when you confirm).
 - **Plugin Share Cards**: Click **Share plugins** beside **Repo** in the top-right header to build a live 2× shareable card (up to 15 enabled-first catalog-installable third-party plugins preselected, customizable via search; choose **Chibi Whale**, **Whale Portrait**, or **DSH Light**, with an optional saved or signed-in display name). **Copy image** or **Copy text prompt** to share in DSH chat; embedded install metadata (including `dsh-market-pro`) lets recipients replicate the stack with one paste.
 
-### Curated Agent Skills (100)
+### Curated Agent Skills (500)
 
-- **100 Curated Skills & Unified Categories**: Curated from skills.sh All Time under the same 7 functional categories as Plugins (with category + source dropdown filters) and real organization/author brand logos.
+- **500 Curated Skills & Unified Categories**: Curated from skills.sh All Time across 130+ repositories (including 185 official skills) under the same 7 functional categories as Plugins (with category + source dropdown filters, 50-per-page pagination) and real organization/author brand logos.
 - **Zero-CLI Direct Install & Provenance Verification**: Download verified subpaths directly from GitHub inside the modal (with automatic jsDelivr mirror fallback) — no local `npx` CLI or terminal interaction needed. Install into **DSH global `~/.dsh/skills`**, **shared `~/.agents/skills`**, or a **project-level `.dsh/skills`** chosen via the directory picker; enforces root `SKILL.md` and path-boundary checks, flags included scripts, records provenance so custom local skills sharing a generic name are never misidentified, and keeps **Verify with AI** and approval-gated `dsh_skills_pro` install.
 - **Grouped View & Safe Modal Removal**: Both **Skills → Installed** and the in-conversation **Skills** tab group skills by source (**User / Project / Bundled**), expose paths and extra `SKILL.md` notes via tooltips, open folders, and safely delete local user/project skills via a confirmation modal (with Host-side path/symlink checks and protection for bundled skills like `market-pro`).
 
-### Curated & Managed MCP Servers (200)
+### Curated & Managed MCP Servers (500)
 
-- **200 Built-In Curated MCP Servers**: Built on DSH's official MCP manager (DSH ≥ 0.2.2-rc.2) across 7 functional categories covering developer tools, knowledge & research, web & browser, design & visual, integrations & sharing, utilities, and agents & workflows (e.g., Context7, DeepWiki, Playwright, Chrome DevTools, GitHub, Supabase, Sentry, Exa, Amap, Feishu/Lark, Notion, Obsidian, AntV Chart, Figma, Qdrant, and more). Filter by category and transport/no-key mode (`No key` / `HTTP` / `npx` / `uvx`), track live startup progress and retry on errors, jump to API key pages, toggle secret visibility, or copy commands.
+- **500 Built-In Curated MCP Servers**: Built on DSH's official MCP manager (DSH ≥ 0.2.2-rc.2) across 7 functional categories (401 ready out of the box with no API key) covering developer tools, knowledge & research, web & browser, design & visual, integrations & sharing, utilities, and agents & workflows (e.g., Context7, DeepWiki, Playwright, Chrome DevTools, GitHub, Supabase, Sentry, Exa, Amap, Feishu/Lark, Notion, Obsidian, AntV Chart, Figma, Qdrant, and more). Filter by category and transport/no-key mode (`No key` / `HTTP` / `npx` / `uvx`), browse with 50-per-page pagination, track live startup progress and retry on errors, jump to API key pages, toggle secret visibility, or copy commands.
 - **JSON Paste Import & Local Notes**: In **Add MCP**, paste Claude Desktop / Cursor / DSH `mcpServers` JSON snippets (tolerating Markdown fences, supporting multi-server selection, and surfacing plaintext secrets for one-click credential conversion). Add optional local-only description notes on configured cards (never restarting the server); newly added servers connect immediately on save with live progress.
 - **Tools Pill, Test-Connection Modal & Full Lifecycle**: From the **MCP → Configured** summary bar, click **Open settings file** directly; filter by status and search across names, commands, tool names, local notes, and curated copy; click the **Connected · N tools** pill to search exposed tools in the **Tools dialog**, or click **Test connection** for a dedicated probe modal showing handshake latency, server version, tools, and errors. Manage editing, enable/disable, restarts, auto-reconnect, close timeouts, credential sources/updates/clearing, and one-click **Manage** adoption for static profile MCPs (migrating plaintext secrets into credentials and safely disabling the static entry).
 
@@ -76,7 +76,7 @@ Compared with other common discovery and management approaches, DSH Market Pro u
 
 | Dimension | DSH Market Pro (This Plugin) | Official DSH Discover (`dsh-plugin-market`) | Typical UI-Only / Broad Community Markets | Standalone Discovery Skill / MCP Server |
 |---|---|---|---|---|
-| **Catalog Quality & Curation** | **Verified real plugins + curated skills + curated MCPs**: daily checks filter out topic riders, empty repos, and non-plugins; combines **editor's picks + 30,000+ full catalog + 100 curated skills + 200 curated MCPs** with local cache & mirror failover | Reads user-configured index URLs only; does not ship a built-in community directory | Many aggregate broadly by GitHub topic, often mixing non-plugins or uninstallable repos that require manual filtering | Relies on external registry APIs or CLIs with limited DSH manifest & install-target coverage |
+| **Catalog Quality & Curation** | **Verified real plugins + curated skills + curated MCPs**: daily checks filter out topic riders, empty repos, and non-plugins; combines **editor's picks + 30,000+ full catalog + 500 curated skills + 500 curated MCPs** with local cache & mirror failover | Reads user-configured index URLs only; does not ship a built-in community directory | Many aggregate broadly by GitHub topic, often mixing non-plugins or uninstallable repos that require manual filtering | Relies on external registry APIs or CLIs with limited DSH manifest & install-target coverage |
 | **In-Chat AI Discovery & Setup** | **Enabled by default in Standard & Creator modes**: unified bundled `/market-pro` skill and `dsh_market_pro` + `dsh_skills_pro` + `dsh_mcp_pro` tools for cross-type discovery, compatibility checks, native-approval installs & batch updates, and safe MCP setup | Exposes `plugin_market` tool, but **enabled only in Creator preset by default** with no companion discovery skill or MCP installer | Mostly click-to-browse UIs without autonomous in-chat catalog search | Supports chat discovery, but usually requires an extra MCP subprocess or CLI and provides no management UI |
 | **Environment Awareness** | Jointly inspects active profile **installed plugins + installed skills + managed/static MCPs & live tool groups**, skips duplicates, and checks bidirectional DSH compatibility + fallback releases | Annotates listing install status without MCP/skills cross-checking | Typically limited to per-card installed badges rather than conversation-level planning | Generally lacks direct visibility into the active DSH profile's installed plugins, skills, and managed MCPs |
 | **Management Scope** | **Plugins (Featured / Last month / Experimental / All / Add plugin / Batch update & uninstall / Ignore updates / Share cards) + Skills + Curated & Managed MCPs + Settings** in one place | Focused on plugin discovery and installation; no Skills tab or MCP manager UI | Focused on browsing, ratings, or discussions; managing MCP/skills usually requires separate plugins | Single-purpose (skills-only or MCP-only), without host plugin lifecycle management |
@@ -203,7 +203,7 @@ Batch update confirms every target and upgrades sequentially (`dsh-market-pro` l
 
 ### Curated MCP Catalog & Managed Servers
 
-Browse 200 curated servers under **MCP → Featured** (category & transport/no-key filters, one-click add, live startup progress), then switch to **Configured** to manage servers, open the settings file, add local notes, and inspect status and tools.
+Browse 500 curated servers under **MCP → Featured** (category & transport/no-key filters, one-click add, live startup progress), then switch to **Configured** to manage servers, open the settings file, add local notes, and inspect status and tools.
 
 ![Curated MCP catalog](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-featured.png)
 
@@ -224,7 +224,7 @@ Paste `mcpServers` JSON snippets to auto-fill fields and convert secrets into cr
 
 ### Curated Skills & Grouped Management
 
-Browse 100 curated All Time skills from skills.sh under **Skills → Featured** with category/source filters and zero-CLI direct installation, or switch to **Installed** to manage skills grouped by source.
+Browse 500 curated All Time skills from skills.sh under **Skills → Featured** with category/source filters and zero-CLI direct installation, or switch to **Installed** to manage skills grouped by source.
 
 ![Global Skills Featured page](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-skills.png)
 
@@ -262,7 +262,7 @@ Toggle the AI discovery assistant, community catalog, randomized featured home p
 
 ## Related Projects
 
-- **[DSH Market Pro Web Directory](https://dsh-market-pro.com/en/)**: Browse all 30,000+ verified DSH plugins, 200 curated MCP servers, and the Discover subscription feed online.
+- **[DSH Market Pro Web Directory](https://dsh-market-pro.com/en/)**: Browse all 30,000+ verified DSH plugins, 500 curated Agent Skills, 500 curated MCP servers, and the Discover subscription feed online.
 - **[DSH Desktop Pro](https://github.com/bruc3van/dsh-desktop-pro)**: Standalone DeepSeek Harness desktop client.
 - **[awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro)**: Verified DSH community plugin catalog and data source for this market.
 - **[deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)**: Official DeepSeek Harness repository.

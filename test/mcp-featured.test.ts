@@ -5,6 +5,7 @@ import { SERVER_NAME_PATTERN } from '../src/mcpShapes.ts'
 import type { McpUnmanagedServer } from '../src/contract.ts'
 import { en, zh, type SafeMarketLocaleKey } from '../src/client/locales.ts'
 import { draftPlaintext, entryFromDraft, pendingToStore, validateDraft, type McpRow } from '../src/client/mcpModel.ts'
+import { pageOf } from '../src/client/rows.ts'
 import {
   FEATURED_MCP_CATEGORIES,
   FEATURED_MCP_SERVERS,
@@ -429,7 +430,15 @@ test('expanded curated servers keep secret credentials templated, arg flags inta
   const tooluniverseDraft = draftFromFeatured(byId('tooluniverse'), {}, { name: 'tooluniverse', enabled: true })
   assert.equal(entryFromDraft(tooluniverseDraft).startupTimeoutMs, 120_000)
 
-  assert.equal(FEATURED_MCP_SERVERS.length, 200)
+  assert.equal(FEATURED_MCP_SERVERS.length, 500)
+  assert.equal(byId('dbx').transport, 'stdio')
+  assert.equal(byId('financedatabase').transport, 'streamable-http')
+  assert.equal(entryFromDraft(draftFromFeatured(byId('praisonai'), {}, { name: 'praisonai', enabled: true })).startupTimeoutMs, 120_000)
+  const lastMcpPage = pageOf(FEATURED_MCP_SERVERS, 9, 50)
+  assert.equal(lastMcpPage.pages, 10)
+  assert.equal(lastMcpPage.start, 451)
+  assert.equal(lastMcpPage.end, 500)
+  assert.equal(lastMcpPage.items.length, 50)
   assert.equal(byId('context7').inputs[0]?.helpUrl, 'https://context7.com/dashboard')
   assert.equal(byId('gitlab').inputs[0]?.helpUrl, 'https://gitlab.com/-/user_settings/personal_access_tokens')
   assert.equal(byId('supabase').inputs[0]?.helpUrl, 'https://supabase.com/dashboard/account/tokens')

@@ -121,7 +121,7 @@ function measureStackLayout(
     : [{
         packageName: 'dsh-market-pro',
         title: options.english ? 'DSH Market Pro' : 'DSH 插件市场 Pro',
-        tagline: options.english ? '30,000+ plugins · 100 skills · 200 MCPs' : '30,000+ 已核实插件 · 100 技能 · 200 MCP',
+        tagline: options.english ? '30,000+ plugins · 500 skills · 500 MCPs' : '30,000+ 已核实插件 · 500 技能 · 500 MCP',
         category: options.english ? 'Professional Plugin Market' : '专业插件市场',
         installTarget: 'dsh-market-pro',
       }]

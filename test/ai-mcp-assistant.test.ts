@@ -247,8 +247,8 @@ test('dsh_mcp_pro read actions discover curated MCPs, mask secrets, support CJK/
     matched: number
     items: { id: string; configured?: { name: string; source: string } }[]
   }
-  assert.equal(listed.totalCurated, 200)
-  assert.equal(listed.matched, 200)
+  assert.equal(listed.totalCurated, 500)
+  assert.equal(listed.matched, 500)
   assert.equal(listed.items.length, DEFAULT_AI_MCP_LIST_LIMIT, 'omitting limit on list_featured defaults to a bounded page')
   assert.deepEqual(listed.items.find(item => item.id === 'playwright')?.configured, {
     name: 'playwright',
@@ -266,7 +266,7 @@ test('dsh_mcp_pro read actions discover curated MCPs, mask secrets, support CJK/
   const fullListed = JSON.parse(await tool.execute({ action: 'list_featured', limit: MAX_AI_MCP_LIMIT, lang: 'en' })) as {
     items: { id: string }[]
   }
-  assert.equal(fullListed.items.length, 200)
+  assert.equal(fullListed.items.length, 500)
 
   // Omitting limit on search_featured defaults to DEFAULT_AI_MCP_SEARCH_LIMIT.
   const broadSearch = JSON.parse(await tool.execute({

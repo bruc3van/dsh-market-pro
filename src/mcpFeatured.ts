@@ -7,6 +7,8 @@
  * @module dsh-market-pro/mcpFeatured
  */
 
+import { EXTRA_FEATURED_MCP_SERVERS } from './mcpFeaturedExtra.ts'
+
 /** High-level discovery category for curated MCP servers (aligned with Plugins). */
 export type FeaturedMcpCategory =
   | 'developer-tools'
@@ -92,8 +94,7 @@ export interface FeaturedMcpServer {
   readonly inputs: readonly FeaturedMcpInput[]
 }
 
-/** Curated MCP servers verified for DSH's `stdio` and `streamable-http` manager. */
-export const FEATURED_MCP_SERVERS: readonly FeaturedMcpServer[] = [
+const BASE_FEATURED_MCP_SERVERS: readonly FeaturedMcpServer[] = [
   {
     id: 'context7',
     title: 'Context7',
@@ -4573,6 +4574,12 @@ export const FEATURED_MCP_SERVERS: readonly FeaturedMcpServer[] = [
       },
     ],
   },
+]
+
+/** Curated 500 MCP servers verified for DSH's `stdio` and `streamable-http` manager. */
+export const FEATURED_MCP_SERVERS: readonly FeaturedMcpServer[] = [
+  ...BASE_FEATURED_MCP_SERVERS,
+  ...EXTRA_FEATURED_MCP_SERVERS,
 ]
 
 /** Look up one curated server by its canonical id (case-insensitive). */

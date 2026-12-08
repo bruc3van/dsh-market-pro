@@ -156,7 +156,7 @@ test('dsh_skills_pro tool lists installed skills, searches bilingual/CJK queries
     totalFeatured: number
     items: { id: string; source: string; path: string; description: string }[]
   }
-  assert.equal(searchOut.totalFeatured, 100)
+  assert.equal(searchOut.totalFeatured, 500)
   assert.ok(searchOut.items.some(item => item.id === 'larksuite/cli/lark-doc'))
   assert.equal(searchOut.items.find(item => item.id === 'larksuite/cli/lark-doc')?.path, 'skills/lark-doc')
 

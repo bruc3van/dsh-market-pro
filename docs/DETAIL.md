@@ -1,12 +1,12 @@
-All-in-one **plugin, Agent Skills & MCP marketplace** for DeepSeek Harness (DSH) — go beyond single-file subscription feed limits to search **30,000+ verified plugins**, manage **200 curated & custom MCP servers**, install **100 curated Agent Skills**, and run `/market-pro` AI discovery directly inside DSH.
+All-in-one **plugin, Agent Skills & MCP marketplace** for DeepSeek Harness (DSH) — go beyond single-file subscription feed limits to search **30,000+ verified plugins**, manage **500 curated & custom MCP servers**, install **500 curated Agent Skills**, and run `/market-pro` AI discovery directly inside DSH.
 
 ### DSH Market Pro vs. Discover Subscription Feed
 
 | Capability | Discover subscription feed (`index.json`) | With **DSH Market Pro** installed |
 | --- | --- | --- |
 | **Plugin catalog size** | **Top-star direct-install subset** (kept within a 5 MiB feed gateway budget for fast loading) | Full **30,000+ verified community catalog** + Editor's Picks / Last Month / Official Experimental |
-| **MCP management** | Not supported | **200 built-in curated MCPs** + `mcpServers` JSON paste import + encrypted credentials + live connection probe & tool browser |
-| **Agent Skills** | Not supported | **100 curated skills** with zero-`npx` direct install (global or project scope), grouped view & safe removal |
+| **MCP management** | Not supported | **500 built-in curated MCPs** + `mcpServers` JSON paste import + encrypted credentials + live connection probe & tool browser |
+| **Agent Skills** | Not supported | **500 curated skills** with zero-`npx` direct install (global or project scope), grouped view & safe removal |
 | **In-chat AI discovery** | Read-only in Creator mode only | **`/market-pro` available in Standard mode** — audits installed items, checks compatibility, installs via native approval |
 | **Maintenance & safety** | Manual one-by-one updates | **One-click batch update**, version ignore, batch uninstall, post-install read-only **AI security review**, share cards |
 
@@ -15,8 +15,8 @@ All-in-one **plugin, Agent Skills & MCP marketplace** for DeepSeek Harness (DSH)
 ### Highlights
 
 - **30,000+ Full Plugin Catalog & Compatibility Checks**: Daily verified catalog excluding non-plugin repos; includes a Compatible-only filter, multi-mirror fallback, manual install (npm / Git / local path), multi-version switching, and one-click batch updates.
-- **200 Curated & Managed MCP Servers**: Built on DSH's official MCP manager with category and transport/auth filters (No-Key / HTTP / npx / uvx), Claude/Cursor/DSH `mcpServers` JSON import, automatic secret-to-credential conversion, live handshake diagnostics, and tool search.
-- **100 Curated Agent Skills (No `npx` Required)**: Fetches verified skill subpaths directly with `SKILL.md` and path-boundary validation, installing into `~/.dsh/skills`, `~/.agents/skills`, or any project workspace.
+- **500 Curated & Managed MCP Servers**: Built on DSH's official MCP manager with category and transport/auth filters (No-Key / HTTP / npx / uvx), Claude/Cursor/DSH `mcpServers` JSON import, automatic secret-to-credential conversion, live handshake diagnostics, and tool search.
+- **500 Curated Agent Skills (No `npx` Required)**: Fetches verified skill subpaths directly with `SKILL.md` and path-boundary validation, installing into `~/.dsh/skills`, `~/.agents/skills`, or any project workspace.
 - **On-Demand `/market-pro` AI Assistant**: Ask `/market-pro` in any chat to recommend plugins, skills, and MCPs without duplicating what is already installed; every write uses DSH native approval, and you can toggle AI tools off anytime in Settings for zero resident token overhead.
 
 ![Curated and managed MCP servers view](./preview-mcp.webp)

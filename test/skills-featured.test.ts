@@ -17,8 +17,8 @@ import {
   matchesFeaturedSkillOrigin,
 } from '../src/skillsFeatured.ts'
 
-test('curated skills catalog invariants: exactly 100 verified All Time entries, unique ids/paths, and locales', () => {
-  assert.equal(FEATURED_SKILLS.length, 100, 'catalog must contain exactly 100 curated skills')
+test('curated skills catalog invariants: exactly 500 verified All Time entries, unique ids/paths, and locales', () => {
+  assert.equal(FEATURED_SKILLS.length, 500, 'catalog must contain exactly 500 curated skills')
 
   const categories = new Set<string>(FEATURED_SKILL_CATEGORIES)
   for (const category of FEATURED_SKILL_CATEGORIES) {
@@ -71,7 +71,7 @@ test('curated skills catalog invariants: exactly 100 verified All Time entries, 
     assert.ok(item.descriptionEn.trim() !== '', `empty descriptionEn on ${item.id}`)
   }
 
-  assert.ok(officialCount >= 30, 'expected substantial official skill coverage')
+  assert.ok(officialCount >= 100, 'expected substantial official skill coverage')
 })
 
 test('featured skill URL, command, and installs formatting helpers', () => {

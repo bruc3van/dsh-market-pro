@@ -53,7 +53,7 @@ export const MAX_AI_MCP_QUERIES = 6
 export const MAX_AI_MCP_DETAILS = 6
 export const DEFAULT_AI_MCP_SEARCH_LIMIT = 12
 export const DEFAULT_AI_MCP_LIST_LIMIT = 25
-export const MAX_AI_MCP_LIMIT = 200
+export const MAX_AI_MCP_LIMIT = 500
 export const MAX_AI_MCP_RECORD_ENTRIES = 32
 export const MAX_AI_MCP_CONFIGURED_ROWS = 100
 

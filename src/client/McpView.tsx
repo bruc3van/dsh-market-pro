@@ -15,6 +15,7 @@ import { MarketSelector } from './InstallModeSelector.tsx'
 import { MarketButton } from './MarketButton.tsx'
 import { PluginLogo } from './PluginLogo.tsx'
 import { MarketDescription } from './MarketDescription.tsx'
+import { pageOf } from './rows.ts'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactElement } from 'react'
 import type { McpToolGroup, McpUnmanagedServer } from '../contract.ts'
 import { isMcpStarting } from '../mcpShapes.ts'
@@ -361,6 +362,8 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
   const [featuredCategory, setFeaturedCategory] = useState<FeaturedMcpCategory | 'all'>('all')
   const [featuredRuntime, setFeaturedRuntime] = useState<FeaturedMcpRuntimeFilter>('all')
   const [featuredQuery, setFeaturedQuery] = useState('')
+  const [featuredPage, setFeaturedPage] = useState(0)
+  const resultsRef = useRef<HTMLDivElement>(null)
   const [modal, setModal] = useState<McpModalState>({ kind: 'closed' })
   const [banner, setBanner] = useState<FeaturedBannerNotice>({ kind: 'none' })
   const [filter, setFilter] = useState<Filter>('all')
@@ -414,6 +417,12 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
     () => featuredBase.filter(item => matchesFeaturedRuntime(item, featuredRuntime)),
     [featuredBase, featuredRuntime],
   )
+  const featuredPaged = pageOf(featuredItems, featuredPage, 50)
+  useEffect(() => { setFeaturedPage(0) }, [featuredQuery, featuredCategory, featuredRuntime, subTab])
+  const setFeaturedPageTop = (next: number) => {
+    setFeaturedPage(next)
+    if (resultsRef.current) resultsRef.current.scrollTop = 0
+  }
   const featuredCategoryCount = (value: FeaturedMcpCategory | 'all') =>
     value === 'all' ? FEATURED_MCP_SERVERS.length : FEATURED_MCP_SERVERS.filter(item => item.category === value).length
   const featuredRuntimeCount = (value: FeaturedMcpRuntimeFilter) =>
@@ -659,7 +668,7 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
           </div>
         )}
       </div>
-      <div className="dsh_market_results" aria-busy={subTab === 'configured' && loading}>
+      <div ref={resultsRef} className="dsh_market_results" aria-busy={subTab === 'configured' && loading}>
         {documentState.status === 'error' && (
           <p className="dsh_market_status" role="alert" data-error="true">{t('mcp.openDocument.failed', { reason: reasonText(t, documentState.message) })}</p>
         )}
@@ -696,7 +705,7 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
                 ? <p className="dsh_market_status">{t('mcp.featured.noMatch')}</p>
                 : (
                   <ul className="dsh_market_cards dsh_market_cardsUniform">
-                    {featuredItems.map(item => {
+                    {featuredPaged.items.map(item => {
                       const match = featuredMatches.get(item.id) ?? null
                       const matchedRow = match?.source === 'managed' ? rowsByName.get(match.name) : undefined
                       return (
@@ -759,6 +768,26 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
             </>
             )}
       </div>
+      {subTab === 'featured' && featuredItems.length > 0 && featuredPaged.pages > 1 && (
+        <nav className="dsh_market_pagination" aria-label={t('pagination.label')}>
+          <span className="dsh_market_pageRange">{t('pagination.range', { start: String(featuredPaged.start), end: String(featuredPaged.end), total: String(featuredPaged.total) })}</span>
+          <div className="dsh_market_pager">
+            <Tooltip label={t('pagination.previous')} side="top" portal disabled={featuredPaged.current === 0}>
+              <button type="button" className="dsh_market_pageButton" disabled={featuredPaged.current === 0} aria-label={t('pagination.previous')}
+                onClick={() => setFeaturedPageTop(featuredPaged.current - 1)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+              </button>
+            </Tooltip>
+            <span className="dsh_market_pageNumber" aria-live="polite">{t('pagination.page', { page: String(featuredPaged.current + 1), pages: String(featuredPaged.pages) })}</span>
+            <Tooltip label={t('pagination.next')} side="top" portal disabled={featuredPaged.current + 1 === featuredPaged.pages}>
+              <button type="button" className="dsh_market_pageButton" disabled={featuredPaged.current + 1 === featuredPaged.pages} aria-label={t('pagination.next')}
+                onClick={() => setFeaturedPageTop(featuredPaged.current + 1)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+              </button>
+            </Tooltip>
+          </div>
+        </nav>
+      )}
       {modal.kind === 'featured' && (
         <FeaturedMcpModal
           t={t}

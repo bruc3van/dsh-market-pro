@@ -34,7 +34,7 @@ import { watchSkills, type SkillsSessionSource } from './skillsSubscription.ts'
 import type { MarketLocale } from './copy.ts'
 import type { HeaderRefreshAction } from './MarketSection.tsx'
 import { buildRefreshTooltip } from './refreshTooltip.ts'
-import { matchesSkill } from './rows.ts'
+import { matchesSkill, pageOf } from './rows.ts'
 
 export const NO_SESSION = 'no-session'
 export const SESSIONS_PENDING = 'sessions-pending'
@@ -152,6 +152,8 @@ export function SkillsView({
   const [featuredQuery, setFeaturedQuery] = useState('')
   const [featuredCategory, setFeaturedCategory] = useState<FeaturedSkillCategory | 'all'>('all')
   const [featuredOrigin, setFeaturedOrigin] = useState<FeaturedSkillOriginFilter>('all')
+  const [featuredPage, setFeaturedPage] = useState(0)
+  const resultsRef = useRef<HTMLDivElement>(null)
   const [selectedFeatured, setSelectedFeatured] = useState<FeaturedSkill | null>(null)
   const [state, setState] = useState<SkillsState>({ status: 'loading' })
   const [refreshedAt, setRefreshedAt] = useState('')
@@ -225,6 +227,12 @@ export function SkillsView({
     () => FEATURED_SKILLS.filter(item => matchesFeaturedSkill(item, featuredQuery, featuredCategory, featuredOrigin)),
     [featuredQuery, featuredCategory, featuredOrigin],
   )
+  const featuredPaged = pageOf(featuredItems, featuredPage, 50)
+  useEffect(() => { setFeaturedPage(0) }, [featuredQuery, featuredCategory, featuredOrigin, subTab])
+  const setFeaturedPageTop = (next: number) => {
+    setFeaturedPage(next)
+    if (resultsRef.current) resultsRef.current.scrollTop = 0
+  }
   const featuredOriginCount = (filter: FeaturedSkillOriginFilter) =>
     FEATURED_SKILLS.filter(item => matchesFeaturedSkillOrigin(item, filter)
       && (featuredCategory === 'all' || item.category === featuredCategory)).length
@@ -450,7 +458,7 @@ export function SkillsView({
           </div>
         ))}
       </div>
-      <div className={project ? 'dsh_market_projectSkillsResults' : 'dsh_market_results'} aria-busy={!showFeatured && busy}>
+      <div ref={resultsRef} className={project ? 'dsh_market_projectSkillsResults' : 'dsh_market_results'} aria-busy={!showFeatured && busy}>
         {showFeatured ? (
           <>
             {(featuredQuery.trim() !== '' || featuredCategory !== 'all' || featuredOrigin !== 'all') && featuredItems.length > 0 && (
@@ -473,7 +481,7 @@ export function SkillsView({
               <p className="dsh_market_status">{t('skills.featured.noMatch')}</p>
             ) : (
               <ul className="dsh_market_cards dsh_market_cardsUniform">
-                {featuredItems.map(item => (
+                {featuredPaged.items.map(item => (
                   <FeaturedSkillCard
                     key={item.id}
                     t={t}
@@ -553,6 +561,26 @@ export function SkillsView({
           </>
         )}
       </div>
+      {showFeatured && featuredItems.length > 0 && featuredPaged.pages > 1 && (
+        <nav className="dsh_market_pagination" aria-label={t('pagination.label')}>
+          <span className="dsh_market_pageRange">{t('pagination.range', { start: String(featuredPaged.start), end: String(featuredPaged.end), total: String(featuredPaged.total) })}</span>
+          <div className="dsh_market_pager">
+            <Tooltip label={t('pagination.previous')} side="top" portal disabled={featuredPaged.current === 0}>
+              <button type="button" className="dsh_market_pageButton" disabled={featuredPaged.current === 0} aria-label={t('pagination.previous')}
+                onClick={() => setFeaturedPageTop(featuredPaged.current - 1)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+              </button>
+            </Tooltip>
+            <span className="dsh_market_pageNumber" aria-live="polite">{t('pagination.page', { page: String(featuredPaged.current + 1), pages: String(featuredPaged.pages) })}</span>
+            <Tooltip label={t('pagination.next')} side="top" portal disabled={featuredPaged.current + 1 === featuredPaged.pages}>
+              <button type="button" className="dsh_market_pageButton" disabled={featuredPaged.current + 1 === featuredPaged.pages} aria-label={t('pagination.next')}
+                onClick={() => setFeaturedPageTop(featuredPaged.current + 1)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+              </button>
+            </Tooltip>
+          </div>
+        </nav>
+      )}
       {!project && selectedFeatured !== null && (
         <FeaturedSkillModal
           key={selectedFeatured.id}

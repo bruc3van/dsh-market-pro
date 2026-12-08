@@ -7,11 +7,11 @@
 [![npm downloads](https://img.shields.io/npm/dw/dsh-market-pro?style=flat-square)](https://www.npmjs.com/package/dsh-market-pro)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](https://github.com/bruc3van/dsh-market-pro/blob/master/LICENSE)
 
-**面向 Agent 的 DSH 插件、技能与 MCP 市场：30,000+ 已核实插件、100 个精选技能与 200 个精选 MCP 目录，内置 `/market-pro` AI 选型助手、一键批量更新与安装后安全审查。**
+**面向 Agent 的 DSH 插件、技能与 MCP 市场：30,000+ 已核实插件、500 个精选技能与 500 个精选 MCP 目录，内置 `/market-pro` AI 选型助手、一键批量更新与安装后安全审查。**
 
 中文 | [English](https://github.com/bruc3van/dsh-market-pro/blob/master/README_EN.md) | [官网与全量目录](https://dsh-market-pro.com) | [DSH 市场指南](https://dsh-market-pro.com/guide/dsh-plugin-market/) | [与 dsh-market 对比](https://dsh-market-pro.com/compare/) | [GitHub](https://github.com/bruc3van/dsh-market-pro) | [npm](https://www.npmjs.com/package/dsh-market-pro)
 
-> **DSH Market Pro** is an agent-native **DSH plugin market** for **DeepSeek Harness (DSH)** — featuring 30,000+ verified plugins, 100 curated Agent Skills, 200 curated MCP servers, and the built-in `/market-pro` AI discovery assistant. Browse the online directory at [dsh-market-pro.com](https://dsh-market-pro.com/en/), read the [DSH Plugin Market Guide](https://dsh-market-pro.com/en/guide/dsh-plugin-market/), or view the [English README](https://github.com/bruc3van/dsh-market-pro/blob/master/README_EN.md).
+> **DSH Market Pro** is an agent-native **DSH plugin market** for **DeepSeek Harness (DSH)** — featuring 30,000+ verified plugins, 500 curated Agent Skills, 500 curated MCP servers, and the built-in `/market-pro` AI discovery assistant. Browse the online directory at [dsh-market-pro.com](https://dsh-market-pro.com/en/), read the [DSH Plugin Market Guide](https://dsh-market-pro.com/en/guide/dsh-plugin-market/), or view the [English README](https://github.com/bruc3van/dsh-market-pro/blob/master/README_EN.md).
 
 基于每日核实的社区目录 [awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro)（官网在线目录：[dsh-market-pro.com](https://dsh-market-pro.com)），将插件、精选技能与精选/托管 MCP 的浏览、安装、升级与连接诊断收拢在一个界面。同时为 DSH Agent 注入对话内检索、环境盘点、兼容性判断与原生审批安装能力，让选型与配置一步到位。
 
@@ -56,15 +56,15 @@
 - **批量卸载与安装后 AI 审查**：在 **已安装** 视图提供 **批量卸载**，支持多选依次卸载（自动将 `dsh-market-pro` 排在最后，失败项跳过并支持重试）。安装完成弹窗或已安装卡片上可点击 **AI 审查**，在对话框准备只读安全审查草稿，由你确认发送排查联网、凭据或脚本执行风险。
 - **插件分享卡片**：在顶部标题栏右侧「仓库」旁点击 **分享插件**，可制作实时预览的 2× 高清分享卡片（内置 **大肥鱼 Q 版 / 大肥鱼立绘 / 浅色原境** 三种样式，可选填署名并支持读取已登录账号昵称）。支持 **复制图片** 或 **复制纯文本指令** 发给 DSH 对话框，卡片内嵌入精确安装目标（含 `dsh-market-pro`），对方粘贴即可引导 DSH 安装同款。
 
-### 精选 Agent 技能（100 个）
+### 精选 Agent 技能（500 个）
 
-- **100 个精选技能与统一分类**：源自 skills.sh All Time，与插件共用 7 大功能分类（支持分类 + 来源双下拉筛选）并展示对应开源组织/作者品牌 Logo。
+- **500 个精选技能与统一分类**：源自 skills.sh All Time，覆盖 130+ 开源仓库与 185 个官方精选技能，与插件共用 7 大功能分类（支持分类 + 来源双下拉筛选、每页 50 条分页浏览）并展示对应开源组织/作者品牌 Logo。
 - **免 `npx` 零依赖直装与来源校验**：在详情弹窗直接从 GitHub 拉取经核实的技能子路径（GitHub 不可达时自动回退官方 jsDelivr 镜像），无需本机预装 CLI 或终端交互确认；支持安装到 **DSH 全局目录 `~/.dsh/skills`**、**通用 Agent 目录 `~/.agents/skills`** 或通过目录选择器安装到指定 **项目级 `.dsh/skills`**；写入前强制校验根目录 `SKILL.md` 与路径边界，含脚本时给出提示；安装时记录来源证明（同时兼容 `npx skills` 锁文件），避免手动拷贝的同名本地技能被误认领，并保留「交由 AI 核实」与原生审批直装。
 - **分组视图与弹窗安全删除**：在 **技能 → 已安装** 与对话内技能页按来源（**用户 / 项目 / 随包提供**）分组展示统一卡片，支持气泡查看完整路径与 `SKILL.md` 额外说明、打开本地目录，以及通过独立确认弹窗安全删除用户/项目技能（Host 侧校验路径与防符号链接越界，保护随包内置的 `market-pro` 技能）。
 
-### 精选与托管 MCP（200 个）
+### 精选与托管 MCP（500 个）
 
-- **200 个内置精选 MCP 目录**：基于 DSH 官方 MCP 管理器（DSH ≥ 0.2.2-rc.2），按 7 大功能分类划分，涵盖开发工具、知识研究、网页浏览器、设计视觉、集成分享、实用工具与 Agent 工作流（如 Context7、DeepWiki、Playwright、Chrome DevTools、GitHub、Supabase、Sentry、Exa、高德地图、飞书、Notion、Obsidian、AntV 图表、Figma、Qdrant 等）。支持分类 + 接入方式（免密钥 / HTTP / npx / uvx）双下拉筛选、关键词/包名搜索、已配置与实时连接状态识别，以及一键添加或弹窗配置（支持密钥获取页直达、密钥显隐切换、命令复制、实时连接进度与失败重试）。
+- **500 个内置精选 MCP 目录**：基于 DSH 官方 MCP 管理器（DSH ≥ 0.2.2-rc.2），按 7 大功能分类划分（其中 401 个免密钥开箱即用），涵盖开发工具、知识研究、网页浏览器、设计视觉、集成分享、实用工具与 Agent 工作流（如 Context7、DeepWiki、Playwright、Chrome DevTools、GitHub、Supabase、Sentry、Exa、高德地图、飞书、Notion、Obsidian、AntV 图表、Figma、Qdrant 等）。支持分类 + 接入方式（免密钥 / HTTP / npx / uvx）双下拉筛选、关键词/包名搜索、每页 50 条分页浏览、已配置与实时连接状态识别，以及一键添加或弹窗配置（支持密钥获取页直达、密钥显隐切换、命令复制、实时连接进度与失败重试）。
 - **JSON 粘贴导入与本地备注**：在 **添加 MCP** 弹窗中支持粘贴 Claude / Cursor / DSH 风格的 `mcpServers` JSON（自动剥离代码块、支持多服务器切换填入并识别明文密钥一键转为加密凭据）；支持为已配置服务器填写仅保存在本地的描述备注（不触发服务重启），新建服务器保存后默认立即启用并实时展示连接进度。
 - **状态芯片工具弹窗、测试连接弹窗与全生命周期管理**：在 **MCP → 已配置** 摘要栏可直接 **打开设置文件**，支持按状态筛选及按名称、命令、工具名、本地备注与精选文案搜索；点击右上角 **已连接 · N 个工具** 状态芯片直接打开工具弹窗浏览搜索全部工具；点击 **测试连接** 弹出独立诊断弹窗反馈握手耗时、服务器版本、工具列表与错误原因；支持编辑、启停、重启、断线自动重连策略、关闭超时，以及凭据来源展示、更新与清除；直接写入 profile 的静态 MCP 提供启动详情气泡、风险提示与一键 **转为托管**（自动将明文密钥转存凭据库并停用原静态行）。
 
@@ -78,7 +78,7 @@
 
 | 对比维度 | DSH Market Pro（本插件） | DSH 官方发现页 (`dsh-plugin-market`) | 常见纯 UI / 泛收录社区市场 | 独立发现型 Skill / MCP 服务 |
 |---|---|---|---|---|
-| **数据源与筛选质量** | **严选真插件 + 精选技能 + 精选 MCP**：每日核验并剔除蹭标签、空仓与非插件项目；提供**编辑精选 + 30,000+ 全量插件目录 + 100 个精选技能 + 200 个精选 MCP**，内置国内镜像容灾与本地持久化缓存 | 仅读取用户手动添加的订阅索引，自身不内置社区目录 | 部分目录按 GitHub topic 泛抓取，容易混入非插件或无法安装的仓库，需人工甄别 | 依赖第三方聚合 API 或外部 CLI，对 DSH 插件结构与安装目标覆盖有限 |
+| **数据源与筛选质量** | **严选真插件 + 精选技能 + 精选 MCP**：每日核验并剔除蹭标签、空仓与非插件项目；提供**编辑精选 + 30,000+ 全量插件目录 + 500 个精选技能 + 500 个精选 MCP**，内置国内镜像容灾与本地持久化缓存 | 仅读取用户手动添加的订阅索引，自身不内置社区目录 | 部分目录按 GitHub topic 泛抓取，容易混入非插件或无法安装的仓库，需人工甄别 | 依赖第三方聚合 API 或外部 CLI，对 DSH 插件结构与安装目标覆盖有限 |
 | **对话内 AI 选型与配置** | **安装即默认开启，标准模式可用**：统一内置 `/market-pro` 技能与 `dsh_market_pro` + `dsh_skills_pro` + `dsh_mcp_pro` 工具，支持跨形态选型、兼容性诊断、原生审批直装与批量更新，以及安全安装/启停 MCP | 提供 `plugin_market` 工具，但**默认仅在 Creator 模式启用**，无配套选型技能与 MCP 安装能力 | 多数侧重界面点击浏览，不提供对话内 Agent 自主查库选型 | 可在对话中检索，但需额外配置独立 MCP 子进程或外部 CLI，缺少可视化管理界面 |
 | **环境感知与去重** | 自动联合盘点当前 profile **已安装插件 + 已安装技能 + 托管/静态 MCP 与工具组**，自动过滤已装项并检查双向 DSH 版本兼容性与兼容回退版本 | 标注订阅条目的安装状态，不含 MCP/技能联合盘点 | 多以卡片已安装徽章为主，不参与对话级能力规划 | 通常无法直接读取当前 DSH profile 的已安装插件、技能与托管 MCP 状态 |
 | **一站式管理范围** | **插件（精选/上月收录/官方实验性/全量/手动添加/批量更新与卸载/忽略更新/分享卡片）+ 技能 + 精选与托管 MCP + 市场设置**四合一 | 聚焦插件发现与管理，不含技能页和 MCP 托管界面 | 侧重插件浏览、评分或社区讨论，通常需另装插件管理 MCP 与技能 | 仅聚焦单一类型（只搜 Skill 或只搜 MCP），不含宿主插件管理 |
@@ -205,7 +205,7 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 
 ### MCP 精选目录与托管管理
 
-在 **MCP → 精选** 浏览 200 个内置精选服务器（支持分类与接入方式双筛选、一键添加与实时连接进度），切至 **已配置** 集中管理托管与静态 MCP、打开设置文件、添加本地备注并查看状态与工具数。
+在 **MCP → 精选** 浏览 500 个内置精选服务器（支持分类与接入方式双筛选、一键添加与实时连接进度），切至 **已配置** 集中管理托管与静态 MCP、打开设置文件、添加本地备注并查看状态与工具数。
 
 ![MCP 精选目录](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-featured.png)
 
@@ -226,7 +226,7 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 
 ### 技能精选与分组管理
 
-在 **技能 → 精选** 浏览 100 个 skills.sh All Time 精选技能，支持分类与来源筛选以及一键直装；切至 **已安装** 可按来源分组查看与管理。
+在 **技能 → 精选** 浏览 500 个 skills.sh All Time 精选技能，支持分类与来源筛选以及一键直装；切至 **已安装** 可按来源分组查看与管理。
 
 ![全局技能精选页](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-skills.png)
 
@@ -264,7 +264,7 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 
 ## 相关项目
 
-- **[DSH Market Pro 官网与全量目录](https://dsh-market-pro.com)**：在线浏览全部 30,000+ DSH 社区插件、200 个精选 MCP 与官方发现页订阅源。
+- **[DSH Market Pro 官网与全量目录](https://dsh-market-pro.com)**：在线浏览全部 30,000+ DSH 社区插件、500 个精选技能、500 个精选 MCP 与官方发现页订阅源。
 - **[DSH Desktop Pro](https://github.com/bruc3van/dsh-desktop-pro)**：让 Agent 安全常驻桌面的独立 DeepSeek Harness 客户端。
 - **[awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro)**：经过每日核实的 DSH 社区插件目录，也是本市场的数据来源。
 - **[deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)**：DeepSeek Harness 官方仓库。

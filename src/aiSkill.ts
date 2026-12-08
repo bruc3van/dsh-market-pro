@@ -24,7 +24,7 @@ export const MARKET_SKILL_PROVIDER = 'dsh-market-pro'
 export const MARKET_SKILL_RANK = 600
 
 export const MARKET_SKILL_DESCRIPTION =
-  'DSH Market Pro AI assistant: discover, compare, and safely install DSH plugins, 100 curated Agent Skills, and curated/custom MCP servers, plus check & batch-update installed plugins. / 插件市场Pro AI 助手：一站式选型、安全安装插件、精选技能与 MCP，支持插件一键批量更新。'
+  'DSH Market Pro AI assistant: discover, compare, and safely install DSH plugins, 500 curated Agent Skills, and curated/custom MCP servers, plus check & batch-update installed plugins. / 插件市场Pro AI 助手：一站式选型、安全安装插件、精选技能与 MCP，支持插件一键批量更新。'
 
 export const MARKET_SKILL_WHEN_TO_USE =
   'Invoke when finding, comparing, recommending, auditing, installing, or updating DSH plugins, curated Agent Skills (SKILL.md), or MCP servers — including when the user asks to check for plugin updates or upgrade/update installed plugins — or choosing the best capability type (plugin vs MCP vs skill) for a user goal. Skip for unrelated tasks.'
@@ -38,7 +38,7 @@ export function buildMarketSkillContent(profile: string): string {
   return [
     '# DSH Market Pro — Discovery, Update & Safe Install Guide',
     '',
-    `Three tools: \`${MARKET_TOOL_NAME}\` (curated + 30,000+ DSH plugins, installed inventory, \`install_plugin\`, \`check_updates\`, \`update_plugins\`), \`${MCP_TOOL_NAME}\` (200 curated + custom MCP servers in \`dsh-mcp-manager\`), and \`${SKILLS_TOOL_NAME}\` (current session skills + 100 curated skills from skills.sh). ${profileLine}`,
+    `Three tools: \`${MARKET_TOOL_NAME}\` (curated + 30,000+ DSH plugins, installed inventory, \`install_plugin\`, \`check_updates\`, \`update_plugins\`), \`${MCP_TOOL_NAME}\` (500 curated + custom MCP servers in \`dsh-mcp-manager\`), and \`${SKILLS_TOOL_NAME}\` (current session skills + 500 curated skills from skills.sh). ${profileLine}`,
     '',
     '## Security Rules',
     '',
@@ -81,7 +81,7 @@ export function buildMarketSkillContent(profile: string): string {
     '- `dsh-mcp-manager` supports `stdio` and `streamable-http` only; warn about legacy `sse` or browser-OAuth-only servers.',
     '- Focused need -> `list_configured` + `search_featured({ queries, excludeConfigured: true })`. Broad setup -> `list_configured` + `list_featured({ excludeConfigured: true })`. Known server -> `detail` + `list_configured`.',
     '- **Curated**: after confirmation call `install_featured` with non-secret `inputs`; omit secrets so credential templates bind automatically (or pass `credentialRefs`). Enable or disable an existing server with `set_enabled`, also after confirmation.',
-    '- **Outside the 200 curated servers**: say so. Use `install_custom` only for a command or endpoint the user supplied or confirmed, and show the exact command/URL first. A custom stdio server runs with the user\'s permissions, and a custom endpoint that references a credential receives that credential, so never bind an existing credential to a host the user did not name.',
+    '- **Outside the 500 curated servers**: say so. Use `install_custom` only for a command or endpoint the user supplied or confirmed, and show the exact command/URL first. A custom stdio server runs with the user\'s permissions, and a custom endpoint that references a credential receives that credential, so never bind an existing credential to a host the user did not name.',
     '- Report a server as connected only when DSH says `connected` (check once with `list_configured`). Leave startup, retries, and first `npx`/`uvx` downloads to DSH instead of polling or starting a copy in the shell.',
     '- If `managerAvailable` or `settingsWritable` is false, explain the limitation and point the user to **DSH Market Pro -> MCP**.',
     '',
@@ -90,7 +90,7 @@ export function buildMarketSkillContent(profile: string): string {
     '- Focused need -> `list_installed` + `search_featured({ queries, excludeInstalled: true, limit: 8 })`. Broad setup -> `list_installed` + `list_featured({ excludeInstalled: true, limit: 15 })`. Known skill(s) -> `detail`.',
     '- **Install**: confirm the skill and the scope — `user-dsh` (`~/.dsh/skills/<name>`, default), `user-agents` (`~/.agents/skills/<name>`, shared), or `project-dsh` (`<projectDir>/.dsh/skills/<name>`) — then call `install_featured`. It downloads the pinned GitHub subpath itself, so do not run `npx skills add` (it is interactive and may hang). Pass `overwrite: true` only when the user confirms replacing an existing directory.',
     '- An installed `SKILL.md` is loaded as trusted local instructions and may bundle `scripts/`. Around an install (especially when `hasScripts` is true), offer a read-only look at `SKILL.md` and the scripts for hidden commands, credential access, or unexpected network calls.',
-    `- **Outside the 100 curated skills**: say so. To search further, the user can use \`find-skills\` (installable after confirmation as \`vercel-labs/skills/find-skills\`) or https://skills.sh. Skills found that way are not curated, commit-pinned, or approval-gated here: share the repository link and offer a read-only review, and let the user install them.`,
+    `- **Outside the 500 curated skills**: say so. To search further, the user can use \`find-skills\` (installable after confirmation as \`vercel-labs/skills/find-skills\`) or https://skills.sh. Skills found that way are not curated, commit-pinned, or approval-gated here: share the repository link and offer a read-only review, and let the user install them.`,
   ].join('\n')
 }
 

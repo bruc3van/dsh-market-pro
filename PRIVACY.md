@@ -50,7 +50,7 @@ Only five event shapes can ever leave your machine:
 }
 ```
 
-3. **Curated MCP install outcome (`mcp_install`)** — sent only for the 200 built-in curated MCP servers, covering both config save and initial startup/connection outcomes (and never for local form-validation errors). Custom or private MCP servers are dropped without sending any request:
+3. **Curated MCP install outcome (`mcp_install`)** — sent only for the 500 built-in curated MCP servers, covering both config save and initial startup/connection outcomes (and never for local form-validation errors). Custom or private MCP servers are dropped without sending any request:
 
 ```json
 {
@@ -68,7 +68,7 @@ Only five event shapes can ever leave your machine:
 }
 ```
 
-4. **Curated Agent Skill install outcome (`skill_install`)** — sent only for the 100 built-in curated Agent Skills (`owner/repo/skillId`), skipping local overwrite prompts (`already-exists`) and local project-directory validation errors. Custom or private skills are never sent:
+4. **Curated Agent Skill install outcome (`skill_install`)** — sent only for the 500 built-in curated Agent Skills (`owner/repo/skillId`), skipping local overwrite prompts (`already-exists`) and local project-directory validation errors. Custom or private skills are never sent:
 
 ```json
 {
@@ -164,9 +164,9 @@ DSH Market Pro 内置极简、可关闭的遥测，仅用于统计公共安装�
 
 2. **公开插件安装结果（`plugin_install`）**：仅当目标属于**官方公开目录**时发送（并尽量归一化为官方目录中的 `owner/repo` 标识）；私有包名、本地路径或自定义 `catalogBase` 目录中的条目会直接丢弃，不发任何请求。
 
-3. **精选 MCP 安装结果（`mcp_install`）**：仅针对内置 200 个精选 MCP 服务器发送，覆盖配置保存与首次启动连接结果（跳过纯本地表单校验拦截）；用户自定义或私有 MCP 会直接丢弃，不发任何请求。
+3. **精选 MCP 安装结果（`mcp_install`）**：仅针对内置 500 个精选 MCP 服务器发送，覆盖配置保存与首次启动连接结果（跳过纯本地表单校验拦截）；用户自定义或私有 MCP 会直接丢弃，不发任何请求。
 
-4. **精选技能安装结果（`skill_install`）**：仅针对内置 100 个精选 Agent Skills（`owner/repo/skillId`）发送，跳过本地目录已存在提示（`already-exists`）与本地路径校验错误；自定义或私有技能绝不上报。
+4. **精选技能安装结果（`skill_install`）**：仅针对内置 500 个精选 Agent Skills（`owner/repo/skillId`）发送，跳过本地目录已存在提示（`already-exists`）与本地路径校验错误；自定义或私有技能绝不上报。
 
 ```json
 {
