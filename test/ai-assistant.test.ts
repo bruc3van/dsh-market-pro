@@ -2089,3 +2089,93 @@ test('dsh_market_pro check_updates and update_plugins respect includePrereleaseU
   assert.match(approvals[1]!.zh, /pre-only \(1\.0\.0 → 1\.2\.0-rc\.1\) \[预发布版\]/)
   assert.match(approvals[1]!.zh, /包含 2 个预发布版本/)
 })
+
+test('aiSearch and dsh_market_pro support downloads sorting, relevance boost, monotonic heat, and detail mirror clamping', async () => {
+  const highDl = makePlugin({
+    fullName: 'acme/dl-high',
+    name: 'dl-high',
+    packageName: 'dl-high',
+    description: 'Shared utility toolkit',
+    stars: 40,
+    npmWeeklyDownloads: 8400,
+    npmWeeklyDownloadsMirror: 12_000,
+    pushedAt: '2026-11-10T00:00:00Z',
+  })
+  const lowDl = makePlugin({
+    fullName: 'acme/dl-low',
+    name: 'dl-low',
+    packageName: 'dl-low',
+    description: 'Shared utility toolkit',
+    stars: 40,
+    npmWeeklyDownloads: 150,
+    npmWeeklyDownloadsMirror: Number.NaN,
+    pushedAt: '2026-11-18T00:00:00Z',
+  })
+  const hugeStarOneDl = makePlugin({
+    fullName: 'acme/huge-one-dl',
+    name: 'huge-one-dl',
+    packageName: 'huge-one-dl',
+    description: 'Huge star repo with one download',
+    stars: 10_000,
+    npmWeeklyDownloads: 1,
+    pushedAt: '2026-11-18T00:00:00Z',
+  })
+  const hugeStarZeroDl = makePlugin({
+    fullName: 'acme/huge-zero-dl',
+    name: 'huge-zero-dl',
+    packageName: 'huge-zero-dl',
+    description: 'Huge star repo with zero downloads',
+    stars: 10_000,
+    pushedAt: '2026-11-18T00:00:00Z',
+  })
+  const catalog: MarketCatalog = {
+    ...fixtureCatalog(),
+    featured: undefined,
+    items: [lowDl, hugeStarZeroDl, hugeStarOneDl, highDl],
+  }
+
+  // Downloads sort orders strictly by weekly downloads descending, then stars, then pushedAt.
+  const byDownloads = searchAiCatalog(catalog, false, [], { sort: 'downloads' })
+  assert.deepEqual(
+    byDownloads.entries.map(entry => entry.fullName),
+    ['acme/dl-high', 'acme/dl-low', 'acme/huge-one-dl', 'acme/huge-zero-dl'],
+  )
+  assert.equal(byDownloads.entries[0]!.npmWeeklyDownloads, 8400)
+  assert.equal('npmWeeklyDownloadsMirror' in byDownloads.entries[0]!, false, 'search summaries omit mirror breakdown')
+
+  // Active sort keeps 1 weekly download >= 0 weekly downloads when stars and dates match.
+  const byActive = searchAiCatalog(catalog, false, [], { sort: 'active' })
+  const oneIdx = byActive.entries.findIndex(entry => entry.fullName === 'acme/huge-one-dl')
+  const zeroIdx = byActive.entries.findIndex(entry => entry.fullName === 'acme/huge-zero-dl')
+  assert.ok(oneIdx < zeroIdx, '1 weekly download must not score below 0 downloads')
+
+  // Relevance sort boosts higher-download matches when text match strength is tied.
+  const byRelevance = searchAiCatalog(catalog, false, [], { query: 'utility toolkit' })
+  assert.deepEqual(byRelevance.entries.map(entry => entry.fullName), ['acme/dl-high', 'acme/dl-low'])
+
+  // Detail clamps mirror to total and strips non-finite mirror values.
+  const highDetail = lookupAiCatalogDetail(catalog, [], 'dl-high')
+  assert.equal(highDetail?.npmWeeklyDownloads, 8400)
+  assert.equal(highDetail?.npmWeeklyDownloadsMirror, 8400)
+  const lowDetail = lookupAiCatalogDetail(catalog, [], 'dl-low')
+  assert.equal(lowDetail?.npmWeeklyDownloads, 150)
+  assert.equal('npmWeeklyDownloadsMirror' in lowDetail!, false)
+
+  // Tool schema and execution accept sort='downloads'.
+  const tool = createMarketAiToolDefinition({
+    profile: 'web',
+    readSettings: () => ({ enabled: true, aiAssistantEnabled: true }),
+    readCatalog: async () => ({ catalog, stale: false, error: '' }),
+    listInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+    readMcp: () => mcpFixture,
+  }) as {
+    parameters: { properties: { sort: { enum: string[] } } }
+    execute: (args: unknown) => Promise<string>
+  }
+  assert.ok(tool.parameters.properties.sort.enum.includes('downloads'))
+  const toolOut = JSON.parse(await tool.execute({ action: 'search', sort: 'downloads' })) as { entries: { fullName: string }[] }
+  assert.deepEqual(
+    toolOut.entries.map(entry => entry.fullName),
+    ['acme/dl-high', 'acme/dl-low', 'acme/huge-one-dl', 'acme/huge-zero-dl'],
+  )
+})

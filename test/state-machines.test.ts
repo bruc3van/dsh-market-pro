@@ -1250,7 +1250,8 @@ test('MarketSection renders weekly download badges, tooltips, and downloads sort
   }
 
   const initialCards = cardBySlug(initialTree)
-  const dualBadge = findAll([initialCards.get('owner/dual')!], node => node.props.className === 'dsh_market_downloads')[0]!
+  const dualBadge = findAll([initialCards.get('owner/dual')!], node => String(node.props.className ?? '').includes('dsh_market_downloads'))[0]!
+  assert.ok(String(dualBadge.props.className).includes('dsh_market_downloadsHot'))
   assert.equal(textOf(dualBadge), translate('downloads.weeklyCompact', { count: '5.8k' }))
   assert.equal(
     dualBadge.props['data-tooltip'],
@@ -1261,14 +1262,15 @@ test('MarketSection renders weekly download badges, tooltips, and downloads sort
     }),
   )
 
-  const npmOnlyBadge = findAll([initialCards.get('owner/npm-only')!], node => node.props.className === 'dsh_market_downloads')[0]!
+  const npmOnlyBadge = findAll([initialCards.get('owner/npm-only')!], node => String(node.props.className ?? '').includes('dsh_market_downloads'))[0]!
+  assert.ok(!String(npmOnlyBadge.props.className).includes('dsh_market_downloadsHot'))
   assert.equal(textOf(npmOnlyBadge), translate('downloads.weeklyCompact', { count: '320' }))
   assert.equal(
     npmOnlyBadge.props['data-tooltip'],
     translate('downloads.weeklyTooltipNpmOnly', { total: (320).toLocaleString() }),
   )
 
-  assert.equal(findAll([initialCards.get('owner/no-dl')!], node => node.props.className === 'dsh_market_downloads').length, 0)
+  assert.equal(findAll([initialCards.get('owner/no-dl')!], node => String(node.props.className ?? '').includes('dsh_market_downloads')).length, 0)
 
   // Switch sort to Weekly downloads.
   const sortTrigger = findAll(initialTree, node => node.type === 'button' && String(node.props['aria-label'] ?? '').startsWith(en['filter.sort']))[0]!
@@ -1351,4 +1353,203 @@ test('BatchUpdatePanel retry button uses current availableDetails rather than st
     targets: [currentStable],
     selfName: 'dsh-market-pro',
   })
+})
+
+test('MarketSection supports CatalogFilterPopover, Featured download sort, and InstalledCard WeeklyDownloadsBadge', async () => {
+  const { MarketSection } = await loadClientBundle(`
+    export { MarketSection } from './src/client/MarketSection.tsx'
+  `)
+  const translate = (key: SafeMarketLocaleKey, params?: Record<string, string>) => {
+    let text = en[key]
+    for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
+    return text
+  }
+  const compatPick = {
+    fullName: 'owner/compat-pick',
+    owner: 'owner',
+    name: 'compat-pick',
+    packageName: 'dsh-compat-pick',
+    url: 'https://github.com/owner/compat-pick',
+    description: 'Compatible pick with modest downloads',
+    stars: 80,
+    npmWeeklyDownloads: 420,
+    npmWeeklyDownloadsMirror: 120,
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: '2026-12-01',
+    defaultBranch: 'main',
+    category: 'tools',
+    categoryZh: '工具',
+    categoryEn: 'Tools',
+    installStatus: 'command' as const,
+  }
+  const hotPick = {
+    fullName: 'owner/hot-pick',
+    owner: 'owner',
+    name: 'hot-pick',
+    packageName: 'dsh-hot-pick',
+    url: 'https://github.com/owner/hot-pick',
+    description: 'Hot pick requiring newer DSH',
+    stars: 40,
+    npmWeeklyDownloads: 6400,
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: '2026-12-02',
+    defaultBranch: 'main',
+    category: 'agents',
+    categoryZh: '代理',
+    categoryEn: 'Agents',
+    installStatus: 'command' as const,
+    installInfo: {
+      mode: 'command' as const,
+      targets: [{ install: 'dsh-hot-pick@2.0.0', profile: 'web', note: '', dshEngine: '^2.0.0' }],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  }
+  const catalog: MarketCatalog = {
+    items: [compatPick, hotPick],
+    categories: [
+      { key: 'tools', zh: '工具', en: 'Tools', count: 1 },
+      { key: 'agents', zh: '代理', en: 'Agents', count: 1 },
+    ],
+    featured: {
+      titleZh: '精选',
+      titleEn: 'Featured',
+      updatedAt: '2026-12-08',
+      count: 2,
+      categories: [
+        { key: 'tools', zh: '工具', en: 'Tools', count: 1 },
+        { key: 'agents', zh: '代理', en: 'Agents', count: 1 },
+      ],
+      entries: [
+        { item: compatPick, reason: 'First in curated order' },
+        { item: hotPick, reason: 'Second in curated order, higher downloads' },
+      ],
+    },
+    fetchedAt: '2026-12-08T00:00:00.000Z',
+    refreshedAt: '2026-12-08T00:00:00.000Z',
+    scanned: 2,
+  }
+  const installedPackages = [{
+    packageName: 'dsh-compat-pick',
+    version: '1.0.0',
+    description: 'Installed compat pick',
+    repository: 'owner/compat-pick',
+    self: false,
+    inBox: false,
+    unregistered: false,
+    enabled: true,
+    entries: [],
+    error: '',
+    heldDown: false,
+  }]
+  const catalogResult = { catalog, stale: false, error: '' }
+  const directSnapshot = { phase: 'idle', spec: '', message: '', queue: [], pendingBuilds: [], recovering: false }
+  const renderer = createTestRenderer()
+  const element = createElement(MarketSection, {
+    useScope: (select: (snap: unknown) => unknown) => select({
+      value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false },
+      settingsReady: true,
+      profile: 'web',
+      version: '1.22.5',
+      dshVersion: '1.0.0',
+    }),
+    updateSettings: async () => ({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false }),
+    loadCatalog: async () => catalogResult,
+    peekCatalog: () => catalogResult,
+    listSkills: async () => ({ skills: [], complete: true, error: '' }),
+    skillsSession: { getSnapshot: () => 'ready', subscribe: () => () => {} },
+    canOpenFolder: async () => false,
+    openFolder: async () => {},
+    install: async () => ({ ok: true as const }),
+    installIntoNewWorkspace: async () => ({ ok: true as const }),
+    chooseWorkspace: async () => ({ ok: false as const, reason: 'cancelled' as const }),
+    workspaceReadiness: { getSnapshot: () => 'present' as const, subscribe: () => () => {} },
+    listInstalled: async () => ({ packages: installedPackages, profile: 'web', error: '' }),
+    setInstalledEnabled: async () => ({ packages: installedPackages, profile: 'web', error: '' }),
+    uninstallInstalled: async () => ({ packages: installedPackages, profile: 'web', error: '' }),
+    directInstaller: {
+      getSnapshot: () => directSnapshot,
+      subscribe: () => () => {},
+      start: async () => {},
+      approve: async () => {},
+      cancel: async () => {},
+      retry: async () => {},
+      recover: async () => {},
+      reset: () => {},
+    },
+    close: () => {},
+    t: translate,
+    english: true,
+  })
+
+  const slugsOf = (tree: ReturnType<typeof renderer.render>) =>
+    findAll(tree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_catalogCard'))
+      .map(card => findAll([card], node => node.props.className === 'dsh_market_packageName')[0]!.props.title)
+
+  const initialTree = renderer.render(element)
+  renderer.flushEffects()
+  await new Promise(resolve => setImmediate(resolve))
+  // Featured tab starts in Curated (editorial) order.
+  assert.deepEqual(slugsOf(initialTree), ['dsh-compat-pick', 'dsh-hot-pick'])
+
+  // Switch Featured sort to Weekly downloads.
+  const sortTrigger = findAll(initialTree, node => node.type === 'button' && String(node.props['aria-label'] ?? '').startsWith(en['filter.sort']))[0]!
+  sortTrigger.props.onClick()
+  const openedSortTree = renderer.render(element)
+  const dlOption = findAll(openedSortTree, node => node.type === 'button' && node.props.role === 'menuitem' && textOf(node) === en['filter.sort.downloads'])[0]!
+  dlOption.props.onClick()
+  const sortedTree = renderer.render(element)
+  assert.deepEqual(slugsOf(sortedTree), ['dsh-hot-pick', 'dsh-compat-pick'])
+
+  // Open CatalogFilterPopover, verify compatibility tooltip, toggle compatibleOnly, and select a category.
+  const filterTrigger = findAll(sortedTree, node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]!
+  filterTrigger.props.onClick()
+  const openFilterTree = renderer.render(element)
+  const compatRow = findAll(openFilterTree, node => String(node.props.className ?? '').includes('dsh_market_filterCompatRow'))[0]!
+  assert.equal(compatRow.props['data-tooltip'], translate('filter.compatibleOnlyHint', { version: '1.0.0' }))
+  const compatSwitch = findAll([compatRow], node => node.type === 'input' && node.props.role === 'switch')[0]!
+  compatSwitch.props.onChange(true)
+  const compatTree = renderer.render(element)
+  assert.deepEqual(slugsOf(compatTree), ['dsh-compat-pick'])
+  const badgeAfterCompat = findAll(compatTree, node => node.props.className === 'dsh_market_filterBadge')[0]!
+  assert.equal(textOf(badgeAfterCompat), '1')
+
+  // Select category 'tools' -> updates badge count to 2 and closes the popover.
+  const toolsOption = findAll(compatTree, node => node.type === 'button' && node.props.role === 'radio' && textOf(node).startsWith('Tools'))[0]!
+  toolsOption.props.onClick()
+  const catClosedTree = renderer.render(element)
+  assert.equal(findAll(catClosedTree, node => node.props.role === 'dialog').length, 0)
+  const badgeAfterCat = findAll(catClosedTree, node => node.props.className === 'dsh_market_filterBadge')[0]!
+  assert.equal(textOf(badgeAfterCat), '2')
+
+  // Reopen and click Reset -> restores both featured items and removes active badge.
+  findAll(catClosedTree, node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]!.props.onClick()
+  const reopenedTree = renderer.render(element)
+  const resetBtn = findAll(reopenedTree, node => node.type === 'button' && node.props.className === 'dsh_market_filterResetBtn')[0]!
+  resetBtn.props.onClick()
+  const resetTree = renderer.render(element)
+  assert.deepEqual(slugsOf(resetTree), ['dsh-hot-pick', 'dsh-compat-pick'])
+  assert.equal(findAll(resetTree, node => node.props.className === 'dsh_market_filterBadge').length, 0)
+
+  // Switch to Installed tab and verify WeeklyDownloadsBadge renders on InstalledCard.
+  const installedChip = findAll(resetTree, node => node.type === 'button' && String(node.props.className ?? '').includes('dsh_market_scopeButton') && textOf(node).startsWith(en['installed.chip']))[0]!
+  installedChip.props.onClick()
+  renderer.render(element)
+  renderer.flushEffects()
+  await new Promise(resolve => setImmediate(resolve))
+  const installedTree = renderer.render(element)
+  const installedBadge = findAll(installedTree, node => String(node.props.className ?? '').includes('dsh_market_downloads'))[0]!
+  assert.equal(textOf(installedBadge), translate('downloads.weeklyCompact', { count: '420' }))
+  assert.equal(
+    installedBadge.props['data-tooltip'],
+    translate('downloads.weeklyTooltipBreakdown', {
+      total: (420).toLocaleString(),
+      npm: (300).toLocaleString(),
+      mirror: (120).toLocaleString(),
+    }),
+  )
 })

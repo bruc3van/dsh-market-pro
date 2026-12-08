@@ -59,7 +59,7 @@ export function buildMarketSkillContent(profile: string): string {
     `- For synonyms and bilingual terms use \`queries[]\` with short atomic keywords (e.g. \`["feishu", "lark", "飞书"]\`), because a single \`query\` ANDs its words: up to ${MAX_AI_QUERIES} for \`${MARKET_TOOL_NAME}\`, ${MAX_AI_MCP_QUERIES} for \`${MCP_TOOL_NAME}\`, ${MAX_AI_SKILL_QUERIES} for \`${SKILLS_TOOL_NAME}\`.`,
     '- Batch `detail` (`targets` / `ids`) for the finalists before recommending prerequisites or installing.',
     '- After any action, follow the returned `outcome` / `status` and the `<tool_guidance>` block; they describe the exact next step, so they are not repeated here.',
-    '- Recommend 2–4 best-fit candidates, skipping what is already installed or configured. For each: name and package/repo/id (GitHub URL is `https://github.com/<fullName>` when `url` is omitted); why it fits and how it differs; signals (curated/official badge, stars or installs, last push — flag stale or archived — or MCP transport/runtime); install path and prerequisites, including whether a credential is needed. Then ask the user to confirm.',
+    '- Recommend 2–4 best-fit candidates, skipping what is already installed or configured. For each: name and package/repo/id (GitHub URL is `https://github.com/<fullName>` when `url` is omitted); why it fits and how it differs; signals (prioritize weekly npm + npmmirror downloads `npmWeeklyDownloads` over raw GitHub stars, plus curated/official badge, direct-install & compatibility, last push — flag stale, archived, or high-star zero-download/manual-only repos — or MCP transport/runtime); install path and prerequisites, including whether a credential is needed. Then ask the user to confirm.',
     '',
     '## Routing',
     '',

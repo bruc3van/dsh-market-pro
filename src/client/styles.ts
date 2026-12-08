@@ -847,8 +847,7 @@ export const cssText = `
 .dsh_market_pluginSearch > .dsh_market_search,
 .dsh_market_search.dsh_market_skillSearch,
 .dsh_market_category .dsh_market_modeTrigger,
-.dsh_market_sort .dsh_market_modeTrigger,
-.dsh_market_compatToggle { height: 36px; }
+.dsh_market_sort .dsh_market_modeTrigger { height: 36px; }
 .dsh_market_scope {
   /* The host SegmentedControl's track: hover-fill track, 4px inset, R12 outside, R8 segments. */
   display: inline-flex; flex: none; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md);
@@ -872,36 +871,93 @@ export const cssText = `
   display: flex; flex: 0 1 auto; align-items: center; gap: 8px; min-width: 0; max-width: 100%;
   font-size: 12px; color: var(--dsw-alias-label-secondary);
 }
-.dsh_market_category .dsh_market_modeTrigger { width: auto; min-width: 104px; max-width: 164px; padding: 0 10px 0 12px; }
+.dsh_market_category .dsh_market_modeTrigger { width: auto; min-width: 82px; max-width: 164px; padding: 0 10px 0 12px; }
 .dsh_market_sort .dsh_market_modeTrigger { min-width: 96px; max-width: 152px; padding: 0 10px 0 12px; }
-.dsh_market_compatToggle {
-  box-sizing: border-box; display: inline-flex; flex: none; align-items: center; gap: 5px;
-  height: 36px; padding: 0 10px; border: 0; border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary);
-  font: inherit; font-size: 13px; line-height: 20px; font-weight: 500; white-space: nowrap; cursor: pointer;
+.dsh_market_filterPopover { position: relative; }
+.dsh_market_filterTriggerIcon {
+  flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor;
+  stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh_market_filterTriggerActive {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
 }
 @media (hover: hover) {
-  .dsh_market_compatToggle:hover {
-    background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary);
+  .dsh_market_modeTrigger.dsh_market_filterTriggerActive:hover {
+    background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
   }
 }
-.dsh_market_compatToggle:focus-visible {
+.dsh_market_filterTriggerActive .dsh_market_filterTriggerIcon { color: var(--dsw-alias-state-business-primary); }
+.dsh_market_filterBadge {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; corner-shape: round;
+  background: var(--dsw-alias-state-business-primary); color: var(--dsw-alias-label-primary-foreground);
+  font-size: 11px; line-height: 1; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.dsh_market_filterPanel {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40;
+  width: 268px; max-width: calc(100vw - 32px); padding: 8px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-1));
+  box-shadow: var(--dsw-elevation-panel);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.dsh_market_filterPanelHead {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 2px 6px 4px;
+}
+.dsh_market_filterPanelTitle {
+  font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-tertiary);
+}
+.dsh_market_filterResetBtn {
+  border: 0; background: transparent; padding: 2px 6px; border-radius: var(--dsw-radius-xs);
+  font: inherit; font-size: 11px; font-weight: 500; cursor: pointer;
+  color: var(--dsw-alias-state-business-primary);
+}
+@media (hover: hover) {
+  .dsh_market_filterResetBtn:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.dsh_market_filterResetBtn:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px;
 }
-.dsh_market_compatToggle[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, var(--dsw-alias-bg-module-platform));
-  color: var(--dsw-alias-state-business-primary);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-state-business-primary) 38%, transparent);
+.dsh_market_filterCompatRow {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 6px 8px; border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-module-platform));
+}
+.dsh_market_filterCompatLabel {
+  font-size: 12.5px; font-weight: 500; color: var(--dsw-alias-label-primary);
+}
+.dsh_market_filterDivider {
+  height: 1px; margin: 2px 4px; background: var(--dsw-alias-border-l2);
+}
+.dsh_market_filterCatList {
+  display: flex; flex-direction: column; gap: 1px;
+  max-height: 260px; overflow-y: auto; overscroll-behavior: contain;
+}
+.dsh_market_filterCatItem {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  width: 100%; border: 0; background: transparent; padding: 6px 8px;
+  border-radius: var(--dsw-radius-sm); cursor: pointer; text-align: left;
+  font: inherit; font-size: 12.5px; line-height: 18px; color: var(--dsw-alias-label-primary);
 }
 @media (hover: hover) {
-  .dsh_market_compatToggle[aria-pressed="true"]:hover {
-    background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, var(--dsw-alias-bg-module-platform));
-    color: var(--dsw-alias-state-business-primary);
-  }
+  .dsh_market_filterCatItem:hover { background: var(--dsw-alias-interactive-bg-hover); }
 }
-.dsh_market_compatToggleIcon {
-  flex: none; width: 14px; height: 14px; fill: none; stroke: currentColor;
-  stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
+.dsh_market_filterCatItem:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: -2px;
+}
+.dsh_market_filterCatItem[aria-checked="true"] {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary); font-weight: 500;
+}
+.dsh_market_filterCatItemCount {
+  flex: none; font-size: 11px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums;
+}
+.dsh_market_filterCatItem[aria-checked="true"] .dsh_market_filterCatItemCount {
+  color: var(--dsw-alias-state-business-primary);
 }
 .dsh_market_selectLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dsh_market_optionRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
@@ -1380,6 +1436,10 @@ export const cssText = `
   font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums;
   background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary);
   cursor: default;
+}
+.dsh_market_downloadsHot {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary);
 }
 .dsh_market_name {
   flex: 1;
@@ -2231,7 +2291,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   .dsh_market_sort { flex: 1 1 0; min-width: 0; }
   .dsh_market_category .dsh_market_modeTrigger,
   .dsh_market_sort .dsh_market_modeTrigger { width: 100%; min-width: 0; max-width: none; padding: 0 12px; }
-  .dsh_market_compatToggle { flex: 0 0 auto; }
+  .dsh_market_filterPanel { left: 0; right: auto; }
   .dsh_market_batchUpdateButton,
   .dsh_market_batchUninstallButton { flex: 1 1 auto; }
   .dsh_market_scroll { scrollbar-gutter: auto; padding-right: 0; }
@@ -2521,7 +2581,6 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   .dsh_market_search.dsh_market_skillSearch,
   .dsh_market_category .dsh_market_modeTrigger,
   .dsh_market_sort .dsh_market_modeTrigger,
-  .dsh_market_compatToggle,
   .dsh_market_dirCreateForm .dsh_market_search { height: 38px; }
   .dsh_market_dirRow { min-height: 42px; }
   .dsh_market_scopeButton { height: 32px; }

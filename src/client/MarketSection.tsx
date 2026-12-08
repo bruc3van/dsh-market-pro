@@ -1,4 +1,4 @@
-import { IconInfoOutlineRegular, Menu, Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconChevronDownOutlineRegular, IconInfoOutlineRegular, Menu, Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { MarketButton } from './MarketButton.tsx'
 import { MarketDescription } from './MarketDescription.tsx'
 import type { DirectInstaller } from './directInstall.ts'
@@ -63,7 +63,7 @@ import { FEATURED_CATEGORY, PACKAGE_NAME, SUBSCRIPTION_CATEGORY, isSafeVersion }
 import type { MarketLocale } from './copy.ts'
 import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
 import {
-  INSTALLED_FILTER, LAST_MONTH_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortMarketRows, starCount, stateOf, type MarketSort,
+  INSTALLED_FILTER, LAST_MONTH_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
 } from './rows.ts'
 import { SkillsView } from './SkillsView.tsx'
 import type { FeaturedSkill } from '../skillsFeatured.ts'
@@ -490,6 +490,156 @@ function UninstallProgressFooter({ t, name, onRefresh }: {
   )
 }
 
+function CatalogFilterPopover({
+  t,
+  scope,
+  onSelectCategory,
+  categories,
+  dshVersion,
+  compatibleOnly,
+  onToggleCompatibleOnly,
+}: {
+  t: MarketLocale
+  scope: string
+  onSelectCategory: (next: string) => void
+  categories: readonly { readonly value: string; readonly label: string; readonly count?: number }[]
+  dshVersion?: string
+  compatibleOnly: boolean
+  onToggleCompatibleOnly: (next: boolean) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const activeCount = (scope !== '' ? 1 : 0) + (dshVersion !== undefined && compatibleOnly ? 1 : 0)
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return
+    const onPointerDown = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setOpen(false)
+        triggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  const selectedCategory = scope !== '' ? categories.find(c => c.value === scope) : undefined
+  const triggerLabel = selectedCategory !== undefined && !(dshVersion !== undefined && compatibleOnly)
+    ? selectedCategory.label
+    : t('filter.button')
+
+  return (
+    <div className="dsh_market_category dsh_market_filterPopover" ref={rootRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={activeCount > 0 ? 'dsh_market_modeTrigger dsh_market_filterTriggerActive' : 'dsh_market_modeTrigger'}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={activeCount > 0 ? `${t('filter.button')} (${String(activeCount)})` : t('filter.button')}
+        onClick={() => setOpen(current => !current)}
+      >
+        <svg className="dsh_market_filterTriggerIcon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 6h16M7 12h10M10 18h4" />
+        </svg>
+        <span className="dsh_market_selectLabel">{triggerLabel}</span>
+        {activeCount > 0 && <span className="dsh_market_filterBadge">{activeCount}</span>}
+        <IconChevronDownOutlineRegular size={14} className="dsh_market_modeChevron" />
+      </button>
+      {open && (
+        <div className="dsh_market_filterPanel" role="dialog" aria-label={t('filter.button')}>
+          <div className="dsh_market_filterPanelHead">
+            <span className="dsh_market_filterPanelTitle">{t('filter.button')}</span>
+            {activeCount > 0 && (
+              <button
+                type="button"
+                className="dsh_market_filterResetBtn"
+                onClick={() => {
+                  onSelectCategory('')
+                  if (compatibleOnly) onToggleCompatibleOnly(false)
+                }}
+              >
+                {t('filter.reset')}
+              </button>
+            )}
+          </div>
+          {dshVersion !== undefined && (
+            <Tooltip label={t('filter.compatibleOnlyHint', { version: dshVersion })} side="top" portal maxWidth={260}>
+              <div className="dsh_market_filterCompatRow">
+                <span className="dsh_market_filterCompatLabel">{t('filter.compatibleOnly')}</span>
+                <Switch
+                  checked={compatibleOnly}
+                  label={t('filter.compatibleOnlyHint', { version: dshVersion })}
+                  onChange={onToggleCompatibleOnly}
+                />
+              </div>
+            </Tooltip>
+          )}
+          {dshVersion !== undefined && categories.length > 0 && <div className="dsh_market_filterDivider" />}
+          {categories.length > 0 && (
+            <div className="dsh_market_filterCatList" role="radiogroup" aria-label={t('filter.category')}>
+              {categories.map(option => (
+                <button
+                  key={option.value || '__all__'}
+                  type="button"
+                  role="radio"
+                  aria-checked={scope === option.value}
+                  className="dsh_market_filterCatItem"
+                  onClick={() => {
+                    onSelectCategory(option.value)
+                    setOpen(false)
+                  }}
+                >
+                  <span>{option.label}</span>
+                  {option.count !== undefined && (
+                    <span className="dsh_market_filterCatItemCount">{option.count}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function WeeklyDownloadsBadge({ downloads, mirror, t }: {
+  downloads: number | undefined
+  mirror: number | undefined
+  t: MarketLocale
+}) {
+  if (typeof downloads !== 'number' || !Number.isFinite(downloads) || downloads <= 0) return null
+  const safeMirror = typeof mirror === 'number' && Number.isFinite(mirror)
+    ? Math.min(downloads, Math.max(0, mirror))
+    : undefined
+  const label = safeMirror !== undefined
+    ? t('downloads.weeklyTooltipBreakdown', {
+      total: downloads.toLocaleString(),
+      npm: Math.max(0, downloads - safeMirror).toLocaleString(),
+      mirror: safeMirror.toLocaleString(),
+    })
+    : t('downloads.weeklyTooltipNpmOnly', {
+      total: downloads.toLocaleString(),
+    })
+  return (
+    <Tooltip label={label} side="top" portal maxWidth={300}>
+      <span className={downloads >= 1_000 ? 'dsh_market_downloads dsh_market_downloadsHot' : 'dsh_market_downloads'}>
+        {t('downloads.weeklyCompact', { count: formatCompactCount(downloads) })}
+      </span>
+    </Tooltip>
+  )
+}
+
 /**
  * One installed package, in the same card the catalog rows use — so the grid
  * stays one grid and the eye does not have to re-learn the layout when the
@@ -555,6 +705,7 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
       </div>
       <div className="dsh_market_meta dsh_market_skillBadges">
         {categoryLabel !== '' && <span className="dsh_market_categoryTag">{categoryLabel}</span>}
+        <WeeklyDownloadsBadge downloads={matched?.npmWeeklyDownloads} mirror={matched?.npmWeeklyDownloadsMirror} t={t} />
         {item.version !== '' && <span className="dsh_market_categoryTag">{`v${item.version}`}</span>}
         {item.self && <span className="dsh_market_categoryTag">{t('installed.self')}</span>}
         {item.inBox && (
@@ -1380,6 +1531,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const [filterCategory, setFilterCategory] = useState('')
   const [compatibleOnly, setCompatibleOnly] = useState(false)
   const [sort, setSort] = useState<MarketSort>('active')
+  const [featuredSort, setFeaturedSort] = useState<FeaturedSort>('editorial')
   const [page, setPage] = useState(0)
   const [featuredShuffleSeed] = useState(() => nextFeaturedShuffleSeed())
   const resultsRef = useRef<HTMLDivElement>(null)
@@ -1583,7 +1735,10 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const shown = useMemo<readonly { item: MarketPlugin; reason?: string }[]>(() => catalog === null || installedSelected || officialSelected
     ? []
     : featuredSelected
-      ? featuredRows(orderedFeatured, needle, english, scope, { compatibleOnly: compatFilterActive, dshVersion })
+      ? sortFeaturedEntries(
+        featuredRows(orderedFeatured, needle, english, scope, { compatibleOnly: compatFilterActive, dshVersion }),
+        featuredSort,
+      )
       : lastMonthSelected
         ? sortMarketRows(
           lastMonthWindow.items.filter(item =>
@@ -1596,7 +1751,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
           matches(item, needle, scope, english) && (!compatFilterActive || isCompatibleCatalogItem(item, dshVersion))),
         sort,
         catalog.fetchedAt,
-      ).map(item => ({ item })), [catalog, orderedFeatured, installedSelected, officialSelected, featuredSelected, lastMonthSelected, lastMonthWindow.items, needle, english, scope, sort, compatFilterActive, dshVersion])
+      ).map(item => ({ item })), [catalog, orderedFeatured, installedSelected, officialSelected, featuredSelected, featuredSort, lastMonthSelected, lastMonthWindow.items, needle, english, scope, sort, compatFilterActive, dshVersion])
   const allMatchCount = useMemo(() => {
     if (catalog === null || installedSelected || officialSelected || shown.length > 0) return 0
     if (!featuredSelected && !lastMonthSelected && scope === '') return 0
@@ -1612,7 +1767,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   useEffect(() => {
     setPage(0)
     scrollResultsToTop()
-  }, [catalog, category, filterCategory, compatFilterActive, sort, query, english, featuredRandomEnabled])
+  }, [catalog, category, filterCategory, compatFilterActive, sort, featuredSort, query, english, featuredRandomEnabled])
 
   const canRefresh = snapshot.settingsReady && (enabled || installedSelected || officialSelected)
   const installedRefreshing = installed.state.status === 'loading'
@@ -1870,36 +2025,35 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 {t('installed.batchUninstall')}
               </MarketButton>
             )}
-            {!installedSelected && !officialSelected && filterCategories.length > 0 && <MarketSelector
-              value={scope} onChange={setFilterCategory} label={t('filter.category')} className="dsh_market_category"
-              options={[{ value: '', label: t('filter.allCategories') }, ...filterCategories
-                .map(entry => ({
-                  value: entry.key,
-                  label: english ? entry.en : entry.zh,
-                  count: compatFilterActive ? (compatibleCategoryCounts.get(entry.key) ?? 0) : entry.count,
-                }))]} />}
-            {!installedSelected && !officialSelected && catalog !== null && dshVersion !== undefined && (
-              <Tooltip label={t('filter.compatibleOnlyHint', { version: dshVersion })} side="top" portal maxWidth={260}>
-                <button
-                  type="button"
-                  className="dsh_market_compatToggle"
-                  aria-pressed={compatibleOnly}
-                  onClick={() => setCompatibleOnly(current => !current)}
-                >
-                  <svg className="dsh_market_compatToggleIcon" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M12 3 4 6.5v5.2c0 4.6 3.4 8.8 8 9.8 4.6-1 8-5.2 8-9.8V6.5L12 3Z" />
-                    <path d="m9 12.2 2.1 2.1 4-4.2" />
-                  </svg>
-                  {t('filter.compatibleOnly')}
-                </button>
-              </Tooltip>
+            {!installedSelected && !officialSelected && catalog !== null && (filterCategories.length > 0 || dshVersion !== undefined) && (
+              <CatalogFilterPopover
+                t={t}
+                scope={scope}
+                onSelectCategory={setFilterCategory}
+                categories={filterCategories.length > 0
+                  ? [{ value: '', label: t('filter.allCategories') }, ...filterCategories.map(entry => ({
+                    value: entry.key,
+                    label: english ? entry.en : entry.zh,
+                    count: compatFilterActive ? (compatibleCategoryCounts.get(entry.key) ?? 0) : entry.count,
+                  }))]
+                  : []}
+                dshVersion={dshVersion}
+                compatibleOnly={compatibleOnly}
+                onToggleCompatibleOnly={setCompatibleOnly}
+              />
             )}
+            {featuredSelected && catalog !== null && <MarketSelector
+              value={featuredSort} onChange={setFeaturedSort} label={t('filter.sort')} className="dsh_market_sort"
+              options={[
+                { value: 'editorial', label: t('filter.sort.editorial') },
+                { value: 'downloads', label: t('filter.sort.downloads') },
+              ]} />}
             {(allSelected || lastMonthSelected) && catalog !== null && <MarketSelector
               value={sort} onChange={setSort} label={t('filter.sort')} className="dsh_market_sort"
               options={[
                 { value: 'active', label: t('filter.sort.active') },
-                { value: 'stars', label: t('filter.sort.stars') },
                 { value: 'downloads', label: t('filter.sort.downloads') },
+                { value: 'stars', label: t('filter.sort.stars') },
                 { value: 'updated', label: t('filter.sort.updated') },
               ]} />}
           </div>
@@ -2119,28 +2273,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 </div>
                 <p className="dsh_market_meta">
                   <span className="dsh_market_categoryTag">{english ? item.categoryEn : item.categoryZh}</span>
-                  {item.npmWeeklyDownloads !== undefined && item.npmWeeklyDownloads > 0 && (
-                    <Tooltip
-                      label={
-                        item.npmWeeklyDownloadsMirror !== undefined
-                          ? t('downloads.weeklyTooltipBreakdown', {
-                            total: item.npmWeeklyDownloads.toLocaleString(),
-                            npm: Math.max(0, item.npmWeeklyDownloads - item.npmWeeklyDownloadsMirror).toLocaleString(),
-                            mirror: item.npmWeeklyDownloadsMirror.toLocaleString(),
-                          })
-                          : t('downloads.weeklyTooltipNpmOnly', {
-                            total: item.npmWeeklyDownloads.toLocaleString(),
-                          })
-                      }
-                      side="top"
-                      portal
-                      maxWidth={300}
-                    >
-                      <span className="dsh_market_downloads">
-                        {t('downloads.weeklyCompact', { count: formatCompactCount(item.npmWeeklyDownloads) })}
-                      </span>
-                    </Tooltip>
-                  )}
+                  <WeeklyDownloadsBadge downloads={item.npmWeeklyDownloads} mirror={item.npmWeeklyDownloadsMirror} t={t} />
                   {compatIssue !== undefined && (
                     <Tooltip label={formatPreInstallCompatText(compatIssue, t)} side="top" portal maxWidth={300}>
                       <span className="dsh_market_compatBadge">

@@ -87,7 +87,7 @@ const toolArgsSchema = z.object({
   excludeInstalled: z.boolean().optional(),
   includeArchived: z.boolean().optional(),
   lang: z.enum(['zh', 'en']).optional(),
-  sort: z.enum(['relevance', 'active', 'stars', 'updated']).optional(),
+  sort: z.enum(['relevance', 'active', 'downloads', 'stars', 'updated']).optional(),
   offset: z.number().int().min(0).optional(),
   limit: z.number().int().min(1).max(MAX_AI_LIMIT).optional(),
 }).superRefine((value, ctx) => {
@@ -1064,8 +1064,8 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         },
         sort: {
           type: 'string',
-          enum: ['relevance', 'active', 'stars', 'updated'],
-          description: 'Sort order (default relevance with query, else active).',
+          enum: ['relevance', 'active', 'downloads', 'stars', 'updated'],
+          description: 'Sort order (default relevance with query, else active; use downloads for weekly npm + npmmirror usage).',
         },
         offset: {
           type: 'integer',

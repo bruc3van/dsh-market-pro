@@ -49,9 +49,12 @@ export function installedReviewCardKey(packageName: string): string {
 /** Sort order for the All catalog view. */
 export type MarketSort = 'active' | 'stars' | 'downloads' | 'updated'
 
+/** Sort order for the Featured view. */
+export type FeaturedSort = 'editorial' | 'downloads'
+
 const DAY_MS = 86_400_000
-const ACTIVE_DECAY_DAYS = 30
-const ACTIVE_DECAY_EXPONENT = 1.5
+const ACTIVE_DECAY_DAYS = 45
+const ACTIVE_DECAY_EXPONENT = 1.2
 const ISO_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/
 
 function daysInMonth(year: number, month: number): number {
@@ -61,6 +64,10 @@ function daysInMonth(year: number, month: number): number {
 
 function safeStars(stars: number): number {
   return Number.isFinite(stars) && stars > 0 ? stars : 0
+}
+
+function safeWeeklyDownloads(downloads: number | undefined): number {
+  return typeof downloads === 'number' && Number.isFinite(downloads) && downloads > 0 ? downloads : 0
 }
 
 function parseDayMs(value: string): number {
@@ -172,14 +179,40 @@ function compareDesc(a: string, b: string): number {
   return a === b ? 0 : b > a ? 1 : -1
 }
 
-/** Combine repository stars with update recency, sinking archived or disabled repositories. */
+/**
+ * Combine weekly npm + npmmirror downloads (primary signal) with repository stars
+ * and update recency, preserving a Star-only fallback for Git-only plugins and
+ * sinking archived or disabled repositories.
+ */
 export function activeHeatScore(item: MarketPlugin, referenceMs: number): number {
+  const downloads = safeWeeklyDownloads(item.npmWeeklyDownloads)
   const stars = safeStars(item.stars)
-  if (item.archived || item.disabled || stars === 0 || !Number.isFinite(referenceMs)) return 0
+  if (item.archived || item.disabled || (downloads === 0 && stars === 0) || !Number.isFinite(referenceMs)) return 0
   const pushedMs = parseDayMs(item.pushedAt)
   if (!Number.isFinite(pushedMs)) return 0
+  const starFallback = Math.log10(1 + stars) * 18
+  const base = downloads > 0
+    ? Math.max(Math.log10(1 + downloads) * 40 + Math.log10(1 + stars) * 10, starFallback)
+    : starFallback
   const ageDays = Math.max(0, (referenceMs - pushedMs) / DAY_MS)
-  return stars / ((1 + ageDays / ACTIVE_DECAY_DAYS) ** ACTIVE_DECAY_EXPONENT)
+  return base / ((1 + ageDays / ACTIVE_DECAY_DAYS) ** ACTIVE_DECAY_EXPONENT)
+}
+
+function featuredTieKey(item: MarketPlugin): string {
+  return item.packageName ? `${item.fullName}\0${item.packageName}` : item.fullName
+}
+
+/** Sort featured entries either in editorial order or by weekly downloads descending. */
+export function sortFeaturedEntries(
+  entries: readonly MarketFeaturedEntry[],
+  sort: FeaturedSort,
+): readonly MarketFeaturedEntry[] {
+  if (sort !== 'downloads' || entries.length <= 1) return entries
+  return [...entries].sort((a, b) =>
+    safeWeeklyDownloads(b.item.npmWeeklyDownloads) - safeWeeklyDownloads(a.item.npmWeeklyDownloads)
+    || safeStars(b.item.stars) - safeStars(a.item.stars)
+    || compareDesc(pushedDayOf(a.item.pushedAt), pushedDayOf(b.item.pushedAt))
+    || featuredTieKey(a.item).localeCompare(featuredTieKey(b.item)))
 }
 
 /** Sort rows for the All catalog view by active popularity, stars, weekly downloads, or update date. */
@@ -198,9 +231,7 @@ export function sortMarketRows(items: readonly MarketPlugin[], sort: MarketSort,
     return items
       .map(item => ({
         item,
-        downloads: typeof item.npmWeeklyDownloads === 'number' && Number.isFinite(item.npmWeeklyDownloads) && item.npmWeeklyDownloads > 0
-          ? item.npmWeeklyDownloads
-          : 0,
+        downloads: safeWeeklyDownloads(item.npmWeeklyDownloads),
         stars: safeStars(item.stars),
         day: pushedDayOf(item.pushedAt),
       }))
@@ -227,12 +258,14 @@ export function sortMarketRows(items: readonly MarketPlugin[], sort: MarketSort,
       item,
       inactive: item.archived || item.disabled ? 1 : 0,
       score: activeHeatScore(item, referenceMs),
+      downloads: safeWeeklyDownloads(item.npmWeeklyDownloads),
       day: pushedDayOf(item.pushedAt),
       stars: safeStars(item.stars),
     }))
     .sort((a, b) =>
       a.inactive - b.inactive
       || b.score - a.score
+      || b.downloads - a.downloads
       || compareDesc(a.day, b.day)
       || b.stars - a.stars
       || a.item.fullName.localeCompare(b.item.fullName))

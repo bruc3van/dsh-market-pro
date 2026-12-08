@@ -36,6 +36,7 @@ import {
   pageOf,
   previousCalendarMonth,
   shuffleFeaturedEntries,
+  sortFeaturedEntries,
   sortMarketRows,
   starCount,
   stateOf,
@@ -503,7 +504,11 @@ test('isCompatibleCatalogItem, featuredRows, and allCatalogMatchCount exclude ho
   assert.equal(allCatalogMatchCount(items, picks, '', false, { compatibleOnly: true, dshVersion: host }), 3)
   assert.equal(allCatalogMatchCount(items, picks, '插件', false, { compatibleOnly: true, dshVersion: host }), 3)
   assert.equal(allCatalogMatchCount(items, picks, '高版本', false, { compatibleOnly: true, dshVersion: host }), 0)
-  assert.match(cssText, /\.dsh_market_compatToggle\[aria-pressed="true"\]/)
+  assert.match(cssText, /\.dsh_market_filterTriggerActive/)
+  assert.match(cssText, /\.dsh_market_modeTrigger\.dsh_market_filterTriggerActive:hover/)
+  assert.match(cssText, /\.dsh_market_filterPanel\s*\{/)
+  assert.match(cssText, /@container\s*\(max-width:\s*560px\)[\s\S]*?\.dsh_market_filterPanel\s*\{\s*left:\s*0;\s*right:\s*auto;\s*\}/)
+  assert.doesNotMatch(cssText, /\.dsh_market_compatToggle/)
 })
 
 test('sortMarketRows orders All rows by active heat, stars, or update date', () => {
@@ -523,7 +528,26 @@ test('sortMarketRows orders All rows by active heat, stars, or update date', () 
   assert.equal(activeHeatScore(disabledGiant, Date.UTC(2026, 10, 19)), 0)
   assert.deepEqual(
     sortMarketRows(rows, 'active', ref).map(item => item.fullName),
-    ['a/fresh-hot', 'b/stale-giant', 'e/today-small', 'f/today-zero', 'g/no-date', 'c/archived-giant', 'd/disabled-giant'],
+    ['a/fresh-hot', 'e/today-small', 'b/stale-giant', 'f/today-zero', 'g/no-date', 'c/archived-giant', 'd/disabled-giant'],
+  )
+
+  // Weekly downloads outweigh raw GitHub stars in active heat and never penalize small positive downloads.
+  const highDlSmallStar = plugin({ fullName: 'x/high-dl', stars: 120, npmWeeklyDownloads: 15_000, pushedAt: '2026-11-18' })
+  const hugeStarLowDl = plugin({ fullName: 'y/huge-star', stars: 50_000, npmWeeklyDownloads: 30, pushedAt: '2026-11-18' })
+  assert.ok(activeHeatScore(highDlSmallStar, Date.UTC(2026, 10, 19)) > activeHeatScore(hugeStarLowDl, Date.UTC(2026, 10, 19)))
+
+  const hugeStarZeroDl = plugin({ fullName: 'y/huge-zero', stars: 10_000, pushedAt: '2026-11-18' })
+  const hugeStarOneDl = plugin({ fullName: 'y/huge-one', stars: 10_000, npmWeeklyDownloads: 1, pushedAt: '2026-11-18' })
+  const hugeStarFiveDl = plugin({ fullName: 'y/huge-five', stars: 10_000, npmWeeklyDownloads: 5, pushedAt: '2026-11-18' })
+  assert.ok(activeHeatScore(hugeStarOneDl, Date.UTC(2026, 10, 19)) >= activeHeatScore(hugeStarZeroDl, Date.UTC(2026, 10, 19)))
+  assert.ok(activeHeatScore(hugeStarFiveDl, Date.UTC(2026, 10, 19)) >= activeHeatScore(hugeStarZeroDl, Date.UTC(2026, 10, 19)))
+
+  // Zero-heat ties (e.g. missing dates or archived rows) break on weekly downloads before date/stars.
+  const noDateHighDl = plugin({ fullName: 'z/no-date-dl', stars: 10, npmWeeklyDownloads: 400, pushedAt: '' })
+  const noDateHighStar = plugin({ fullName: 'a/no-date-star', stars: 5000, pushedAt: '' })
+  assert.deepEqual(
+    sortMarketRows([noDateHighStar, noDateHighDl], 'active', ref).map(item => item.fullName),
+    ['z/no-date-dl', 'a/no-date-star'],
   )
 
   // Stars breaks ties by latest update day.
@@ -546,6 +570,24 @@ test('sortMarketRows orders All rows by active heat, stars, or update date', () 
 
   // Input order is not mutated.
   assert.equal(rows[0], staleGiant)
+})
+
+test('sortFeaturedEntries preserves editorial order or sorts by weekly downloads with deterministic tie-breakers', () => {
+  const entries = [
+    { item: plugin({ fullName: 'mono/repo', packageName: '@mono/b', stars: 300, npmWeeklyDownloads: 500, pushedAt: '2026-11-01' }), reason: 'B' },
+    { item: plugin({ fullName: 'mono/repo', packageName: '@mono/a', stars: 300, npmWeeklyDownloads: 500, pushedAt: '2026-11-01' }), reason: 'A' },
+    { item: plugin({ fullName: 'acme/newer-tie', stars: 300, npmWeeklyDownloads: 500, pushedAt: '2026-11-15' }), reason: 'Newer' },
+    { item: plugin({ fullName: 'acme/top-dl', stars: 10, npmWeeklyDownloads: 1200, pushedAt: '2026-10-01' }), reason: 'Top' },
+    { item: plugin({ fullName: 'acme/no-dl', stars: 9000, pushedAt: '2026-11-18' }), reason: 'Stars' },
+  ]
+  assert.deepEqual(
+    sortFeaturedEntries(entries, 'editorial').map(e => e.item.packageName ?? e.item.fullName),
+    ['@mono/b', '@mono/a', 'acme/newer-tie', 'acme/top-dl', 'acme/no-dl'],
+  )
+  assert.deepEqual(
+    sortFeaturedEntries(entries, 'downloads').map(e => e.item.packageName ?? e.item.fullName),
+    ['acme/top-dl', 'acme/newer-tie', '@mono/a', '@mono/b', 'acme/no-dl'],
+  )
 })
 
 test('sortMarketRows handles non-finite stars, invalid dates, and non-ISO dates safely', () => {

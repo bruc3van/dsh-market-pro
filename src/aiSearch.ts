@@ -26,7 +26,7 @@ import { FEATURED_CATEGORY, SUBSCRIPTION_CATEGORY } from './shapes.ts'
 export { INVISIBLE_INJECTION_PATTERN, sanitizeUntrustedText, buildAiEnvironment, type AiEnvironmentResult }
 
 export type AiSearchScope = 'all' | 'featured'
-export type AiSearchSort = 'relevance' | 'active' | 'stars' | 'updated'
+export type AiSearchSort = 'relevance' | 'active' | 'downloads' | 'stars' | 'updated'
 export type AiInstallStatus = 'command' | 'manual' | 'none'
 export type AiLang = 'zh' | 'en'
 
@@ -46,6 +46,8 @@ export interface AiCatalogEntrySummary {
   readonly categoryZh?: string
   readonly categoryEn?: string
   readonly stars: number
+  readonly npmWeeklyDownloads?: number
+  readonly npmWeeklyDownloadsMirror?: number
   readonly pushedAt: string
   readonly language?: string
   readonly license?: string
@@ -127,8 +129,8 @@ export const MAX_AI_QUERIES = 6
 export const MAX_AI_DETAIL_TARGETS = 5
 
 const DAY_MS = 86_400_000
-const ACTIVE_DECAY_DAYS = 30
-const ACTIVE_DECAY_EXPONENT = 1.5
+const ACTIVE_DECAY_DAYS = 45
+const ACTIVE_DECAY_EXPONENT = 1.2
 const ISO_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/
 
 function daysInMonth(year: number, month: number): number {
@@ -171,13 +173,22 @@ function pushedDayOf(value: string): string {
   return `${String(year).padStart(4, '0')}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`
 }
 
+function safeWeeklyDownloads(downloads: number | undefined): number {
+  return typeof downloads === 'number' && Number.isFinite(downloads) && downloads > 0 ? Math.floor(downloads) : 0
+}
+
 function heatScore(item: MarketPlugin, referenceMs: number): number {
+  const downloads = safeWeeklyDownloads(item.npmWeeklyDownloads)
   const stars = safeStars(item.stars)
-  if (item.archived || item.disabled || stars === 0 || !Number.isFinite(referenceMs)) return 0
+  if (item.archived || item.disabled || (downloads === 0 && stars === 0) || !Number.isFinite(referenceMs)) return 0
   const pushedMs = parseDayMs(item.pushedAt)
   if (!Number.isFinite(pushedMs)) return 0
+  const starFallback = Math.log10(1 + stars) * 18
+  const base = downloads > 0
+    ? Math.max(Math.log10(1 + downloads) * 40 + Math.log10(1 + stars) * 10, starFallback)
+    : starFallback
   const ageDays = Math.max(0, (referenceMs - pushedMs) / DAY_MS)
-  return stars / ((1 + ageDays / ACTIVE_DECAY_DAYS) ** ACTIVE_DECAY_EXPONENT)
+  return base / ((1 + ageDays / ACTIVE_DECAY_DAYS) ** ACTIVE_DECAY_EXPONENT)
 }
 
 export function installStatusOf(item: MarketPlugin): AiInstallStatus {
@@ -275,6 +286,13 @@ function toSummary(
   const includeCategoryEn = categoryEn !== '' && (lang !== 'zh' || categoryZh === '')
   const hasExtraDetails = !isDetail && hasExtraDetailsOf(item, maxTargets)
   const compatibility = summarizeCatalogCompatibility(item, dshVersion)
+  const weeklyDownloads = safeWeeklyDownloads(item.npmWeeklyDownloads)
+  const mirrorDownloads = isDetail
+    && weeklyDownloads > 0
+    && typeof item.npmWeeklyDownloadsMirror === 'number'
+    && Number.isFinite(item.npmWeeklyDownloadsMirror)
+    ? Math.min(weeklyDownloads, Math.max(0, Math.floor(item.npmWeeklyDownloadsMirror)))
+    : undefined
   return {
     fullName: item.fullName,
     ...(item.packageName ? { packageName: item.packageName } : {}),
@@ -286,6 +304,8 @@ function toSummary(
     ...(includeCategoryZh ? { categoryZh } : {}),
     ...(includeCategoryEn ? { categoryEn } : {}),
     stars: safeStars(item.stars),
+    ...(weeklyDownloads > 0 ? { npmWeeklyDownloads: weeklyDownloads } : {}),
+    ...(mirrorDownloads !== undefined ? { npmWeeklyDownloadsMirror: mirrorDownloads } : {}),
     pushedAt: pushedDayOf(item.pushedAt),
     ...(language !== '' ? { language } : {}),
     ...(license !== '' ? { license } : {}),
@@ -544,6 +564,8 @@ function scoreCandidate(row: CandidateRow, terms: readonly string[], fullQuery: 
   if (matchedCount > 0) {
     if (featuredReason !== undefined) score += 16
     if (installStatusOf(item) === 'command') score += 10
+    const downloads = safeWeeklyDownloads(item.npmWeeklyDownloads)
+    if (downloads > 0) score += Math.min(24, Math.round(Math.log10(1 + downloads) * 5))
     if (item.archived || item.disabled) score -= 50
   }
   return { matchedCount, exactTerms, score }
@@ -605,6 +627,7 @@ export function buildAiOverview(
 interface SortKey {
   readonly inactive: number
   readonly heat: number
+  readonly downloads: number
   readonly day: string
   readonly stars: number
   readonly tieKey: string
@@ -617,6 +640,7 @@ function sortKeyOf(item: MarketPlugin, sort: AiSearchSort, referenceMs: number):
   return {
     inactive: item.archived || item.disabled ? 1 : 0,
     heat: sort === 'active' ? heatScore(item, referenceMs) : 0,
+    downloads: safeWeeklyDownloads(item.npmWeeklyDownloads),
     day: pushedDayOf(item.pushedAt),
     stars: safeStars(item.stars),
     tieKey,
@@ -625,6 +649,12 @@ function sortKeyOf(item: MarketPlugin, sort: AiSearchSort, referenceMs: number):
 
 function compareSortKeys(left: SortKey, right: SortKey, sort: AiSearchSort): number {
   const dayCmp = left.day === right.day ? 0 : right.day > left.day ? 1 : -1
+  if (sort === 'downloads') {
+    return right.downloads - left.downloads
+      || right.stars - left.stars
+      || dayCmp
+      || left.tieKey.localeCompare(right.tieKey)
+  }
   if (sort === 'stars') {
     return right.stars - left.stars || dayCmp || left.tieKey.localeCompare(right.tieKey)
   }
@@ -633,6 +663,7 @@ function compareSortKeys(left: SortKey, right: SortKey, sort: AiSearchSort): num
   }
   return left.inactive - right.inactive
     || right.heat - left.heat
+    || right.downloads - left.downloads
     || dayCmp
     || right.stars - left.stars
     || left.tieKey.localeCompare(right.tieKey)
