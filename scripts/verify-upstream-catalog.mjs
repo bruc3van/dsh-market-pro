@@ -80,6 +80,7 @@ for (let i = 0; i < catalog3.items.length; i++) {
   assert.deepEqual(b.installInfo, a.installInfo, `schema4 installInfo mismatch for ${a.fullName}`)
   assert.equal(b.addedAt, a.addedAt, `schema4 addedAt mismatch for ${a.fullName}`)
   assert.equal(b.npmWeeklyDownloads, a.npmWeeklyDownloads, `schema4 npmWeeklyDownloads mismatch for ${a.fullName}`)
+  assert.equal(b.npmWeeklyDownloadsMirror, a.npmWeeklyDownloadsMirror, `schema4 npmWeeklyDownloadsMirror mismatch for ${a.fullName}`)
 }
 assert.deepEqual(
   catalog4.featured.entries.map(entry => ({

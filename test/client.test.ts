@@ -274,8 +274,29 @@ test('starCount keeps the magnitude a card has room for', () => {
   assert.equal(starCount(1_000), '1.0k')
   assert.equal(starCount(1_998), '2.0k')
   assert.equal(starCount(9_949), '9.9k')
+  assert.equal(starCount(9_950), '10k')
   assert.equal(starCount(10_000), '10k')
   assert.equal(starCount(123_456), '123k')
+  assert.equal(starCount(999_499), '999k')
+  assert.equal(starCount(999_500), '1.0M')
+  assert.equal(starCount(1_000_000), '1.0M')
+  assert.equal(starCount(1_250_000), '1.3M')
+  assert.equal(starCount(9_949_999), '9.9M')
+  assert.equal(starCount(9_950_000), '10M')
+  assert.equal(starCount(12_400_000), '12M')
+})
+
+test('sortMarketRows supports sorting by weekly downloads descending with star tie-breakers', () => {
+  const rows = [
+    plugin({ fullName: 'a/no-dl', stars: 500 }),
+    plugin({ fullName: 'b/low-dl', stars: 900, npmWeeklyDownloads: 120 }),
+    plugin({ fullName: 'c/high-dl', stars: 10, npmWeeklyDownloads: 5400 }),
+    plugin({ fullName: 'd/tie-dl-high-stars', stars: 300, npmWeeklyDownloads: 5400 }),
+  ]
+  assert.deepEqual(
+    sortMarketRows(rows, 'downloads').map(item => item.fullName),
+    ['d/tie-dl-high-stars', 'c/high-dl', 'b/low-dl', 'a/no-dl'],
+  )
 })
 
 /** One catalog row, with the fields the filter reads. */

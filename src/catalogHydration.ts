@@ -174,10 +174,33 @@ export function resolveCompleteCatalogLists(options: {
   const subscription = deriveSubscription(rawSubscription, subscriptionUpdatedAt, byName, dshVersion)
   hydrateRepositoriesFromSubscription(items, byName, subscription)
   const protectedRepos = new Set<string>()
+  const subRepoCount = new Map<string, number>()
   for (const entry of subscription.entries) {
     const key = entry.item.fullName.toLowerCase()
-    if (key !== '' && entry.item.description.trim() !== '') protectedRepos.add(key)
+    if (key !== '') {
+      subRepoCount.set(key, (subRepoCount.get(key) ?? 0) + 1)
+      if (entry.item.description.trim() !== '') protectedRepos.add(key)
+    }
   }
+  let subscriptionChanged = false
+  const nextSubscriptionEntries = subscription.entries.map((entry) => {
+    const key = entry.item.fullName.toLowerCase()
+    if (key === '' || subRepoCount.get(key) !== 1) return entry
+    const repoRow = byName.get(key)
+    if (repoRow?.npmWeeklyDownloads === undefined || repoRow.npmWeeklyDownloadsMirror === undefined) return entry
+    subscriptionChanged = true
+    return {
+      ...entry,
+      item: {
+        ...entry.item,
+        npmWeeklyDownloads: repoRow.npmWeeklyDownloads,
+        npmWeeklyDownloadsMirror: repoRow.npmWeeklyDownloadsMirror,
+      },
+    }
+  })
+  const hydratedSubscription: MarketFeatured = subscriptionChanged
+    ? { ...subscription, entries: nextSubscriptionEntries }
+    : subscription
   if (rawEditorial !== undefined && rawEditorial !== null) {
     const rowsForPicks = new Map(byName)
     const copy = new Map<string, string>()
@@ -196,10 +219,19 @@ export function resolveCompleteCatalogLists(options: {
     }
     for (const entry of subscription.entries) {
       const key = entry.item.fullName.toLowerCase()
-      if (key !== '') rowsForPicks.set(key, entry.item)
+      if (key === '') continue
+      const repoRow = byName.get(key)
+      const hydratedEntry = repoRow?.npmWeeklyDownloads !== undefined && repoRow.npmWeeklyDownloadsMirror !== undefined
+        ? {
+          ...entry.item,
+          npmWeeklyDownloads: repoRow.npmWeeklyDownloads,
+          npmWeeklyDownloadsMirror: repoRow.npmWeeklyDownloadsMirror,
+        }
+        : entry.item
+      rowsForPicks.set(key, hydratedEntry)
     }
     const picks = deriveFeatured(rawEditorial, undefined, rowsForPicks, copy)
-    return { featured: picks ?? subscription, subscription: undefined, protectedRepos }
+    return { featured: picks ?? hydratedSubscription, subscription: undefined, protectedRepos }
   }
-  return { featured: subscription, subscription: undefined, protectedRepos }
+  return { featured: hydratedSubscription, subscription: undefined, protectedRepos }
 }

@@ -63,7 +63,7 @@ import { FEATURED_CATEGORY, PACKAGE_NAME, SUBSCRIPTION_CATEGORY, isSafeVersion }
 import type { MarketLocale } from './copy.ts'
 import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
 import {
-  INSTALLED_FILTER, LAST_MONTH_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, installedReviewCardKey, isCompatibleCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortMarketRows, starCount, stateOf, type MarketSort,
+  INSTALLED_FILTER, LAST_MONTH_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortMarketRows, starCount, stateOf, type MarketSort,
 } from './rows.ts'
 import { SkillsView } from './SkillsView.tsx'
 import type { FeaturedSkill } from '../skillsFeatured.ts'
@@ -1899,6 +1899,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
               options={[
                 { value: 'active', label: t('filter.sort.active') },
                 { value: 'stars', label: t('filter.sort.stars') },
+                { value: 'downloads', label: t('filter.sort.downloads') },
                 { value: 'updated', label: t('filter.sort.updated') },
               ]} />}
           </div>
@@ -2118,6 +2119,28 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 </div>
                 <p className="dsh_market_meta">
                   <span className="dsh_market_categoryTag">{english ? item.categoryEn : item.categoryZh}</span>
+                  {item.npmWeeklyDownloads !== undefined && item.npmWeeklyDownloads > 0 && (
+                    <Tooltip
+                      label={
+                        item.npmWeeklyDownloadsMirror !== undefined
+                          ? t('downloads.weeklyTooltipBreakdown', {
+                            total: item.npmWeeklyDownloads.toLocaleString(),
+                            npm: Math.max(0, item.npmWeeklyDownloads - item.npmWeeklyDownloadsMirror).toLocaleString(),
+                            mirror: item.npmWeeklyDownloadsMirror.toLocaleString(),
+                          })
+                          : t('downloads.weeklyTooltipNpmOnly', {
+                            total: item.npmWeeklyDownloads.toLocaleString(),
+                          })
+                      }
+                      side="top"
+                      portal
+                      maxWidth={300}
+                    >
+                      <span className="dsh_market_downloads">
+                        {t('downloads.weeklyCompact', { count: formatCompactCount(item.npmWeeklyDownloads) })}
+                      </span>
+                    </Tooltip>
+                  )}
                   {compatIssue !== undefined && (
                     <Tooltip label={formatPreInstallCompatText(compatIssue, t)} side="top" portal maxWidth={300}>
                       <span className="dsh_market_compatBadge">

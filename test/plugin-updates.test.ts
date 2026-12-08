@@ -708,3 +708,31 @@ test('syncPrereleasePolicy invalidates in-flight single-package probe and respec
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(updater.getSnapshot().available['pre-only'], undefined)
 })
+
+test('syncPrereleasePolicy(false, { onlyIfProbed: true }) re-probes packages cached by single check() before any probe()', async () => {
+  let includePrerelease = true
+  const probedTargets: string[] = []
+  const manager = host({
+    listBundles: async () => ok([{ name: 'mixed', version: '1.0.0', installed: true, update: 'registry' }]),
+    listVersions: async (name) => {
+      probedTargets.push(name)
+      return ok(listed([
+        version('2.1.0-beta.1', { prerelease: true }),
+        version('2.0.0'),
+      ]))
+    },
+  })
+
+  const updater = createPluginUpdater(() => manager, () => undefined, () => '0.2.2-rc.5', null, () => includePrerelease)
+  await updater.check('mixed')
+  assert.equal(updater.getSnapshot().available.mixed, '2.1.0-beta.1')
+  assert.equal(probedTargets.length, 1)
+
+  includePrerelease = false
+  updater.syncPrereleasePolicy(false, { onlyIfProbed: true })
+  assert.equal(updater.getSnapshot().available.mixed, undefined)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(probedTargets.length, 2)
+  assert.equal(updater.getSnapshot().available.mixed, '2.0.0')
+  assert.equal(updater.getSnapshot().availableDetails.mixed?.prerelease, false)
+})

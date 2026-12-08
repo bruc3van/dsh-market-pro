@@ -84,8 +84,9 @@ const SCHEMA_VERSION = 2
  * 11 — `plugin-selection-meta.json` sidecar keywords and weak-description Chinese summary hydration.
  * 12 — `feedVersion`, the feed package version carried in the catalog envelope.
  * 13 — `addedAt` (catalog approval date from `a`/`added_at`) and zero-byte `npmWeeklyDownloads` hydration from subscription.
+ * 14 — V4 weekly download totals (`dw`) and npmmirror breakdown (`dm`) across all catalog npm packages.
  */
-export const CATALOG_FORMAT = 13
+export const CATALOG_FORMAT = 14
 
 /** The editorial list is capped. Published subscription packages are not. */
 const FEATURED_LIMIT = 1000
@@ -111,6 +112,8 @@ interface RawEntry {
   license?: unknown
   pushed_at?: unknown
   added_at?: unknown
+  npm_weekly_downloads?: unknown
+  npm_weekly_downloads_mirror?: unknown
   default_branch?: unknown
   category?: unknown
   category_zh?: unknown
@@ -132,6 +135,8 @@ interface RawEntry {
   de?: unknown
   ar?: unknown
   di?: unknown
+  dw?: unknown
+  dm?: unknown
 }
 
 /** The envelope's editorial section, before the wire pass. */
@@ -328,6 +333,11 @@ function deriveMarketInternal(
     const archived = isCompact ? (row.ar === 1 || row.ar === true || row.archived === true) : row.archived === true
     const disabled = isCompact ? (row.di === 1 || row.di === true || row.disabled === true) : row.disabled === true
     const addedAt = addedDay(isCompact ? (row.a ?? row.added_at) : row.added_at)
+    const rawWeeklyDownloads = isCompact ? (row.dw ?? row.npm_weekly_downloads) : row.npm_weekly_downloads
+    const weeklyDownloads = count(rawWeeklyDownloads)
+    const rawMirrorDownloads = isCompact ? (row.dm ?? row.npm_weekly_downloads_mirror) : row.npm_weekly_downloads_mirror
+    const hasV4Downloads = weeklyDownloads > 0
+    const mirrorDownloads = hasV4Downloads ? Math.min(weeklyDownloads, count(rawMirrorDownloads)) : undefined
     items.push({
       ...(typeof row.icon === 'string' && isMarketIcon(row.icon) ? { icon: row.icon } : {}),
       ...(Array.isArray(row.keywords) ? { keywords: row.keywords.filter((word): word is string => typeof word === 'string').slice(0, 200).map(word => clipCatalogText(word, 100)) } : {}),
@@ -339,6 +349,7 @@ function deriveMarketInternal(
       ...(titleEn === '' ? {} : { titleEn }),
       ...(descriptionEn === '' ? {} : { descriptionEn }),
       ...(addedAt === '' ? {} : { addedAt }),
+      ...(hasV4Downloads ? { npmWeeklyDownloads: weeklyDownloads, npmWeeklyDownloadsMirror: mirrorDownloads } : {}),
       fullName,
       owner: fullName.slice(0, slash),
       name: fullName.slice(slash + 1),

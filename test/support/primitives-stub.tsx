@@ -3,7 +3,7 @@
  * client module with esbuild only to transform JSX. Production resolves the
  * real package from the host's module table; these tests never render it.
  */
-import { forwardRef, type ReactNode } from 'react'
+import { cloneElement, forwardRef, isValidElement, type ReactElement, type ReactNode } from 'react'
 
 type Props = { children?: ReactNode } & Record<string, unknown>
 
@@ -40,7 +40,11 @@ export const Menu = ({ anchor, open, items, onSelect }: {
   </>
 )
 export const Modal = ({ open, children }: { open: boolean; children?: ReactNode }) => (open ? <>{children}</> : null)
-export const Tooltip = passthrough
+export const Tooltip = ({ label, children }: Props) => (
+  typeof label === 'string' && label !== '' && isValidElement(children)
+    ? cloneElement(children as ReactElement<Record<string, unknown>>, { 'data-tooltip': label })
+    : <>{children}</>
+)
 export const StateDot = icon
 export const TextShimmer = passthrough
 export const IconChevronDownOutlineRegular = icon

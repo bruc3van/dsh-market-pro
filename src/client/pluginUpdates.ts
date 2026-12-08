@@ -724,6 +724,7 @@ export function createPluginUpdater(
     },
     syncPrereleasePolicy(allowPrerelease: boolean, options?: { readonly onlyIfProbed?: boolean }) {
       policySeq += 1
+      const prunedNames: string[] = []
       if (!allowPrerelease) {
         let pruned = false
         const names = new Set([...Object.keys(detectedAvailable), ...Object.keys(detectedDetails)])
@@ -737,12 +738,16 @@ export function createPluginUpdater(
           ) {
             detectedAvailable = withAvailable(detectedAvailable, name, '')
             detectedDetails = withAvailableDetail(detectedDetails, name, null)
+            prunedNames.push(name)
             pruned = true
           }
         }
         if (pruned) set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
       }
-      if (options?.onlyIfProbed && !hasProbed) return
+      if (options?.onlyIfProbed && !hasProbed) {
+        if (prunedNames.length > 0) void updater.probe(prunedNames)
+        return
+      }
       void updater.probe()
     },
     progress(event: PluginUpdateProgress) {

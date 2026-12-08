@@ -1375,6 +1375,12 @@ export const cssText = `
   font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap;
   background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary);
 }
+.dsh_market_downloads {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; corner-shape: round;
+  font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums;
+  background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary);
+  cursor: default;
+}
 .dsh_market_name {
   flex: 1;
   min-width: 0;

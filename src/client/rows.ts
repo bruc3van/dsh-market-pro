@@ -47,7 +47,7 @@ export function installedReviewCardKey(packageName: string): string {
 }
 
 /** Sort order for the All catalog view. */
-export type MarketSort = 'active' | 'stars' | 'updated'
+export type MarketSort = 'active' | 'stars' | 'downloads' | 'updated'
 
 const DAY_MS = 86_400_000
 const ACTIVE_DECAY_DAYS = 30
@@ -182,7 +182,7 @@ export function activeHeatScore(item: MarketPlugin, referenceMs: number): number
   return stars / ((1 + ageDays / ACTIVE_DECAY_DAYS) ** ACTIVE_DECAY_EXPONENT)
 }
 
-/** Sort rows for the All catalog view by active popularity, stars, or update date. */
+/** Sort rows for the All catalog view by active popularity, stars, weekly downloads, or update date. */
 export function sortMarketRows(items: readonly MarketPlugin[], sort: MarketSort, referenceAt = ''): MarketPlugin[] {
   if (items.length <= 1) return [...items]
   if (sort === 'stars') {
@@ -190,6 +190,23 @@ export function sortMarketRows(items: readonly MarketPlugin[], sort: MarketSort,
       .map(item => ({ item, stars: safeStars(item.stars), day: pushedDayOf(item.pushedAt) }))
       .sort((a, b) =>
         b.stars - a.stars
+        || compareDesc(a.day, b.day)
+        || a.item.fullName.localeCompare(b.item.fullName))
+      .map(entry => entry.item)
+  }
+  if (sort === 'downloads') {
+    return items
+      .map(item => ({
+        item,
+        downloads: typeof item.npmWeeklyDownloads === 'number' && Number.isFinite(item.npmWeeklyDownloads) && item.npmWeeklyDownloads > 0
+          ? item.npmWeeklyDownloads
+          : 0,
+        stars: safeStars(item.stars),
+        day: pushedDayOf(item.pushedAt),
+      }))
+      .sort((a, b) =>
+        b.downloads - a.downloads
+        || b.stars - a.stars
         || compareDesc(a.day, b.day)
         || a.item.fullName.localeCompare(b.item.fullName))
       .map(entry => entry.item)
@@ -222,12 +239,15 @@ export function sortMarketRows(items: readonly MarketPlugin[], sort: MarketSort,
     .map(entry => entry.item)
 }
 
-/** Compact star/download metric formatting (`1998` → `2.0k`, `12400` → `12k`). */
+/** Compact star/download metric formatting (`1998` → `2.0k`, `12400` → `12k`, `1250000` → `1.3M`). */
 export function formatCompactCount(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return '0'
   const rounded = Math.round(value)
   if (rounded < 1_000) return String(rounded)
-  return `${(rounded / 1_000).toFixed(rounded < 10_000 ? 1 : 0)}k`
+  if (rounded >= 999_500) {
+    return `${(rounded / 1_000_000).toFixed(rounded < 9_950_000 ? 1 : 0)}M`
+  }
+  return `${(rounded / 1_000).toFixed(rounded < 9_950 ? 1 : 0)}k`
 }
 
 /** `1998` → `2.0k`: a card has room for the magnitude, not the digits. */

@@ -1699,7 +1699,7 @@ function compactV4Feed(overrides: Record<string, unknown> = {}) {
 }
 
 test('parseSelectionMeta and selectionMetaUrlOf handle live envelope shape, bounds, and URL mapping', () => {
-  assert.equal(CATALOG_FORMAT, 13)
+  assert.equal(CATALOG_FORMAT, 14)
   assert.equal(TARBALL_SELECTION_META_PATH, 'package/data/plugin-selection-meta.json')
   assert.equal(selectionMetaUrlOf(DEFAULT_CATALOG_BASE), 'https://cdn.jsdelivr.net/npm/awesome-dsh-plugin-feed@latest/data/plugin-selection-meta.json')
   assert.equal(selectionMetaUrlOf(MIRROR_CATALOG_BASE), 'https://unpkg.com/awesome-dsh-plugin-feed@latest/data/plugin-selection-meta.json')
@@ -2349,6 +2349,85 @@ test('deriveMarket parses schema-3 added_at, schema-4 a, rejects invalid calenda
 
   assert.equal(schema4.items[0]?.addedAt, '2026-11-12')
   assert.equal(schema4.items[0]?.npmWeeklyDownloads, 4534)
+  assert.equal(schema4.items[0]?.npmWeeklyDownloadsMirror, undefined)
   assert.equal(schema4.items[1]?.addedAt, undefined)
   assert.equal(schema4.items[1]?.npmWeeklyDownloads, undefined)
+
+  const schema4Dual = deriveMarket(compactV4Feed({
+    entries: [
+      { n: 'tw93/Mole', d: 'Cleanup tool', s: 76325, c: 0, a: '2026-11-12', dw: 5800, dm: 1266 },
+      { n: 'demo/npm-only', d: 'No mirror downloads', s: 50, c: 0, a: '2026-11-12', dw: 320 },
+    ],
+    featured: {
+      title_zh: '精选',
+      title_en: 'Featured',
+      updated_at: '2026-12-08',
+      entries: [{ full_name: 'tw93/Mole', description: 'Mole pick' }],
+    },
+    subscription: {
+      format: 1,
+      metadata: { categories: { utilities: { title: { zh: '实用工具', en: 'Utilities' } } } },
+      plugins: [
+        {
+          name: 'mole-plugin',
+          title: { zh: 'Mole', en: 'Mole' },
+          description: { zh: '清理工具', en: 'Cleanup' },
+          repository: { url: 'https://github.com/tw93/Mole' },
+          metadata: { category: 'utilities', sortKeys: { npm_weekly_downloads: 4534 } },
+          versions: [{ version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } }],
+        },
+      ],
+    },
+  }), 1000)
+
+  assert.equal(schema4Dual.items[0]?.npmWeeklyDownloads, 5800)
+  assert.equal(schema4Dual.items[0]?.npmWeeklyDownloadsMirror, 1266)
+  assert.equal(schema4Dual.items[1]?.npmWeeklyDownloads, 320)
+  assert.equal(schema4Dual.items[1]?.npmWeeklyDownloadsMirror, 0)
+  assert.equal(schema4Dual.featured?.entries[0]?.item.npmWeeklyDownloads, 5800)
+  assert.equal(schema4Dual.featured?.entries[0]?.item.npmWeeklyDownloadsMirror, 1266)
+
+  const schema4Fallback = deriveMarket(compactV4Feed({
+    entries: [
+      { n: 'tw93/Mole', d: 'Cleanup tool', s: 76325, c: 0, a: '2026-11-12', dw: 5800, dm: 1266 },
+      { n: 'acme/mono', d: 'Monorepo', s: 90, c: 0, a: '2026-11-12', dw: 900, dm: 200 },
+    ],
+    subscription: {
+      format: 1,
+      metadata: { categories: { utilities: { title: { zh: '实用工具', en: 'Utilities' } } } },
+      plugins: [
+        {
+          name: 'mole-plugin',
+          title: { zh: 'Mole', en: 'Mole' },
+          description: { zh: '清理工具', en: 'Cleanup' },
+          repository: { url: 'https://github.com/tw93/Mole' },
+          metadata: { category: 'utilities', sortKeys: { npm_weekly_downloads: 4534 } },
+          versions: [{ version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } }],
+        },
+        {
+          name: 'mono-alpha',
+          title: { zh: 'Alpha', en: 'Alpha' },
+          description: { zh: '子包 A', en: 'Package A' },
+          repository: { url: 'https://github.com/acme/mono' },
+          metadata: { category: 'utilities', sortKeys: { npm_weekly_downloads: 120 } },
+          versions: [{ version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } }],
+        },
+        {
+          name: 'mono-beta',
+          title: { zh: 'Beta', en: 'Beta' },
+          description: { zh: '子包 B', en: 'Package B' },
+          repository: { url: 'https://github.com/acme/mono' },
+          metadata: { category: 'utilities', sortKeys: { npm_weekly_downloads: 480 } },
+          versions: [{ version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } }],
+        },
+      ],
+    },
+  }), 1000)
+
+  assert.equal(schema4Fallback.featured?.entries[0]?.item.npmWeeklyDownloads, 5800)
+  assert.equal(schema4Fallback.featured?.entries[0]?.item.npmWeeklyDownloadsMirror, 1266)
+  assert.equal(schema4Fallback.featured?.entries[1]?.item.npmWeeklyDownloads, 120)
+  assert.equal(schema4Fallback.featured?.entries[1]?.item.npmWeeklyDownloadsMirror, undefined)
+  assert.equal(schema4Fallback.featured?.entries[2]?.item.npmWeeklyDownloads, 480)
+  assert.equal(schema4Fallback.featured?.entries[2]?.item.npmWeeklyDownloadsMirror, undefined)
 })

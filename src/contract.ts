@@ -47,8 +47,10 @@ export interface MarketPlugin {
   readonly url: string
   readonly description: string
   readonly stars: number
-  /** Weekly npm downloads from the subscription index when available. */
+  /** Combined weekly downloads (npm + npmmirror) from V4 feed, or npm-only fallback from subscription. */
   readonly npmWeeklyDownloads?: number
+  /** Weekly npmmirror downloads breakdown when carried by V4 (`npm = npmWeeklyDownloads - npmWeeklyDownloadsMirror`). */
+  readonly npmWeeklyDownloadsMirror?: number
   readonly language: string
   readonly license: string
   /** ISO date of the last push, for the "still maintained" read. */
@@ -499,6 +501,7 @@ export const marketPluginSchema = z.object({
   description: z.string(),
   stars: z.number().int().min(0),
   npmWeeklyDownloads: z.number().int().min(0).optional(),
+  npmWeeklyDownloadsMirror: z.number().int().min(0).optional(),
   language: z.string(),
   license: z.string(),
   pushedAt: z.string(),

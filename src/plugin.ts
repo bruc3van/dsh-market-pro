@@ -196,10 +196,11 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     seat = { status: 'disposed', data: seat.data }
   }
 
-  // Format 12 has the same catalog rows except for fields added as optional
-  // in format 13. Keep it available until a fresh feed has been parsed.
+  // Formats 12 and 13 have the same catalog rows except for optional fields
+  // added in formats 13 and 14. Keep them available until a fresh feed has been parsed.
   const usable = (candidate: SafeMarketDomainState): boolean =>
-    candidate.catalog !== null && (candidate.catalogFormat === CATALOG_FORMAT || candidate.catalogFormat === 12)
+    candidate.catalog !== null
+    && (candidate.catalogFormat === CATALOG_FORMAT || candidate.catalogFormat === 13 || candidate.catalogFormat === 12)
     && candidate.marketSize === resolved.marketSize && candidate.catalogBase === resolved.catalogBase
     && candidate.dshVersion === dshVersion
   const cache: CatalogCache = {

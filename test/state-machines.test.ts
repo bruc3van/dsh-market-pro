@@ -1133,3 +1133,222 @@ test('cold-start apply with persisted includePrereleaseUpdates=true does not pro
     else Reflect.deleteProperty(globalThis, 'window')
   }
 })
+
+test('MarketSection renders weekly download badges, tooltips, and downloads sorting', async () => {
+  const { MarketSection } = await loadClientBundle(`
+    export { MarketSection } from './src/client/MarketSection.tsx'
+  `)
+  const translate = (key: SafeMarketLocaleKey, params?: Record<string, string>) => {
+    let text = en[key]
+    for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
+    return text
+  }
+  const catalog: MarketCatalog = {
+    items: [
+      {
+        fullName: 'owner/dual',
+        owner: 'owner',
+        name: 'dual',
+        url: 'https://github.com/owner/dual',
+        description: 'Has V4 dual downloads',
+        stars: 20,
+        npmWeeklyDownloads: 5800,
+        npmWeeklyDownloadsMirror: 1266,
+        language: 'TypeScript',
+        license: 'MIT',
+        pushedAt: '2026-12-01',
+        defaultBranch: 'main',
+        category: 'tools',
+        categoryZh: '工具',
+        categoryEn: 'Tools',
+        installStatus: 'command',
+      },
+      {
+        fullName: 'owner/npm-only',
+        owner: 'owner',
+        name: 'npm-only',
+        url: 'https://github.com/owner/npm-only',
+        description: 'Has npm-only downloads',
+        stars: 500,
+        npmWeeklyDownloads: 320,
+        language: 'TypeScript',
+        license: 'MIT',
+        pushedAt: '2026-12-01',
+        defaultBranch: 'main',
+        category: 'tools',
+        categoryZh: '工具',
+        categoryEn: 'Tools',
+        installStatus: 'command',
+      },
+      {
+        fullName: 'owner/no-dl',
+        owner: 'owner',
+        name: 'no-dl',
+        url: 'https://github.com/owner/no-dl',
+        description: 'No npm downloads',
+        stars: 900,
+        language: 'TypeScript',
+        license: 'MIT',
+        pushedAt: '2026-12-01',
+        defaultBranch: 'main',
+        category: 'tools',
+        categoryZh: '工具',
+        categoryEn: 'Tools',
+        installStatus: 'command',
+      },
+    ],
+    categories: [{ key: 'tools', zh: '工具', en: 'Tools', count: 3 }],
+    fetchedAt: '2026-12-08T00:00:00.000Z',
+    refreshedAt: '2026-12-08T00:00:00.000Z',
+    scanned: 3,
+  }
+  const catalogResult = { catalog, stale: false, error: '' }
+  const directSnapshot = { phase: 'idle', spec: '', message: '', queue: [], pendingBuilds: [], recovering: false }
+  const renderer = createTestRenderer()
+  const element = createElement(MarketSection, {
+    useScope: (select: (snap: unknown) => unknown) => select({
+      value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false },
+      settingsReady: true,
+      profile: 'web',
+      version: '1.22.5',
+    }),
+    updateSettings: async () => ({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false }),
+    loadCatalog: async () => catalogResult,
+    peekCatalog: () => catalogResult,
+    listSkills: async () => ({ skills: [], complete: true, error: '' }),
+    skillsSession: { getSnapshot: () => 'ready', subscribe: () => () => {} },
+    canOpenFolder: async () => false,
+    openFolder: async () => {},
+    install: async () => ({ ok: true as const }),
+    installIntoNewWorkspace: async () => ({ ok: true as const }),
+    chooseWorkspace: async () => ({ ok: false as const, reason: 'cancelled' as const }),
+    workspaceReadiness: { getSnapshot: () => 'present' as const, subscribe: () => () => {} },
+    listInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+    setInstalledEnabled: async () => ({ packages: [], profile: 'web', error: '' }),
+    uninstallInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+    directInstaller: {
+      getSnapshot: () => directSnapshot,
+      subscribe: () => () => {},
+      start: async () => {},
+      approve: async () => {},
+      cancel: async () => {},
+      retry: async () => {},
+      recover: async () => {},
+      reset: () => {},
+    },
+    close: () => {},
+    t: translate,
+  })
+
+  const initialTree = renderer.render(element)
+  const cardBySlug = (tree: ReturnType<typeof renderer.render>) => {
+    const cards = findAll(tree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_catalogCard'))
+    return new Map(cards.map(card => [
+      findAll([card], node => node.props.className === 'dsh_market_packageName')[0]!.props.title as string,
+      card,
+    ]))
+  }
+
+  const initialCards = cardBySlug(initialTree)
+  const dualBadge = findAll([initialCards.get('owner/dual')!], node => node.props.className === 'dsh_market_downloads')[0]!
+  assert.equal(textOf(dualBadge), translate('downloads.weeklyCompact', { count: '5.8k' }))
+  assert.equal(
+    dualBadge.props['data-tooltip'],
+    translate('downloads.weeklyTooltipBreakdown', {
+      total: (5800).toLocaleString(),
+      npm: (4534).toLocaleString(),
+      mirror: (1266).toLocaleString(),
+    }),
+  )
+
+  const npmOnlyBadge = findAll([initialCards.get('owner/npm-only')!], node => node.props.className === 'dsh_market_downloads')[0]!
+  assert.equal(textOf(npmOnlyBadge), translate('downloads.weeklyCompact', { count: '320' }))
+  assert.equal(
+    npmOnlyBadge.props['data-tooltip'],
+    translate('downloads.weeklyTooltipNpmOnly', { total: (320).toLocaleString() }),
+  )
+
+  assert.equal(findAll([initialCards.get('owner/no-dl')!], node => node.props.className === 'dsh_market_downloads').length, 0)
+
+  // Switch sort to Weekly downloads.
+  const sortTrigger = findAll(initialTree, node => node.type === 'button' && String(node.props['aria-label'] ?? '').startsWith(en['filter.sort']))[0]!
+  sortTrigger.props.onClick()
+  const openedSortTree = renderer.render(element)
+  const downloadsOption = findAll(openedSortTree, node => node.type === 'button' && node.props.role === 'menuitem' && textOf(node) === en['filter.sort.downloads'])[0]!
+  downloadsOption.props.onClick()
+  const sortedTree = renderer.render(element)
+  const sortedSlugs = findAll(sortedTree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_catalogCard'))
+    .map(card => findAll([card], node => node.props.className === 'dsh_market_packageName')[0]!.props.title)
+  assert.deepEqual(sortedSlugs, ['owner/dual', 'owner/npm-only', 'owner/no-dl'])
+})
+
+test('BatchUpdatePanel retry button uses current availableDetails rather than stale failed prerelease target', async () => {
+  const { BatchUpdatePanel } = await loadClientBundle(`
+    export { BatchUpdatePanel } from './src/client/BatchUpdatePanel.tsx'
+  `)
+  const translate = (key: SafeMarketLocaleKey, params?: Record<string, string>) => {
+    let text = en[key]
+    for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
+    return text
+  }
+  const retriedCalls: unknown[] = []
+  const currentStable = {
+    packageName: 'mixed',
+    installed: '1.0.0',
+    version: '2.0.0',
+    prerelease: false,
+    kind: 'registry' as const,
+    source: { registry: 'https://registry.npmjs.org/' },
+  }
+  const state = {
+    phase: 'idle' as const,
+    packageName: '',
+    installed: '',
+    choices: [],
+    selected: '',
+    warnings: [],
+    omitted: 0,
+    message: '',
+    revision: 1,
+    available: { mixed: '2.0.0' },
+    availableDetails: { mixed: currentStable },
+    ignored: {},
+    batch: {
+      phase: 'done' as const,
+      currentIndex: -1,
+      stopRequested: false,
+      items: [{
+        packageName: 'mixed',
+        from: '1.0.0',
+        to: '2.1.0-beta.1',
+        kind: 'registry' as const,
+        source: { registry: 'https://registry.npmjs.org/' },
+        prerelease: true,
+        self: false,
+        status: 'failed' as const,
+        message: 'network error',
+      }],
+    },
+  }
+  const spyUpdater = {
+    startBatch: async (targets: unknown, selfName: string) => {
+      retriedCalls.push({ targets, selfName })
+    },
+    resetBatch: () => {},
+  }
+  const tree = createTestRenderer().render(createElement(BatchUpdatePanel, {
+    open: true,
+    state,
+    updater: spyUpdater,
+    includePrerelease: false,
+    t: translate,
+    onClose: () => {},
+  }))
+  const retryBtn = findAll(tree, node => node.type === 'button' && textOf(node) === translate('batchUpdate.retryFailed', { count: '1' }))[0]!
+  retryBtn.props.onClick()
+  assert.equal(retriedCalls.length, 1)
+  assert.deepEqual(retriedCalls[0], {
+    targets: [currentStable],
+    selfName: 'dsh-market-pro',
+  })
+})

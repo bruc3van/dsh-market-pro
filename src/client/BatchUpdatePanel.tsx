@@ -138,14 +138,7 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
     .filter(item => (item.status === 'failed' || item.status === 'unknown' || item.status === 'cancelled')
       && !isBundleInUse(item.result)
       && state.availableDetails[item.packageName] !== undefined)
-    .map(item => ({
-      packageName: item.packageName,
-      installed: item.from,
-      version: item.to,
-      prerelease: item.prerelease,
-      kind: item.kind,
-      source: item.source,
-    }))
+    .map(item => state.availableDetails[item.packageName]!)
   const currentStepNumber = batch.currentIndex >= 0 ? Math.min(total, batch.currentIndex + 1) : total
   const percent = total > 0 ? Math.round((finishedCount / total) * 100) : 0
 
