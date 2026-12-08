@@ -223,7 +223,7 @@ test('Market retries an initial settings failure before loading the online catal
   `)
   const ctx = new Context()
   const translate = (key: SafeMarketLocaleKey, params?: { reason?: string }) => en[key].replace('{reason}', params?.reason ?? '')
-  const settings = { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: true }
+  const settings = { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: true, includePrereleaseUpdates: false }
   let settingsReads = 0
   let catalogReads = 0
   let resolveRetry!: (result: { ok: true; value: typeof settings }) => void
@@ -626,7 +626,7 @@ test('MarketSection randomizes the featured 300-plugin home page per open when e
     for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
     return text
   }
-  const makeProps = (initialSettings: { enabled: boolean; aiAssistantEnabled: boolean; telemetryEnabled: boolean; featuredRandomEnabled: boolean }) => {
+  const makeProps = (initialSettings: { enabled: boolean; aiAssistantEnabled: boolean; telemetryEnabled: boolean; featuredRandomEnabled: boolean; includePrereleaseUpdates: boolean }) => {
     let currentSettings = { ...initialSettings }
     const updates: Array<{ field: string; value: boolean }> = []
     const catalogResult = { catalog, stale: false, error: '' }
@@ -679,7 +679,7 @@ test('MarketSection randomizes the featured 300-plugin home page per open when e
 
   // 1. Default featuredRandomEnabled: true displays 50 items per page out of 300,
   //    stays stable across pagination within one open, and differs on a fresh mount.
-  const firstOpen = makeProps({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: true })
+  const firstOpen = makeProps({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: true, includePrereleaseUpdates: false })
   const renderer1 = createTestRenderer()
   const tree1 = renderer1.render(createElement(MarketSection, firstOpen.props))
   const firstPage1 = visibleSlugs(tree1)
@@ -699,7 +699,7 @@ test('MarketSection randomizes the featured 300-plugin home page per open when e
   assert.deepEqual(visibleSlugs(tree1BackToPage1), firstPage1)
 
   // Fresh open (remounting MarketSection) yields a different random first page of 50.
-  const secondOpen = makeProps({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: true })
+  const secondOpen = makeProps({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: true, includePrereleaseUpdates: false })
   const renderer2 = createTestRenderer()
   const firstPage2 = visibleSlugs(renderer2.render(createElement(MarketSection, secondOpen.props)))
   assert.equal(firstPage2.length, 50)
@@ -822,12 +822,12 @@ test('MarketSection shows Last month tab for catalogs with addedAt, sorts by act
     const directSnapshot = { phase: 'idle', spec: '', message: '', queue: [], pendingBuilds: [], recovering: false }
     const props = {
       useScope: (select: (snap: unknown) => unknown) => select({
-        value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: false },
+        value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: false, includePrereleaseUpdates: false },
         settingsReady: true,
         profile: 'web',
         version: '1.21.7',
       }),
-      updateSettings: async () => ({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: false }),
+      updateSettings: async () => ({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: true, featuredRandomEnabled: false, includePrereleaseUpdates: false }),
       loadCatalog: async () => catalogResult,
       peekCatalog: () => catalogResult,
       listSkills: async () => ({ skills: [], complete: true, error: '' }),
@@ -914,4 +914,222 @@ test('MarketSection shows Last month tab for catalogs with addedAt, sorts by act
   assert.ok(fallback.renderer.render(fallback.element).map(textOf).join('').includes(
     translate('empty.lastMonthTitle', { scope: fallbackLabel }),
   ))
+})
+
+test('SettingsView, PluginUpdatePanel, and BatchUpdatePanel handle includePrereleaseUpdates UI and warnings', async () => {
+  const { SettingsView, PluginUpdatePanel, BatchUpdatePanel } = await loadClientBundle(`
+    export { SettingsView } from './src/client/SettingsView.tsx'
+    export { PluginUpdatePanel } from './src/client/PluginUpdatePanel.tsx'
+    export { BatchUpdatePanel } from './src/client/BatchUpdatePanel.tsx'
+  `)
+  const translate = (key: SafeMarketLocaleKey, params?: Record<string, string>) => {
+    let text = en[key]
+    for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
+    return text
+  }
+
+  // 1. SettingsView renders includePrereleaseUpdates switch (default off) and toggling sends updateSettings.
+  const settingUpdates: unknown[] = []
+  const settingsRenderer = createTestRenderer()
+  const settingsTree = settingsRenderer.render(createElement(SettingsView, {
+    t: translate,
+    settings: {
+      enabled: true,
+      aiAssistantEnabled: true,
+      telemetryEnabled: true,
+      featuredRandomEnabled: true,
+      includePrereleaseUpdates: false,
+    },
+    settingsReady: true,
+    updateSettings: async (u: unknown) => {
+      settingUpdates.push(u)
+      return {
+        enabled: true,
+        aiAssistantEnabled: true,
+        telemetryEnabled: true,
+        featuredRandomEnabled: true,
+        includePrereleaseUpdates: true,
+      }
+    },
+  }))
+  settingsRenderer.flushEffects()
+  const preSwitch = findAll(
+    settingsTree,
+    node => node.type === 'input' && node.props.role === 'switch' && node.props['aria-label'] === en['settings.prereleaseUpdates.title'],
+  )[0]!
+  assert.equal(preSwitch.props.checked, false)
+  preSwitch.props.onChange()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(settingUpdates, [{ field: 'includePrereleaseUpdates', value: true }])
+
+  // 2. PluginUpdatePanel moves the Latest badge to a compatible prerelease only when includePrerelease=true.
+  const updater = createPluginUpdater(
+    () => ({
+      listBundles: async () => ok([{ name: 'demo', version: '1.0.0', installed: true, update: 'registry' }]),
+      listVersions: async () => ok({
+        status: 'listed',
+        installed: '1.0.0',
+        registry: 'https://registry.npmjs.org/',
+        attempts: [],
+        versions: [
+          { version: '2.1.0-rc.1', tags: [], prerelease: true, bundle: true },
+          { version: '2.0.0', tags: ['latest'], prerelease: false, bundle: true },
+        ],
+        omitted: 0,
+      } as PluginVersionList),
+      updateBundle: async () => ok({ from: '1.0.0', to: '2.0.0', step: 'install', result: { changed: true, application: 'applied', stage: 'install', target: 'demo@2.0.0' } }),
+    }),
+    () => undefined,
+  )
+  await updater.check('demo')
+  const singleOffTree = createTestRenderer().render(createElement(PluginUpdatePanel, {
+    open: true,
+    state: updater.getSnapshot(),
+    updater,
+    includePrerelease: false,
+    t: translate,
+    onClose: () => {},
+  }))
+  const choicesOff = findAll(singleOffTree, node => node.type === 'label' && String(node.props.className ?? '').includes('dsh_market_installChoice'))
+  assert.equal(textOf(choicesOff[0]!).includes(en['update.recommended']), false)
+  assert.equal(textOf(choicesOff[0]!).includes(en['update.prerelease']), true)
+  assert.equal(textOf(choicesOff[1]!).includes(en['update.recommended']), true)
+  assert.equal(textOf({ type: 'root', props: {}, children: singleOffTree }).includes(en['update.prereleaseNotice']), false)
+
+  updater.select('2.1.0-rc.1')
+  const singleOnTree = createTestRenderer().render(createElement(PluginUpdatePanel, {
+    open: true,
+    state: updater.getSnapshot(),
+    updater,
+    includePrerelease: true,
+    t: translate,
+    onClose: () => {},
+  }))
+  const choicesOn = findAll(singleOnTree, node => node.type === 'label' && String(node.props.className ?? '').includes('dsh_market_installChoice'))
+  assert.equal(textOf(choicesOn[0]!).includes(en['update.recommended']), true)
+  assert.equal(textOf(choicesOn[0]!).includes(en['update.prerelease']), true)
+  assert.equal(textOf(choicesOn[1]!).includes(en['update.recommended']), false)
+  assert.equal(textOf({ type: 'root', props: {}, children: singleOnTree }).includes(en['update.prereleaseNotice']), true)
+
+  // 3. BatchUpdatePanel displays prerelease badges & notice when prerelease items are checked, hides notice when unchecked,
+  // and converges selection when candidates change while open.
+  let round = 1
+  const batchUpdater = createPluginUpdater(
+    () => ({
+      listBundles: async () => ok(
+        round === 1
+          ? [
+            { name: 'pre-pkg', version: '1.0.0', installed: true, update: 'registry' },
+            { name: 'stable-pkg', version: '1.0.0', installed: true, update: 'registry' },
+          ]
+          : [
+            { name: 'pre-pkg', version: '1.0.0', installed: true, update: 'registry' },
+            { name: 'extra-pkg', version: '1.0.0', installed: true, update: 'registry' },
+          ],
+      ),
+      listVersions: async (name) => ok({
+        status: 'listed',
+        installed: '1.0.0',
+        registry: 'https://registry.npmjs.org/',
+        attempts: [],
+        versions: name === 'pre-pkg'
+          ? [{ version: '1.2.0-rc.1', tags: [], prerelease: true, bundle: true }]
+          : [{ version: '2.0.0', tags: ['latest'], prerelease: false, bundle: true }],
+        omitted: 0,
+      } as PluginVersionList),
+      updateBundle: async () => ok({ from: '1.0.0', to: '2.0.0', step: 'install', result: { changed: true, application: 'applied', stage: 'install', target: 'x' } }),
+    }),
+    () => undefined,
+    undefined,
+    null,
+    () => true,
+  )
+  await batchUpdater.probe()
+  const batchRenderer = createTestRenderer()
+  const renderBatch = () => batchRenderer.render(createElement(BatchUpdatePanel, {
+    open: true,
+    state: batchUpdater.getSnapshot(),
+    updater: batchUpdater,
+    includePrerelease: true,
+    t: translate,
+    onClose: () => {},
+  }))
+  const initialBatchTree = renderBatch()
+  batchRenderer.flushEffects()
+  const activeBatchTree = renderBatch()
+  const batchText = textOf({ type: 'root', props: {}, children: activeBatchTree })
+  assert.equal(batchText.includes(en['batchUpdate.subtitlePrerelease']), true)
+  assert.equal(batchText.includes(translate('batchUpdate.prereleaseNotice', { count: '1' })), true)
+  const checkboxes = findAll(activeBatchTree, node => node.type === 'input' && node.props.type === 'checkbox')
+  assert.equal(checkboxes.length, 2)
+  // Uncheck the prerelease item -> prerelease notice disappears.
+  checkboxes[0]!.props.onChange()
+  const afterUncheckText = textOf({ type: 'root', props: {}, children: renderBatch() })
+  assert.equal(afterUncheckText.includes(translate('batchUpdate.prereleaseNotice', { count: '1' })), false)
+
+  // While open, candidates change (stable-pkg removed, extra-pkg added): pre-pkg stays unchecked and extra-pkg is auto-checked.
+  round = 2
+  await batchUpdater.probe()
+  renderBatch()
+  batchRenderer.flushEffects()
+  const convergedTree = renderBatch()
+  const convergedCheckboxes = findAll(convergedTree, node => node.type === 'input' && node.props.type === 'checkbox')
+  assert.equal(convergedCheckboxes.length, 2)
+  assert.equal(convergedCheckboxes[0]!.props.checked, false)
+  assert.equal(convergedCheckboxes[1]!.props.checked, true)
+  assert.equal(
+    textOf({ type: 'root', props: {}, children: convergedTree }).includes(translate('batchUpdate.start', { count: '1' })),
+    true,
+  )
+  void initialBatchTree
+})
+
+test('cold-start apply with persisted includePrereleaseUpdates=true does not probe before market is opened', async (t) => {
+  const { apply } = await loadClientBundle(`export { apply } from './src/client/index.ts'`)
+  const ctx = new Context()
+  const translate = (key: SafeMarketLocaleKey) => en[key]
+  let listBundlesCalls = 0
+  let listVersionsCalls = 0
+  t.mock.method(console, 'error', () => {})
+  ctx.provide('locale', { bind: () => translate, register: () => () => {} })
+  ctx.provide('slots', { inject: () => () => {}, register: () => () => {} })
+  ctx.provide('layout', { selectPanel: () => {} })
+  ctx.provide('remote', { $mount: async () => () => {}, $on: () => () => {} })
+  ctx.provide('remote.dshMarketPro', {
+    getSettings: async () => ok({
+      enabled: true,
+      aiAssistantEnabled: false,
+      telemetryEnabled: false,
+      featuredRandomEnabled: true,
+      includePrereleaseUpdates: true,
+    }),
+    describe: async () => ok({ profile: 'desktop', version: '1.22.5' }),
+    getCatalog: async () => ok({ catalog: makeCatalog('2026-11-22T00:00:00.000Z'), stale: false, error: '' }),
+    listInstalled: async () => ok({ packages: [], profile: 'desktop', error: '' }),
+  })
+  ctx.provide('remote.pluginManager', {
+    listBundles: async () => { listBundlesCalls += 1; return ok([]) },
+    listVersions: async () => { listVersionsCalls += 1; return ok({ status: 'listed', installed: '1.0.0', registry: null, attempts: [], versions: [], omitted: 0 }) },
+    updateBundle: async () => ok({ from: '1.0.0', to: '1.0.1', step: 'install', result: { changed: true, application: 'applied', stage: 'install', target: 'x' } }),
+  })
+  const ready = { phase: 'ready', byId: {}, items: [] }
+  const list = { getSnapshot: () => ready, subscribe: () => () => {} }
+  ctx.provide('workspaces', { list })
+  ctx.provide('sessions', { list })
+  ctx.provide('uiWorkspace', {})
+
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const testWindow = Object.assign(new EventTarget(), { setInterval: () => 0, clearInterval: () => {} })
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: testWindow })
+  const plugin = ctx.plugin((scope: Context) => apply(scope))
+  try {
+    await plugin.await()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(listBundlesCalls, 0)
+    assert.equal(listVersionsCalls, 0)
+  } finally {
+    await plugin.dispose()
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
 })

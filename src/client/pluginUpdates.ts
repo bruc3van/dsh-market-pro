@@ -11,6 +11,7 @@ import type {
 } from '@deepseek-ai/dsh-api-remotes/client'
 import { createInstallRequestId } from './installRequestId.ts'
 import { blocksHotUpdates, selectionWasRestored, updateKeepingSelection, type SelectionRestore } from '../pluginUpdateRecovery.ts'
+import { isPrereleaseVersion, pickDefaultUpdateChoice, pickRegistryUpdateCandidate } from '../updateCandidate.ts'
 import {
   isUpdateIgnored,
   readIgnoredUpdates,
@@ -72,6 +73,7 @@ export interface AvailableUpdate {
   readonly packageName: string
   readonly installed: string
   readonly version: string
+  readonly prerelease?: boolean
   readonly kind: 'registry' | 'git'
   readonly source: UpdateChoice['source']
 }
@@ -91,6 +93,7 @@ export interface BatchUpdateItem {
   readonly to: string
   readonly kind: 'registry' | 'git'
   readonly source: UpdateChoice['source']
+  readonly prerelease: boolean
   readonly self: boolean
   readonly status: BatchItemStatus
   readonly step?: PluginUpdateProgress['step']
@@ -122,7 +125,7 @@ export interface UpdateState {
   selectionRestore?: SelectionRestore
   /** Every settled update invalidates installed facts, including a failed update with restoration. */
   revision: number
-  /** Newest compatible stable version detected per installed package name (filtered by ignore rules). */
+  /** Newest compatible version detected per installed package name (filtered by ignore rules). */
   available: Readonly<Record<string, string>>
   /** Resolved update targets for one-click batch updates without a second lookup (filtered by ignore rules). */
   availableDetails: Readonly<Record<string, AvailableUpdate>>
@@ -172,8 +175,8 @@ export function orderBatchTargets<T extends { readonly packageName: string }>(
   return [...others, ...selfItems]
 }
 
-function defaultCandidate(choices: readonly UpdateChoice[]): string {
-  return choices.find(version => !version.blocked && !version.prerelease && version.deprecated === undefined)?.version ?? ''
+function defaultCandidate(choices: readonly UpdateChoice[], includePrerelease = false): string {
+  return pickDefaultUpdateChoice(choices, includePrerelease)?.version ?? ''
 }
 
 async function gitUpdateChoices(
@@ -182,6 +185,7 @@ async function gitUpdateChoices(
   packageName: string,
   isCurrent: () => boolean,
   fallbackRuntimeVersion?: string,
+  includePrerelease = false,
 ): Promise<{ choices: UpdateChoice[]; warnings: string[] }> {
   const warnings: string[] = []
   let fallback: UpdateChoice[] = []
@@ -211,13 +215,13 @@ async function gitUpdateChoices(
           }
           return {
             version: version.version,
-            prerelease: version.version.split('+')[0]!.includes('-'),
+            prerelease: isPrereleaseVersion(version.version),
             ...(blocked !== undefined ? { blocked } : {}),
             ...(blockedKind !== undefined ? { blockedKind } : {}),
             source: { spec: version.install.spec, index: source.url },
           }
         })
-        if (defaultCandidate(choices)) return { choices, warnings }
+        if (defaultCandidate(choices, includePrerelease)) return { choices, warnings }
         // Keep the first compatible prerelease in source order, or the first
         // blocked list for diagnostics when no compatible version exists.
         if (choices.length && (!fallback.length ||
@@ -290,8 +294,10 @@ export function createPluginUpdater(
   market: () => UpdateMarketHost | undefined,
   getDshVersion?: () => string,
   storage?: Storage | null,
+  getIncludePrerelease?: () => boolean,
 ) {
   const initialIgnored = readIgnoredUpdates(storage)
+  const includePrerelease = (): boolean => getIncludePrerelease?.() === true
   let detectedAvailable: Readonly<Record<string, string>> = {}
   let detectedDetails: Readonly<Record<string, AvailableUpdate>> = {}
   let state: UpdateState = {
@@ -300,6 +306,8 @@ export function createPluginUpdater(
   }
   let generation = 0
   let fullProbeSeq = 0
+  let policySeq = 0
+  let hasProbed = false
   const packageProbeSeq = new Map<string, number>()
   let activeRequest: ActiveUpdateRequest = { kind: 'none' }
   const listeners = new Set<() => void>()
@@ -317,9 +325,13 @@ export function createPluginUpdater(
     async probe(packageNames?: readonly string[]) {
       const api = host()
       if (!api?.listVersions || !api.updateBundle) return
+      hasProbed = true
+      const currentPolicy = policySeq
+      const allowPrerelease = includePrerelease()
       const isFull = packageNames === undefined
       const currentFull = isFull ? ++fullProbeSeq : undefined
-      const isFullAlive = (): boolean => currentFull === undefined || currentFull === fullProbeSeq
+      const isFullAlive = (): boolean =>
+        currentPolicy === policySeq && (currentFull === undefined || currentFull === fullProbeSeq)
       try {
         const inventory = await api.listBundles()
         if (!isFullAlive() || !inventory.ok) return
@@ -369,13 +381,13 @@ export function createPluginUpdater(
               }
               continue
             }
-            const candidate = answer.value.versions.find(version =>
-              version.bundle && version.incompatible === undefined && !version.prerelease && version.deprecated === undefined)
+            const candidate = pickRegistryUpdateCandidate(answer.value.versions, allowPrerelease)
             const nextVersion = candidate?.version ?? ''
             const detail: AvailableUpdate | null = nextVersion !== '' ? {
               packageName: bundle.name,
               installed: answer.value.installed || bundle.version || '',
               version: nextVersion,
+              prerelease: candidate!.prerelease,
               kind: 'registry',
               source: { registry: answer.value.registry },
             } : null
@@ -394,15 +406,17 @@ export function createPluginUpdater(
               bundle.name,
               isBundleAlive,
               getDshVersion?.(),
+              allowPrerelease,
             )
             if (!isFullAlive()) return
             if (!isBundleAlive()) continue
-            const nextVersion = defaultCandidate(choices)
+            const nextVersion = defaultCandidate(choices, allowPrerelease)
             const chosen = nextVersion !== '' ? choices.find(choice => choice.version === nextVersion) : undefined
             const detail: AvailableUpdate | null = chosen ? {
               packageName: bundle.name,
               installed: bundle.version ?? '',
               version: chosen.version,
+              prerelease: chosen.prerelease,
               kind: 'git',
               source: chosen.source,
             } : null
@@ -417,6 +431,8 @@ export function createPluginUpdater(
     },
     async check(packageName: string) {
       if (state.phase === 'updating' || state.batch.phase === 'running') return
+      const currentPolicy = policySeq
+      const allowPrerelease = includePrerelease()
       const current = ++generation
       set({ ...IDLE_SINGLE_UPDATE, phase: 'checking', packageName })
       try {
@@ -470,31 +486,35 @@ export function createPluginUpdater(
           if (current !== generation) return
           if (!sources.ok) throw new Error(sources.error.message)
           if (!sources.value.length) throw new Error('Add a subscription index in the official Discover page before checking Git updates.')
-          const found = await gitUpdateChoices(indexes, sources.value, packageName, () => current === generation, getDshVersion?.())
+          const found = await gitUpdateChoices(indexes, sources.value, packageName, () => current === generation, getDshVersion?.(), allowPrerelease)
           if (current !== generation) return
           choices = found.choices
           warnings = found.warnings
           if (!choices.length && warnings.length) throw new Error(warnings.join('\n'))
         }
         if (current !== generation) return
-        const selected = defaultCandidate(choices)
+        const effectiveAllowPrerelease = currentPolicy === policySeq ? allowPrerelease : includePrerelease()
+        const selected = defaultCandidate(choices, effectiveAllowPrerelease)
         const chosen = selected !== '' ? choices.find(choice => choice.version === selected) : undefined
         const detail: AvailableUpdate | null = chosen ? {
           packageName,
           installed: installedVersion,
           version: chosen.version,
+          prerelease: chosen.prerelease,
           kind,
           source: chosen.source,
         } : null
-        detectedAvailable = withAvailable(detectedAvailable, packageName, selected)
-        detectedDetails = withAvailableDetail(detectedDetails, packageName, detail)
+        if (currentPolicy === policySeq) {
+          detectedAvailable = withAvailable(detectedAvailable, packageName, selected)
+          detectedDetails = withAvailableDetail(detectedDetails, packageName, detail)
+        }
         set({
           phase: 'ready',
           choices,
           selected,
           warnings,
           omitted,
-          ...deriveVisible(detectedAvailable, detectedDetails, state.ignored),
+          ...(currentPolicy === policySeq ? deriveVisible(detectedAvailable, detectedDetails, state.ignored) : {}),
         })
       } catch (error) {
         if (current === generation) set({ phase: 'error', message: error instanceof Error ? error.message : String(error) })
@@ -559,6 +579,7 @@ export function createPluginUpdater(
         to: item.version,
         kind: item.kind,
         source: item.source,
+        prerelease: item.prerelease ?? isPrereleaseVersion(item.version),
         self: selfName !== '' && item.packageName === selfName,
         status: 'pending',
       }))
@@ -700,6 +721,29 @@ export function createPluginUpdater(
         .map(([pkg]) => pkg)
       set({ ignored: nextIgnored, ...deriveVisible(detectedAvailable, detectedDetails, nextIgnored) })
       if (toProbe.length > 0) void updater.probe(toProbe)
+    },
+    syncPrereleasePolicy(allowPrerelease: boolean, options?: { readonly onlyIfProbed?: boolean }) {
+      policySeq += 1
+      if (!allowPrerelease) {
+        let pruned = false
+        const names = new Set([...Object.keys(detectedAvailable), ...Object.keys(detectedDetails)])
+        for (const name of names) {
+          const version = detectedAvailable[name] ?? ''
+          const detail = detectedDetails[name]
+          if (
+            detail?.prerelease === true
+            || (version !== '' && isPrereleaseVersion(version))
+            || (detail !== undefined && isPrereleaseVersion(detail.version))
+          ) {
+            detectedAvailable = withAvailable(detectedAvailable, name, '')
+            detectedDetails = withAvailableDetail(detectedDetails, name, null)
+            pruned = true
+          }
+        }
+        if (pruned) set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
+      }
+      if (options?.onlyIfProbed && !hasProbed) return
+      void updater.probe()
     },
     progress(event: PluginUpdateProgress) {
       if (activeRequest.kind === 'none' || event.requestId !== activeRequest.requestId) return

@@ -255,6 +255,11 @@ export interface SafeMarketSettings {
    * so the first 50 featured plugins vary across visits (opt-out).
    */
   readonly featuredRandomEnabled: boolean
+  /**
+   * Whether installed plugin update checks, default update selections, and
+   * batch updates include prerelease versions (opt-in, default false).
+   */
+  readonly includePrereleaseUpdates: boolean
 }
 
 /** One field update sent through the plugin-owned settings Remote. */
@@ -263,6 +268,7 @@ export type SafeMarketSettingsUpdate =
   | { readonly field: 'aiAssistantEnabled'; readonly value: boolean }
   | { readonly field: 'telemetryEnabled'; readonly value: boolean }
   | { readonly field: 'featuredRandomEnabled'; readonly value: boolean }
+  | { readonly field: 'includePrereleaseUpdates'; readonly value: boolean }
 
 export type TelemetryHostKind = 'desktop' | 'web' | 'other'
 export type TelemetryOs = 'darwin' | 'win32' | 'linux' | 'other'
@@ -581,6 +587,7 @@ export const safeMarketSettingsSchema = z.object({
   aiAssistantEnabled: z.boolean(),
   telemetryEnabled: z.boolean(),
   featuredRandomEnabled: z.boolean(),
+  includePrereleaseUpdates: z.boolean(),
 }).readonly()
 
 /** Strict wire codec for one field update. */
@@ -589,6 +596,7 @@ export const safeMarketSettingsUpdateSchema = z.discriminatedUnion('field', [
   z.object({ field: z.literal('aiAssistantEnabled'), value: z.boolean() }).readonly(),
   z.object({ field: z.literal('telemetryEnabled'), value: z.boolean() }).readonly(),
   z.object({ field: z.literal('featuredRandomEnabled'), value: z.boolean() }).readonly(),
+  z.object({ field: z.literal('includePrereleaseUpdates'), value: z.boolean() }).readonly(),
 ])
 
 const telemetryErrorCodeSchema = z.enum([

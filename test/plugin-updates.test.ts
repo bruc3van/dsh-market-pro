@@ -560,3 +560,151 @@ test('incompatible update candidates populate blockedKind for both host-too-old 
   await gitUpdater.check('demo')
   assert.equal(gitUpdater.getSnapshot().choices[0]?.blockedKind, 'host-too-old')
 })
+
+test('opt-in prerelease tracking selects newest compatible prereleases, syncs policy changes, and tags batch items', async () => {
+  let includePrerelease = false
+  const manager = host({
+    listBundles: async () => ok([
+      { name: 'pre-only', version: '1.0.0', installed: true, update: 'registry' },
+      { name: 'mixed', version: '1.0.0', installed: true, update: 'registry' },
+      { name: 'git-pre', version: '1.0.0', installed: true, update: 'git' },
+    ]),
+    listVersions: async (name) => {
+      if (name === 'pre-only') {
+        return ok(listed([
+          version('3.0.0-alpha.1', { prerelease: true, incompatible: { name: 'pre-only', version: '3.0.0-alpha.1', runtimeVersion: '0.2.2-rc.3', requirements: { 'engines.dsh': '>=1.0.0' } } }),
+          version('2.1.0-rc.2', { prerelease: true, deprecated: 'Broken rc' }),
+          version('2.0.0-rc.1', { prerelease: true, bundle: false }),
+          version('1.2.0-rc.1', { prerelease: true }),
+        ]))
+      }
+      return ok(listed([
+        version('2.1.0-beta.1', { prerelease: true }),
+        version('2.0.0'),
+      ]))
+    },
+  })
+  const firstIndex = 'https://first.test/index.json'
+  const secondIndex = 'https://second.test/index.json'
+  const market: UpdateMarketHost = {
+    listIndexes: async () => ok([{ url: firstIndex }, { url: secondIndex }]),
+    search: async (url) => ok(page([
+      url === firstIndex
+        ? gitEntry('git-pre', { version: '2.1.0-rc.1' })
+        : gitEntry('git-pre', { version: '2.0.0' }),
+    ])),
+  }
+
+  const updater = createPluginUpdater(
+    () => manager,
+    () => market,
+    () => '0.2.2-rc.3',
+    null,
+    () => includePrerelease,
+  )
+
+  // Default off: prerelease-only package has no badge; mixed selects stable; git-pre skips prerelease index for stable index.
+  await updater.probe()
+  let snap = updater.getSnapshot()
+  assert.equal(snap.available['pre-only'], undefined)
+  assert.equal(snap.available.mixed, '2.0.0')
+  assert.equal(snap.availableDetails.mixed?.prerelease, false)
+  assert.equal(snap.available['git-pre'], '2.0.0')
+  assert.equal(snap.availableDetails['git-pre']?.prerelease, false)
+
+  await updater.check('pre-only')
+  assert.equal(updater.getSnapshot().selected, '')
+
+  // Turn on opt-in prerelease tracking: syncPrereleasePolicy re-probes immediately and picks newest compatible non-deprecated prerelease.
+  includePrerelease = true
+  updater.syncPrereleasePolicy(true)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  snap = updater.getSnapshot()
+  assert.equal(snap.available['pre-only'], '1.2.0-rc.1')
+  assert.equal(snap.availableDetails['pre-only']?.prerelease, true)
+  assert.equal(snap.available.mixed, '2.1.0-beta.1')
+  assert.equal(snap.availableDetails.mixed?.prerelease, true)
+  assert.equal(snap.available['git-pre'], '2.1.0-rc.1')
+  assert.equal(snap.availableDetails['git-pre']?.prerelease, true)
+
+  await updater.check('pre-only')
+  assert.equal(updater.getSnapshot().selected, '1.2.0-rc.1')
+  await updater.check('git-pre')
+  assert.equal(updater.getSnapshot().selected, '2.1.0-rc.1')
+  assert.deepEqual(updater.getSnapshot().choices.map(c => c.source), [{ index: firstIndex, spec: gitSpec }])
+
+  // Batch items carry prerelease flag accurately.
+  await updater.startBatch(['pre-only', 'mixed'])
+  assert.deepEqual(
+    updater.getSnapshot().batch.items.map(i => [i.packageName, i.to, i.prerelease]),
+    [
+      ['pre-only', '1.2.0-rc.1', true],
+      ['mixed', '2.1.0-beta.1', true],
+    ],
+  )
+  updater.resetBatch()
+
+  // Turn off opt-in prerelease tracking: prerelease entries prune synchronously before probe finishes, then stable targets return.
+  includePrerelease = false
+  updater.syncPrereleasePolicy(false)
+  assert.equal(updater.getSnapshot().available['pre-only'], undefined)
+  assert.equal(updater.getSnapshot().available.mixed, undefined)
+  assert.equal(updater.getSnapshot().available['git-pre'], undefined)
+  await new Promise(resolve => setTimeout(resolve, 20))
+  snap = updater.getSnapshot()
+  assert.equal(snap.available['pre-only'], undefined)
+  assert.equal(snap.available.mixed, '2.0.0')
+  assert.equal(snap.available['git-pre'], '2.0.0')
+})
+
+test('syncPrereleasePolicy invalidates in-flight single-package probe and respects onlyIfProbed', async () => {
+  let includePrerelease = true
+  let listBundlesCalls = 0
+  let resolveOldSingleVersions!: (value: ReturnType<typeof ok<PluginVersionList>>) => void
+  let resolveSecondBundles!: (value: ReturnType<typeof ok<readonly { name: string; version: string; installed: boolean; update: 'registry' }[]>>) => void
+  let bundlesRound = 0
+  const manager = host({
+    listBundles: async () => {
+      listBundlesCalls += 1
+      bundlesRound += 1
+      if (bundlesRound === 2) {
+        return new Promise(resolve => { resolveSecondBundles = resolve })
+      }
+      return ok([{ name: 'pre-only', version: '1.0.0', installed: true, update: 'registry' }])
+    },
+    listVersions: async () => {
+      if (bundlesRound === 1) {
+        return new Promise(resolve => { resolveOldSingleVersions = resolve })
+      }
+      return ok(listed([version('1.2.0-rc.1', { prerelease: true })]))
+    },
+  })
+
+  const updater = createPluginUpdater(() => manager, () => undefined, () => '0.2.2-rc.5', null, () => includePrerelease)
+
+  // onlyIfProbed: true must do zero work before any probe has ever run.
+  updater.syncPrereleasePolicy(true, { onlyIfProbed: true })
+  await Promise.resolve()
+  assert.equal(listBundlesCalls, 0)
+
+  // Start a single-package probe while prerelease is enabled; pause it at listVersions.
+  const singleProbe = updater.probe(['pre-only'])
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Flip prerelease off while the new full probe is paused at listBundles (before packageProbeSeq updates).
+  includePrerelease = false
+  updater.syncPrereleasePolicy(false, { onlyIfProbed: true })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(listBundlesCalls, 2)
+
+  // Now the stale single-package probe resolves with a prerelease; policySeq must block it from writing back.
+  resolveOldSingleVersions(ok(listed([version('1.2.0-rc.1', { prerelease: true })])))
+  await singleProbe
+  assert.equal(updater.getSnapshot().available['pre-only'], undefined)
+  assert.equal(updater.getSnapshot().availableDetails['pre-only'], undefined)
+
+  // Finish the new full probe (with includePrerelease = false): still stays clean.
+  resolveSecondBundles(ok([{ name: 'pre-only', version: '1.0.0', installed: true, update: 'registry' }]))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(updater.getSnapshot().available['pre-only'], undefined)
+})

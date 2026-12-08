@@ -274,6 +274,21 @@ export const cssText = `
   line-height: 17px;
   vertical-align: 1px;
 }
+.dsh_market_prereleaseBadge {
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
+  color: var(--dsw-alias-state-warn-primary);
+}
+.dsh_market_directPanel .dsh_market_batchPrereleaseNotice {
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 32%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent);
+  color: var(--dsw-alias-state-warn-primary);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
 .dsh_market_batchChoice .dsh_market_batchChoiceMain {
   flex: 1;
   min-width: 0;
@@ -654,7 +669,7 @@ export const cssText = `
 }
 .dsh_market_skillGroupCount {
   display: inline-flex; align-items: center; justify-content: center;
-  min-width: 18px; height: 18px; padding: 0 6px; border-radius: var(--dsw-radius-pill);
+  min-width: 18px; height: 18px; padding: 0 6px; border-radius: var(--dsw-radius-pill); corner-shape: round;
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-tertiary);
   font-size: 11px; line-height: 16px; font-weight: 500; font-variant-numeric: tabular-nums;
@@ -1926,7 +1941,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 }
 .dsh_market_mcpHelpLink {
   display: inline-flex; align-items: center; gap: 4px; flex: none;
-  padding: 2px 8px; border-radius: var(--dsw-radius-pill);
+  padding: 2px 8px; border-radius: var(--dsw-radius-pill); corner-shape: round;
   border: 0.5px solid var(--dsw-alias-border-l2);
   background: transparent;
   color: var(--dsw-alias-label-secondary);
@@ -2445,11 +2460,13 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 }
 .dsh_market_manualSpinner,
 .dsh_market_inlineSpinner {
+  box-sizing: border-box;
   display: inline-block;
+  flex: none;
   width: 13px;
   height: 13px;
   margin-right: 6px;
-  border-radius: 50%;
+  border-radius: 50%; corner-shape: round;
   border: 1.5px solid currentColor;
   border-right-color: transparent;
   opacity: 0.85;

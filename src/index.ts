@@ -68,6 +68,8 @@ export interface Config {
   telemetryEnabled: Volatile<boolean>
   /** Live, profile-persisted switch for randomizing the featured plugins order on each market open. */
   featuredRandomEnabled: Volatile<boolean>
+  /** Live, profile-persisted opt-in switch to include prerelease versions in installed plugin update checks and defaults. */
+  includePrereleaseUpdates: Volatile<boolean>
   /** A complete market-catalog (schema 3) or legacy market-v2 JSON URL. */
   catalogBase: string
   /** Legacy schema-2 row limit. Schema 3 always returns the complete catalog. */
@@ -91,6 +93,7 @@ export const Config = z.object({
   aiAssistantEnabled: z.boolean().default(true).volatile(),
   telemetryEnabled: z.boolean().default(true).volatile(),
   featuredRandomEnabled: z.boolean().default(true).volatile(),
+  includePrereleaseUpdates: z.boolean().default(false).volatile(),
   catalogBase: z.string().default(DEFAULT_CATALOG_BASE),
   marketSize: z.natural().min(1).default(1000),
   profile: z.string().default(''),

@@ -5,16 +5,17 @@ import { formatUpdateChoiceBlocked } from './compatCopy.ts'
 import type { MarketLocale } from './copy.ts'
 import { isBundleInUse, type PluginUpdater, type UpdateState } from './pluginUpdates.ts'
 import { normalizeIgnoredVersion } from './updateIgnore.ts'
+import { pickDefaultUpdateChoice } from '../updateCandidate.ts'
 
 /** Checking is read-only; only the version confirmation invokes updateBundle. */
-export function PluginUpdatePanel({ open, state, updater, t, onClose }: {
-  open: boolean; state: UpdateState; updater: PluginUpdater; t: MarketLocale; onClose: () => void
+export function PluginUpdatePanel({ open, state, updater, includePrerelease = false, t, onClose }: {
+  open: boolean; state: UpdateState; updater: PluginUpdater; includePrerelease?: boolean; t: MarketLocale; onClose: () => void
 }) {
   const id = useId()
   const updating = state.phase === 'updating'
   const close = () => { if (!updating) { updater.close(); onClose() } }
   const selected = state.choices.find(version => version.version === state.selected)
-  const recommended = state.choices.find(version => !version.blocked && !version.prerelease && version.deprecated === undefined)?.version
+  const recommended = pickDefaultUpdateChoice(state.choices, includePrerelease)?.version
   const result = state.result
   const restore = result?.restore
   const ignoredRule = state.packageName ? state.ignored[state.packageName] : undefined
@@ -70,6 +71,11 @@ export function PluginUpdatePanel({ open, state, updater, t, onClose }: {
           return <>
             <p>{t('update.confirm', { from: state.installed, to: selected.version })}</p>
             {source && <p>{t('update.source')}: {source}</p>}
+            {selected.prerelease && (
+              <p className="dsh_market_batchPrereleaseNotice" role="status">
+                {t('update.prereleaseNotice')}
+              </p>
+            )}
             <p>{t('update.notice')}</p>
           </>
         })()}

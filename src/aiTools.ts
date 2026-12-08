@@ -18,6 +18,12 @@ import { isInstallSpec, packageNameFromInstallSpec, parseGitHubInstallSpec } fro
 import { PACKAGE_NAME, PACKAGE_NAME_PATTERN, VERSION_PATTERN } from './shapes.ts'
 import { excerptForTelemetry } from './telemetryError.ts'
 import { blocksHotUpdates, selectionWasRestored, updateKeepingSelection, type SelectionRestore } from './pluginUpdateRecovery.ts'
+import {
+  isCompatibleGitUpdateVersion,
+  isPrereleaseVersion,
+  pickGitUpdateCandidate,
+  pickRegistryUpdateCandidate,
+} from './updateCandidate.ts'
 import type {
   MarketCatalog,
   MarketCatalogResult,
@@ -332,6 +338,7 @@ interface ResolvedPluginUpdate {
   readonly packageName: string
   readonly installed: string
   readonly latest: string
+  readonly prerelease: boolean
   readonly kind: 'registry' | 'git'
   readonly self: boolean
   readonly source: { readonly registry: string | null } | { readonly spec: string }
@@ -387,9 +394,10 @@ async function resolveGitUpdate(
   sources: readonly { readonly url: string }[],
   packageName: string,
   exactVersion: string | null,
+  includePrerelease: boolean,
   signal?: AbortSignal,
 ): Promise<{
-  readonly found: { readonly version: string; readonly spec: string } | null
+  readonly found: { readonly version: string; readonly spec: string; readonly prerelease: boolean } | null
   readonly warnings: readonly string[]
 }> {
   const warnings: string[] = []
@@ -409,15 +417,18 @@ async function resolveGitUpdate(
         })
         const entry = page.entries.find(item => item.name === packageName)
         if (entry) {
-          const candidate = entry.versions.find((version) => {
-            if (!version.update) return false
-            if (!version.compatibility.compatible && version.compatibility.exempted !== true) return false
-            const clean = normalizeVersion(version.version)
-            if (wantedVersion !== null) return clean === wantedVersion
-            return !version.version.split('+')[0]!.includes('-')
-          })
+          const candidate = wantedVersion !== null
+            ? entry.versions.find(version => isCompatibleGitUpdateVersion(version) && normalizeVersion(version.version) === wantedVersion)
+            : pickGitUpdateCandidate(entry.versions, includePrerelease)
           if (candidate) {
-            return { found: { version: normalizeVersion(candidate.version), spec: candidate.install.spec }, warnings }
+            return {
+              found: {
+                version: normalizeVersion(candidate.version),
+                spec: candidate.install.spec,
+                prerelease: isPrereleaseVersion(candidate.version),
+              },
+              warnings,
+            }
           }
           break
         }
@@ -436,6 +447,7 @@ async function resolveGitUpdate(
 async function scanInstalledUpdates(
   deps: MarketAiToolDeps,
   requestedNames: readonly string[],
+  includePrerelease: boolean,
   signal?: AbortSignal,
 ): Promise<{
   readonly available: boolean
@@ -491,8 +503,7 @@ async function scanInstalledUpdates(
           errors.push({ packageName: bundle.name, reason: sanitizeUntrustedText(list.reason, 200) })
           continue
         }
-        const candidate = list.versions.find(version =>
-          version.bundle && version.incompatible === undefined && !version.prerelease && version.deprecated === undefined)
+        const candidate = pickRegistryUpdateCandidate(list.versions, includePrerelease)
         if (!candidate) {
           upToDateCount += 1
           continue
@@ -501,6 +512,7 @@ async function scanInstalledUpdates(
           packageName: bundle.name,
           installed: list.installed || bundle.version || '',
           latest: normalizeVersion(candidate.version),
+          prerelease: candidate.prerelease,
           kind: 'registry',
           self: bundle.name === PACKAGE_NAME,
           source: { registry: list.registry },
@@ -517,7 +529,7 @@ async function scanInstalledUpdates(
           errors.push({ packageName: bundle.name, reason: 'No subscription index is configured for Git updates.' })
           continue
         }
-        const resolved = await resolveGitUpdate(market, gitSources, bundle.name, null, signal)
+        const resolved = await resolveGitUpdate(market, gitSources, bundle.name, null, includePrerelease, signal)
         if (!resolved.found) {
           if (resolved.warnings.length > 0) {
             errors.push({ packageName: bundle.name, reason: sanitizeUntrustedText(resolved.warnings.join('; '), 240) })
@@ -530,6 +542,7 @@ async function scanInstalledUpdates(
           packageName: bundle.name,
           installed: bundle.version ?? '',
           latest: resolved.found.version,
+          prerelease: resolved.found.prerelease,
           kind: 'git',
           self: bundle.name === PACKAGE_NAME,
           source: { spec: resolved.found.spec },
@@ -624,6 +637,7 @@ async function resolvePinnedUpdates(
           packageName: bundle.name,
           installed: list.installed || bundle.version || '',
           latest: normalizeVersion(match.version),
+          prerelease: match.prerelease,
           kind: 'registry',
           self: bundle.name === PACKAGE_NAME,
           source: { registry: list.registry },
@@ -640,7 +654,7 @@ async function resolvePinnedUpdates(
           unavailable.push({ packageName: bundle.name, version: targetVersion, reason: 'No subscription index is configured for Git updates.' })
           continue
         }
-        const resolved = await resolveGitUpdate(market, gitSources, bundle.name, targetVersion, signal)
+        const resolved = await resolveGitUpdate(market, gitSources, bundle.name, targetVersion, true, signal)
         if (!resolved.found) {
           const detail = resolved.warnings.length > 0
             ? sanitizeUntrustedText(resolved.warnings.join('; '), 220)
@@ -652,6 +666,7 @@ async function resolvePinnedUpdates(
           packageName: bundle.name,
           installed: bundle.version ?? '',
           latest: resolved.found.version,
+          prerelease: resolved.found.prerelease,
           kind: 'git',
           self: bundle.name === PACKAGE_NAME,
           source: { spec: resolved.found.spec },
@@ -683,18 +698,28 @@ async function requestPluginUpdateApproval(
   if (exec?.agent === undefined) {
     throw new Error('Plugin updates require user approval, but this call has no calling Agent to prompt through.')
   }
-  const fullList = plan
-    .map(item => `${sanitizeUntrustedText(item.packageName, 120)} (${sanitizeUntrustedText(item.installed, 60) || '?'} → ${sanitizeUntrustedText(item.latest, 60)})`)
-    .join(', ')
-  const reason = `Update ${plan.length} confirmed DSH plugin(s): ${fullList}`
+  const prereleaseCount = plan.filter(item => item.prerelease).length
+  const formatItem = (item: ResolvedPluginUpdate, prereleaseTag: string): string => {
+    const base = `${sanitizeUntrustedText(item.packageName, 120)} (${sanitizeUntrustedText(item.installed, 60) || '?'} → ${sanitizeUntrustedText(item.latest, 60)})`
+    return item.prerelease ? `${base}${prereleaseTag}` : base
+  }
+  const fullListEn = plan.map(item => formatItem(item, ' [prerelease]')).join(', ')
+  const fullListZh = plan.map(item => formatItem(item, ' [预发布版]')).join(', ')
+  const prereleaseWarningEn = prereleaseCount > 0
+    ? ` Includes ${prereleaseCount} prerelease version(s), which may be unstable.`
+    : ''
+  const prereleaseWarningZh = prereleaseCount > 0
+    ? `（注意：本次包含 ${prereleaseCount} 个预发布版本，可能不稳定。）`
+    : ''
+  const reason = `Update ${plan.length} confirmed DSH plugin(s): ${fullListEn}${prereleaseWarningEn}`
   const outcome = await approver.request({
     agent: exec.agent,
     toolName: MARKET_TOOL_NAME,
     ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
     reason,
     displayReason: {
-      zh: `允许按顺序更新以下 ${plan.length} 个已确认的插件（失败项将自动跳过并尝试恢复原版本）：${fullList}`,
-      en: `Allow updating the following ${plan.length} confirmed plugin(s) sequentially (failures are skipped with automatic rollback attempt): ${fullList}`,
+      zh: `允许按顺序更新以下 ${plan.length} 个已确认的插件（失败项将自动跳过并尝试恢复原版本）：${fullListZh}${prereleaseWarningZh}`,
+      en: `Allow updating the following ${plan.length} confirmed plugin(s) sequentially (failures are skipped with automatic rollback attempt): ${fullListEn}${prereleaseWarningEn}`,
     },
     ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
   })
@@ -881,6 +906,7 @@ function formatInstallDiagnostics(value: {
 function checkUpdatesMeta(report: {
   readonly available: boolean
   readonly updatableCount: number
+  readonly prereleaseCount: number
   readonly upToDateCount: number
   readonly errorCount: number
   readonly uncheckedCount: number
@@ -896,6 +922,7 @@ function checkUpdatesMeta(report: {
     return {
       status: 'updates-available',
       nextStep: 'Present the updatable plugins (installed -> latest).'
+        + (report.prereleaseCount > 0 ? ' Clearly flag any prerelease target(s) before asking for confirmation.' : '')
         + (report.errorCount > 0 ? ' Mention the failed checks in errors.' : '') + unchecked
         + ' Ask for explicit user confirmation before calling update_plugins with the exact confirmed { packageName, version } pairs.',
     }
@@ -1117,10 +1144,13 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
 
       if (args.action === 'check_updates') {
         const requested = collectRequestedNames(args.target, args.targets)
-        const report = await scanInstalledUpdates(deps, requested, exec?.signal)
+        const includePrerelease = settings.includePrereleaseUpdates === true
+        const report = await scanInstalledUpdates(deps, requested, includePrerelease, exec?.signal)
+        const prereleaseCount = report.updatable.filter(item => item.prerelease).length
         const meta = checkUpdatesMeta({
           available: report.available,
           updatableCount: report.updatable.length,
+          prereleaseCount,
           upToDateCount: report.upToDateCount,
           errorCount: report.errors.length,
           uncheckedCount: report.notFound.length + report.notUpdatable.length,
@@ -1129,6 +1159,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
           status: meta.status,
           profile: deps.profile,
           available: report.available,
+          includePrereleaseUpdates: includePrerelease,
           ...(report.reason !== undefined ? { reason: report.reason } : {}),
           totalInstalled: report.totalInstalled,
           updatableCount: report.updatable.length,
@@ -1138,6 +1169,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             installed: sanitizeUntrustedText(item.installed, 60),
             latest: sanitizeUntrustedText(item.latest, 60),
             kind: item.kind,
+            ...(item.prerelease ? { prerelease: true } : {}),
             ...(item.self ? { self: true } : {}),
           })),
           ...(report.notUpdatable.length > 0 ? { notUpdatable: report.notUpdatable.map(name => sanitizeUntrustedText(name, 120)) } : {}),

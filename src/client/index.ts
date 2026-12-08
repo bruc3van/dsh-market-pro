@@ -150,6 +150,7 @@ const defaultSettings = (): SafeMarketSettings => ({
   aiAssistantEnabled: true,
   telemetryEnabled: true,
   featuredRandomEnabled: true,
+  includePrereleaseUpdates: false,
 })
 
 function detectClientHostKind(): TelemetryHostKind {
@@ -239,6 +240,7 @@ export function apply(ctx: ClientContext): void {
   // walks the cordis fiber chain, which stops at the Loader's runtime-less
   // internal forks between a plugin entry and the root fiber.
   let market: SafeMarketFace | undefined
+  let syncUpdaterChannel: ((enabled: boolean, options?: { readonly onlyIfProbed?: boolean }) => void) | undefined
 
   const fetchCatalog = async (force: boolean): Promise<MarketCatalogResult> => {
     const remote = market
@@ -262,7 +264,11 @@ export function apply(ctx: ClientContext): void {
       const result = await remote.getSettings()
       if (market !== remote || generation !== settingsGeneration) return
       if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      const prevPrerelease = scope.getSnapshot().value.includePrereleaseUpdates
       scope.set({ ...scope.getSnapshot(), value: result.value, settingsReady: true })
+      if (result.value.includePrereleaseUpdates !== prevPrerelease) {
+        syncUpdaterChannel?.(result.value.includePrereleaseUpdates, { onlyIfProbed: true })
+      }
     } catch (error) {
       if (market !== remote || generation !== settingsGeneration) return
       reportError('settings read', error)
@@ -279,7 +285,11 @@ export function apply(ctx: ClientContext): void {
     const result = await remote.updateSettings(update)
     if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
     if (market === remote && generation === settingsGeneration) {
+      const prevPrerelease = scope.getSnapshot().value.includePrereleaseUpdates
       scope.set({ ...scope.getSnapshot(), value: result.value, settingsReady: true, settingsReadError: undefined })
+      if (result.value.includePrereleaseUpdates !== prevPrerelease) {
+        syncUpdaterChannel?.(result.value.includePrereleaseUpdates, { onlyIfProbed: true })
+      }
     }
     if (update.field === 'aiAssistantEnabled') refreshSkills()
     if (update.field === 'enabled' && !result.value.enabled) catalogCache.invalidate()
@@ -573,7 +583,10 @@ export function apply(ctx: ClientContext): void {
     () => ctx.reflect.get('remote.pluginManager') as UpdateHost | undefined,
     () => ctx.reflect.get('remote.pluginMarket') as UpdateMarketHost | undefined,
     () => scope.getSnapshot().dshVersion,
+    undefined,
+    () => scope.getSnapshot().value.includePrereleaseUpdates,
   )
+  syncUpdaterChannel = (enabled, options) => { pluginUpdater.syncPrereleasePolicy(enabled, options) }
   ctx.effect(() => ctx.remote.$on('plugin-manager/update-state', progress => pluginUpdater.progress(progress)), 'dsh-market-pro: update progress')
   ctx.effect(() => {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {}

@@ -19,6 +19,7 @@ export function registerSafeMarketSettings(ctx: Context, config: Config): {
       aiAssistantEnabled: config.aiAssistantEnabled.get(),
       telemetryEnabled: config.telemetryEnabled.get(),
       featuredRandomEnabled: config.featuredRandomEnabled.get(),
+      includePrereleaseUpdates: config.includePrereleaseUpdates.get(),
     }),
     update: patch => ctx.settings.update(entryId, patch),
   }

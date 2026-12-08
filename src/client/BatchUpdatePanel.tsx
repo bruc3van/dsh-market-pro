@@ -5,6 +5,7 @@ import type { MarketLocale } from './copy.ts'
 import { MarketButton } from './MarketButton.tsx'
 import { shortName } from './owned.ts'
 import { isBundleInUse, orderBatchTargets, type AvailableUpdate, type BatchItemStatus, type BatchUpdateItem, type PluginUpdater, type UpdateState } from './pluginUpdates.ts'
+import { isPrereleaseVersion } from '../updateCandidate.ts'
 
 function isSuccessStatus(status: BatchItemStatus): boolean {
   return status === 'applied' || status === 'restart-required'
@@ -43,10 +44,11 @@ function restoreText(t: MarketLocale, restore: BatchUpdateItem['restoreApplicati
 }
 
 /** Three-stage sequential batch updater: confirm list -> run with skip-on-failure -> summary. */
-export function BatchUpdatePanel({ open, state, updater, busy = false, t, onClose }: {
+export function BatchUpdatePanel({ open, state, updater, includePrerelease = false, busy = false, t, onClose }: {
   open: boolean
   state: UpdateState
   updater: PluginUpdater
+  includePrerelease?: boolean
   busy?: boolean
   t: MarketLocale
   onClose: () => void
@@ -58,19 +60,42 @@ export function BatchUpdatePanel({ open, state, updater, busy = false, t, onClos
   )
   const [selected, setSelected] = useState<readonly string[]>([])
   const initializedSelection = useRef(false)
+  const knownCandidatesRef = useRef<Set<string>>(new Set())
 
   useEffect(() => {
     if (!open || batch.phase !== 'idle') {
       initializedSelection.current = false
+      knownCandidatesRef.current = new Set()
       return
     }
+    const names = candidates.map(item => item.packageName)
+    const currentNames = new Set(names)
     if (!initializedSelection.current) {
       initializedSelection.current = true
-      setSelected(candidates.map(item => item.packageName))
+      knownCandidatesRef.current = currentNames
+      setSelected(names)
+      return
     }
+    const previousKnown = knownCandidatesRef.current
+    const newlyAdded = names.filter(name => !previousKnown.has(name))
+    knownCandidatesRef.current = currentNames
+    setSelected(previous => {
+      const kept = previous.filter(name => currentNames.has(name))
+      const next = [...kept, ...newlyAdded]
+      if (next.length === previous.length && next.every((name, idx) => name === previous[idx])) {
+        return previous
+      }
+      return next
+    })
   }, [open, batch.phase, candidates])
 
   const selectedSet = useMemo(() => new Set(selected), [selected])
+  const itemIsPrerelease = (item: Pick<AvailableUpdate, 'version' | 'prerelease'>) =>
+    item.prerelease === true || isPrereleaseVersion(item.version)
+  const selectedPrereleaseCount = candidates.filter(
+    item => selectedSet.has(item.packageName) && itemIsPrerelease(item),
+  ).length
+  const anyCandidatePrerelease = candidates.some(itemIsPrerelease)
   const chosenCount = candidates.filter(item => selectedSet.has(item.packageName)).length
   const running = batch.phase === 'running'
 
@@ -117,6 +142,7 @@ export function BatchUpdatePanel({ open, state, updater, busy = false, t, onClos
       packageName: item.packageName,
       installed: item.from,
       version: item.to,
+      prerelease: item.prerelease,
       kind: item.kind,
       source: item.source,
     }))
@@ -145,12 +171,13 @@ export function BatchUpdatePanel({ open, state, updater, busy = false, t, onClos
         <div className="dsh_market_updateBody">
           {batch.phase === 'idle' && (
             <>
-              <p>{t('batchUpdate.subtitle')}</p>
+              <p>{t(includePrerelease || anyCandidatePrerelease ? 'batchUpdate.subtitlePrerelease' : 'batchUpdate.subtitle')}</p>
               {candidates.length > 0 ? (
                 <fieldset className="dsh_market_installChoices">
                   <div className="dsh_market_updateChoiceList">
                     {candidates.map(item => {
                       const isSelf = item.packageName === PACKAGE_NAME
+                      const isPrerelease = itemIsPrerelease(item)
                       return (
                         <label className="dsh_market_installChoice dsh_market_batchChoice" key={item.packageName}>
                           <input
@@ -161,6 +188,7 @@ export function BatchUpdatePanel({ open, state, updater, busy = false, t, onClos
                           <span className="dsh_market_batchChoiceMain">
                             <span className="dsh_market_batchNameRow">
                               <strong title={item.packageName}>{shortName(item.packageName)}</strong>
+                              {isPrerelease && <em className="dsh_market_updateBadge dsh_market_prereleaseBadge">{t('update.prerelease')}</em>}
                               {isSelf && <em className="dsh_market_updateBadge">{t('batchUpdate.selfLast')}</em>}
                             </span>
                             <small className="dsh_market_batchTransition">
@@ -174,6 +202,11 @@ export function BatchUpdatePanel({ open, state, updater, busy = false, t, onClos
                 </fieldset>
               ) : (
                 <p>{t('update.latest')}</p>
+              )}
+              {selectedPrereleaseCount > 0 && (
+                <p className="dsh_market_batchPrereleaseNotice" role="status">
+                  {t('batchUpdate.prereleaseNotice', { count: String(selectedPrereleaseCount) })}
+                </p>
               )}
               <p>{t('update.notice')}</p>
             </>
@@ -195,6 +228,7 @@ export function BatchUpdatePanel({ open, state, updater, busy = false, t, onClos
                     <div className="dsh_market_batchRowHead">
                       <span className="dsh_market_batchRowName" title={item.packageName}>
                         <strong>{shortName(item.packageName)}</strong>
+                        {item.prerelease && <em className="dsh_market_updateBadge dsh_market_prereleaseBadge">{t('update.prerelease')}</em>}
                         {item.self && <em className="dsh_market_updateBadge">{t('batchUpdate.selfLast')}</em>}
                       </span>
                       <span className="dsh_market_batchState" data-tone={isBundleInUse(item.result) ? 'warn' : itemTone(item.status)}>
@@ -230,6 +264,7 @@ export function BatchUpdatePanel({ open, state, updater, busy = false, t, onClos
                       <div className="dsh_market_batchRowHead">
                         <span className="dsh_market_batchRowName" title={item.packageName}>
                           <strong>{shortName(item.packageName)}</strong>
+                          {item.prerelease && <em className="dsh_market_updateBadge dsh_market_prereleaseBadge">{t('update.prerelease')}</em>}
                           {item.self && <em className="dsh_market_updateBadge">{t('batchUpdate.selfLast')}</em>}
                         </span>
                         <span className="dsh_market_batchState" data-tone={isBundleInUse(item.result) ? 'warn' : itemTone(item.status)}>

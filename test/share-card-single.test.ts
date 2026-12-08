@@ -532,7 +532,7 @@ test('MarketSection renders per-card share buttons on catalog, installed, and of
   }
 
   const snapshot = {
-    value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false },
+    value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false },
     settingsReady: true,
     profile: 'web',
     version: '1.22.2',

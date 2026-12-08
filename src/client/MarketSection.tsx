@@ -2611,9 +2611,9 @@ export function MarketSection({
         onInstalled={handleManualInstalled}
         onReview={reviewInstalled} reviewBusy={installBusy} reviewAvailable={snapshot.profile !== null}
         reviewMessage={reviewResult?.status === 'error' || reviewResult?.status === 'needs-workspace' ? reviewResult.message : ''} />}
-      {pluginUpdater && updateState && <PluginUpdatePanel open={updateOpen} state={updateState} updater={pluginUpdater} t={t}
+      {pluginUpdater && updateState && <PluginUpdatePanel open={updateOpen} state={updateState} updater={pluginUpdater} includePrerelease={snapshot.value.includePrereleaseUpdates} t={t}
         onClose={() => setOverlay(current => (current.kind === 'update' ? { kind: 'none' } : current))} />}
-      {pluginUpdater && updateState && <BatchUpdatePanel open={batchUpdateOpen} state={updateState} updater={pluginUpdater} busy={installBusy} t={t}
+      {pluginUpdater && updateState && <BatchUpdatePanel open={batchUpdateOpen} state={updateState} updater={pluginUpdater} includePrerelease={snapshot.value.includePrereleaseUpdates} busy={installBusy} t={t}
         onClose={() => setOverlay(current => (current.kind === 'batch-update' ? { kind: 'none' } : current))} />}
       {batchUninstaller && batchUninstallState && (
         <BatchUninstallPanel

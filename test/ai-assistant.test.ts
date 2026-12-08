@@ -1959,3 +1959,133 @@ test('install_plugin approval shows the catalog standing, drops spoofed manifest
 test('sanitizeUntrustedText strips invisible fillers and variation selectors', () => {
   assert.equal(sanitizeUntrustedText('a\u00adb\u034fc\u115fd\u180ee\ufe0ff\u3164g\u{e0101}h', 100), 'abcdefgh')
 })
+
+test('dsh_market_pro check_updates and update_plugins respect includePrereleaseUpdates and flag prereleases in output and approval', async () => {
+  let includePrereleaseUpdates = false
+  const approvals: { reason: string; zh: string; en: string }[] = []
+
+  const tool = createMarketAiToolDefinition({
+    profile: 'desktop',
+    readSettings: () => ({
+      enabled: true,
+      aiAssistantEnabled: true,
+      telemetryEnabled: false,
+      featuredRandomEnabled: true,
+      includePrereleaseUpdates,
+    }),
+    readCatalog: async () => { throw new Error('catalog must not be called for plugin updates') },
+    listInstalled: async () => installedResultFixture,
+    readMcp: () => mcpFixture,
+    pluginManager: () => ({
+      listBundles: async () => [
+        { name: 'pre-only', version: '1.0.0', installed: true, update: 'registry' },
+        { name: 'mixed-plugin', version: '1.0.0', installed: true, update: 'registry' },
+        { name: 'git-pre', version: '1.0.0', installed: true, update: 'git' },
+      ],
+      listVersions: async (name) => ({
+        status: 'listed',
+        installed: '1.0.0',
+        registry: 'https://registry.npmjs.org/',
+        versions: name === 'pre-only'
+          ? [
+            { version: '3.0.0-rc.1', prerelease: true, bundle: true, incompatible: { name: 'pre-only', version: '3.0.0-rc.1', requirements: { 'engines.dsh': '>=1.0.0' } } },
+            { version: '2.0.0-rc.2', prerelease: true, deprecated: 'Pulled rc', bundle: true },
+            { version: '1.5.0-rc.1', prerelease: true, bundle: false },
+            { version: '1.2.0-rc.1', prerelease: true, bundle: true },
+          ]
+          : [
+            { version: '2.1.0-beta.1', prerelease: true, bundle: true },
+            { version: '2.0.0', prerelease: false, bundle: true },
+          ],
+      }),
+      updateBundle: async (name, to) => ({
+        from: '1.0.0',
+        to,
+        step: 'install',
+        result: { changed: true, application: 'applied', stage: 'install', target: `${name}@${to}` },
+      }),
+    }),
+    pluginMarket: () => ({
+      listIndexes: () => [{ url: 'https://example.test/index.json' }],
+      search: async () => ({
+        fetchedAt: 1,
+        nextOffset: null,
+        entries: [{
+          name: 'git-pre',
+          versions: [
+            { version: '1.3.0-rc.1', update: true, compatibility: { compatible: true }, install: { spec: 'git+https://github.com/o/r.git#' + 'a'.repeat(40) } },
+            { version: '1.1.0', update: true, compatibility: { compatible: true }, install: { spec: 'git+https://github.com/o/r.git#' + 'b'.repeat(40) } },
+          ],
+        }],
+      }),
+    }),
+    getApprover: () => ({
+      request: async (req) => {
+        approvals.push({ reason: req.reason, zh: req.displayReason.zh, en: req.displayReason.en })
+        return 'allowed-once'
+      },
+    }),
+  }) as { execute: (args: unknown, exec?: { agent?: unknown }) => Promise<string> }
+
+  // Default off: only stable candidates appear, prerelease-only is counted as upToDate.
+  const stableOnly = JSON.parse(await tool.execute({ action: 'check_updates' })) as {
+    includePrereleaseUpdates: boolean
+    upToDateCount: number
+    updatable: { packageName: string; latest: string; prerelease?: boolean }[]
+    nextStep: string
+  }
+  assert.equal(stableOnly.includePrereleaseUpdates, false)
+  assert.equal(stableOnly.upToDateCount, 1)
+  assert.deepEqual(
+    stableOnly.updatable.map(u => [u.packageName, u.latest, u.prerelease]),
+    [
+      ['mixed-plugin', '2.0.0', undefined],
+      ['git-pre', '1.1.0', undefined],
+    ],
+  )
+  assert.equal(stableOnly.nextStep.includes('prerelease'), false)
+
+  // Stable-only update_plugins approval omits prerelease warnings.
+  await tool.execute(
+    { action: 'update_plugins', updates: [{ packageName: 'mixed-plugin', version: '2.0.0' }] },
+    { agent: { id: 'a1' } },
+  )
+  assert.equal(approvals[0]!.reason.includes('prerelease'), false)
+  assert.equal(approvals[0]!.zh.includes('预发布'), false)
+
+  // Opt-in on: prereleases surface with prerelease: true and approval flags them clearly.
+  includePrereleaseUpdates = true
+  const withPrereleases = JSON.parse(await tool.execute({ action: 'check_updates' })) as {
+    includePrereleaseUpdates: boolean
+    upToDateCount: number
+    updatable: { packageName: string; latest: string; prerelease?: boolean }[]
+    nextStep: string
+  }
+  assert.equal(withPrereleases.includePrereleaseUpdates, true)
+  assert.equal(withPrereleases.upToDateCount, 0)
+  assert.deepEqual(
+    withPrereleases.updatable.map(u => [u.packageName, u.latest, u.prerelease]),
+    [
+      ['pre-only', '1.2.0-rc.1', true],
+      ['mixed-plugin', '2.1.0-beta.1', true],
+      ['git-pre', '1.3.0-rc.1', true],
+    ],
+  )
+  assert.match(withPrereleases.nextStep, /Clearly flag any prerelease target/)
+
+  await tool.execute(
+    {
+      action: 'update_plugins',
+      updates: [
+        { packageName: 'pre-only', version: '1.2.0-rc.1' },
+        { packageName: 'git-pre', version: '1.3.0-rc.1' },
+      ],
+    },
+    { agent: { id: 'a1' } },
+  )
+  assert.match(approvals[1]!.reason, /pre-only \(1\.0\.0 → 1\.2\.0-rc\.1\) \[prerelease\]/)
+  assert.match(approvals[1]!.reason, /git-pre \(1\.0\.0 → 1\.3\.0-rc\.1\) \[prerelease\]/)
+  assert.match(approvals[1]!.reason, /Includes 2 prerelease version\(s\)/)
+  assert.match(approvals[1]!.zh, /pre-only \(1\.0\.0 → 1\.2\.0-rc\.1\) \[预发布版\]/)
+  assert.match(approvals[1]!.zh, /包含 2 个预发布版本/)
+})

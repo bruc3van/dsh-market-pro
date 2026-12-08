@@ -4,7 +4,7 @@ All-in-one **plugin, Agent Skills & MCP marketplace** for DeepSeek Harness (DSH)
 
 | Capability | Discover subscription feed (`index.json`) | With **DSH Market Pro** installed |
 | --- | --- | --- |
-| **Plugin catalog size** | ~**2,800** plugins (bounded by single-file size & load budget) | Full **30,000+ verified community catalog** + Editor's Picks / Last Month / Official Experimental |
+| **Plugin catalog size** | **Top-star direct-install subset** (kept within a 5 MiB feed gateway budget for fast loading) | Full **30,000+ verified community catalog** + Editor's Picks / Last Month / Official Experimental |
 | **MCP management** | Not supported | **200 built-in curated MCPs** + `mcpServers` JSON paste import + encrypted credentials + live connection probe & tool browser |
 | **Agent Skills** | Not supported | **100 curated skills** with zero-`npx` direct install (global or project scope), grouped view & safe removal |
 | **In-chat AI discovery** | Read-only in Creator mode only | **`/market-pro` available in Standard mode** — audits installed items, checks compatibility, installs via native approval |
