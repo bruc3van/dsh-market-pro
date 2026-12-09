@@ -1699,7 +1699,7 @@ function compactV4Feed(overrides: Record<string, unknown> = {}) {
 }
 
 test('parseSelectionMeta and selectionMetaUrlOf handle live envelope shape, bounds, and URL mapping', () => {
-  assert.equal(CATALOG_FORMAT, 14)
+  assert.equal(CATALOG_FORMAT, 16)
   assert.equal(TARBALL_SELECTION_META_PATH, 'package/data/plugin-selection-meta.json')
   assert.equal(selectionMetaUrlOf(DEFAULT_CATALOG_BASE), 'https://cdn.jsdelivr.net/npm/awesome-dsh-plugin-feed@latest/data/plugin-selection-meta.json')
   assert.equal(selectionMetaUrlOf(MIRROR_CATALOG_BASE), 'https://unpkg.com/awesome-dsh-plugin-feed@latest/data/plugin-selection-meta.json')

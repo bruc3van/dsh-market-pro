@@ -93,6 +93,50 @@ export interface MarketFeatured {
   readonly entries: readonly MarketFeaturedEntry[]
 }
 
+/** One category in the curated non-plugin ecosystem showcase. */
+export interface MarketEcosystemCategory {
+  readonly id: string
+  readonly zh: string
+  readonly en: string
+}
+
+/** Optional risk/usage reminder attached to an ecosystem project card. */
+export interface MarketEcosystemNotice {
+  readonly level: 'warning' | 'info'
+  readonly zh: string
+  readonly en: string
+}
+
+/** One non-plugin DSH ecosystem project recommended alongside the marketplace. */
+export interface MarketEcosystemEntry {
+  readonly fullName: string
+  readonly owner: string
+  readonly name: string
+  readonly url: string
+  readonly category: string
+  readonly roleZh: string
+  readonly roleEn: string
+  readonly summaryZh: string
+  readonly summaryEn: string
+  readonly stars: number
+  readonly license?: string
+  readonly language?: string
+  readonly pushedAt?: string
+  readonly homepage?: string
+  readonly platforms?: readonly string[]
+  readonly archived?: boolean
+  readonly notice?: MarketEcosystemNotice
+}
+
+/** Curated non-plugin DSH ecosystem projects shipped with the catalog feed. */
+export interface MarketEcosystem {
+  readonly titleZh: string
+  readonly titleEn: string
+  readonly updatedAt: string
+  readonly categories: readonly MarketEcosystemCategory[]
+  readonly entries: readonly MarketEcosystemEntry[]
+}
+
 /** The reduced catalog the browser renders. */
 export interface MarketCatalog {
   readonly items: readonly MarketPlugin[]
@@ -107,6 +151,8 @@ export interface MarketCatalog {
    * editorial list. On older schema-3 feeds, `featured` carries the subscription.
    */
   readonly subscription?: MarketFeatured
+  /** Curated non-plugin DSH ecosystem showcase, when carried by the feed. */
+  readonly ecosystem?: MarketEcosystem
   /** When the upstream crawl ran (the snapshot's own timestamp). */
   readonly fetchedAt: string
   /**
@@ -466,7 +512,7 @@ export interface UninstallInstalledUpdate {
 const compatFallbackSchema = z.object({
   selectedVersion: z.string().max(80),
   latestVersion: z.string().max(80),
-  latestEngine: z.string().max(400).optional(),
+  latestEngine: z.string().max(2000).optional(),
 }).readonly()
 
 const installInfoSchema = z.object({
@@ -475,7 +521,7 @@ const installInfoSchema = z.object({
     install: z.string().refine(isInstallSpec),
     profile: z.string().max(2000),
     note: z.string().max(2000),
-    dshEngine: z.string().max(400).optional(),
+    dshEngine: z.string().max(2000).optional(),
     compatFallback: compatFallbackSchema.optional(),
   })).max(30),
   tasks: z.array(z.string().max(2000)).max(30),
@@ -530,12 +576,66 @@ export const marketFeaturedSchema = z.object({
   entries: z.array(z.object({ item: marketPluginSchema, reason: z.string() }).readonly()).readonly(),
 }).readonly()
 
+function isHttpsUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' && parsed.hostname !== '' && !parsed.username && !parsed.password
+  } catch {
+    return false
+  }
+}
+
+/** Strict wire codec for one ecosystem category. */
+export const marketEcosystemCategorySchema = z.object({
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/),
+  zh: z.string().min(1),
+  en: z.string().min(1),
+}).readonly()
+
+/** Strict wire codec for one ecosystem notice banner. */
+export const marketEcosystemNoticeSchema = z.object({
+  level: z.union([z.literal('warning'), z.literal('info')]),
+  zh: z.string().min(1),
+  en: z.string().min(1),
+}).readonly()
+
+/** Strict wire codec for one non-plugin ecosystem project entry. */
+export const marketEcosystemEntrySchema = z.object({
+  fullName: z.string().regex(REPOSITORY_SLUG_PATTERN),
+  owner: z.string().min(1),
+  name: z.string().min(1),
+  url: z.string().refine(isHttpsUrl, 'url must be an https URL'),
+  category: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/),
+  roleZh: z.string().min(1),
+  roleEn: z.string().min(1),
+  summaryZh: z.string().min(1),
+  summaryEn: z.string().min(1),
+  stars: z.number().int().min(0),
+  license: z.string().optional(),
+  language: z.string().optional(),
+  pushedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  homepage: z.string().refine(isHttpsUrl, 'homepage must be an https URL').optional(),
+  platforms: z.array(z.string().min(1)).readonly().optional(),
+  archived: z.boolean().optional(),
+  notice: marketEcosystemNoticeSchema.optional(),
+}).readonly()
+
+/** Strict wire codec for the ecosystem showcase block. */
+export const marketEcosystemSchema = z.object({
+  titleZh: z.string(),
+  titleEn: z.string(),
+  updatedAt: z.string(),
+  categories: z.array(marketEcosystemCategorySchema).readonly(),
+  entries: z.array(marketEcosystemEntrySchema).readonly(),
+}).readonly()
+
 /** Strict wire codec for the reduced catalog. */
 export const marketCatalogSchema = z.object({
   items: z.array(marketPluginSchema).readonly(),
   categories: z.array(marketCategorySchema).readonly(),
   featured: marketFeaturedSchema.optional(),
   subscription: marketFeaturedSchema.optional(),
+  ecosystem: marketEcosystemSchema.optional(),
   fetchedAt: z.string(),
   publishedAt: z.string().optional(),
   feedVersion: z.string().optional(),

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import {
+  boundDshEngineRange,
   classifyIncompatibleItems,
   classifyRangeDirection,
   classifyRequirementRecord,
@@ -323,4 +324,18 @@ test('compatCopy formats zh and en messages across all directions and contexts',
     formatFallbackNoticeText({ selectedVersion: '1.7.0', latestVersion: '1.17.0', latestEngine: '>=0.3.0' }, '0.2.1', tZh),
     /v1\.7\.0.*v1\.17\.0/,
   )
+})
+
+test('boundDshEngineRange preserves long multi-branch ranges like dsh-remote and trims only on || boundaries', () => {
+  const longRange = '>=0.1.0-rc.6 <0.3.0 >=0.1.2-rc.1 || >=0.1.0-rc.6 <0.3.0 >=0.1.5-0 <0.1.6 || >=0.1.0-rc.6 <0.3.0 >=0.1.7-0 <0.1.8 || >=0.1.0-rc.6 <0.3.0 >=0.2.0-0 <0.2.1 || >=0.1.0-rc.6 <0.3.0 >=0.2.1-0 <0.2.2 || >=0.1.0-rc.6 <0.3.0 >=0.2.2-0 <0.2.3 || >=0.1.5-0 <0.1.6 >=0.1.2-rc.1 <0.3.0 || >=0.1.5-0 <0.1.6 || >=0.1.7-0 <0.1.8 >=0.1.2-rc.1 <0.3.0 || >=0.1.7-0 <0.1.8 || >=0.2.0-0 <0.2.1 >=0.1.2-rc.1 <0.3.0 || >=0.2.0-0 <0.2.1 || >=0.2.0-0 <0.2.1 >=0.2.1-0 <0.2.2 || >=0.2.1-0 <0.2.2 >=0.1.2-rc.1 <0.3.0 || >=0.2.1-0 <0.2.2 >=0.2.0-0 <0.2.1 || >=0.2.1-0 <0.2.2 || >=0.2.1-0 <0.2.2 >=0.2.2-0 <0.2.3 || >=0.2.2-0 <0.2.3 >=0.1.2-rc.1 <0.3.0 || >=0.2.2-0 <0.2.3 >=0.2.1-0 <0.2.2 || >=0.2.2-0 <0.2.3'
+  const bounded = boundDshEngineRange(longRange)
+  assert.equal(bounded, longRange)
+  assert.equal(isValidDshRange(bounded), true)
+  assert.equal(evaluateDshEngineRange('0.2.2-rc.5', bounded), undefined)
+
+  // Even under a tight cap, trimming stops on a complete || branch and never leaves a dangling ">=0.".
+  const tight = boundDshEngineRange(longRange, 120)
+  assert.ok(tight.length <= 120)
+  assert.equal(isValidDshRange(tight), true)
+  assert.equal(evaluateDshEngineRange('0.2.2-rc.5', tight), undefined)
 })

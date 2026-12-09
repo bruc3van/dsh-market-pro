@@ -63,11 +63,12 @@ import { FEATURED_CATEGORY, PACKAGE_NAME, SUBSCRIPTION_CATEGORY, isSafeVersion }
 import type { MarketLocale } from './copy.ts'
 import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
 import {
-  INSTALLED_FILTER, LAST_MONTH_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
+  INSTALLED_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
 } from './rows.ts'
 import { SkillsView } from './SkillsView.tsx'
 import type { FeaturedSkill } from '../skillsFeatured.ts'
 import { McpView, type McpToolbarActions } from './McpView.tsx'
+import { EcosystemView } from './EcosystemView.tsx'
 import { SettingsView } from './SettingsView.tsx'
 import type { McpController } from './mcpController.ts'
 import { BackToTop, scrollResultsContainerToTop } from './BackToTop.tsx'
@@ -211,8 +212,8 @@ type CardState =
   | { readonly status: 'staged' }
   | { readonly status: 'error'; readonly message: string }
 
-type Page = 'plugins' | 'skills' | 'mcp' | 'settings'
-type RefreshPage = 'plugins' | 'skills' | 'mcp'
+type Page = 'plugins' | 'skills' | 'mcp' | 'ecosystem' | 'settings'
+type RefreshPage = 'plugins' | 'skills' | 'mcp' | 'ecosystem'
 const AI_PICK_CARD_KEY = 'dsh:ai-pick'
 
 /** Page-owned refresh button hoisted into the shared section header. */
@@ -492,25 +493,38 @@ function UninstallProgressFooter({ t, name, onRefresh }: {
 
 function CatalogFilterPopover({
   t,
-  scope,
-  onSelectCategory,
+  selectedCategories,
+  onChangeCategories,
   categories,
   dshVersion,
   compatibleOnly,
   onToggleCompatibleOnly,
+  showLastMonth,
+  lastMonthLabel,
+  lastMonthCount,
+  lastMonthOnly,
+  onToggleLastMonthOnly,
 }: {
   t: MarketLocale
-  scope: string
-  onSelectCategory: (next: string) => void
+  selectedCategories: readonly string[]
+  onChangeCategories: (next: readonly string[]) => void
   categories: readonly { readonly value: string; readonly label: string; readonly count?: number }[]
   dshVersion?: string
   compatibleOnly: boolean
   onToggleCompatibleOnly: (next: boolean) => void
+  showLastMonth: boolean
+  lastMonthLabel: string
+  lastMonthCount: number
+  lastMonthOnly: boolean
+  onToggleLastMonthOnly: (next: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const activeCount = (scope !== '' ? 1 : 0) + (dshVersion !== undefined && compatibleOnly ? 1 : 0)
+  const compatActive = dshVersion !== undefined && compatibleOnly
+  const lastMonthActive = showLastMonth && lastMonthOnly
+  const activeCount = selectedCategories.length + (compatActive ? 1 : 0) + (lastMonthActive ? 1 : 0)
+  const hasSwitches = dshVersion !== undefined || showLastMonth
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return
@@ -532,10 +546,22 @@ function CatalogFilterPopover({
     }
   }, [open])
 
-  const selectedCategory = scope !== '' ? categories.find(c => c.value === scope) : undefined
-  const triggerLabel = selectedCategory !== undefined && !(dshVersion !== undefined && compatibleOnly)
-    ? selectedCategory.label
-    : t('filter.button')
+  const singleCategory = selectedCategories.length === 1 && !compatActive && !lastMonthActive
+    ? categories.find(c => c.value === selectedCategories[0])
+    : undefined
+  const triggerLabel = singleCategory !== undefined ? singleCategory.label : t('filter.button')
+
+  const toggleCategory = (value: string): void => {
+    if (value === '') {
+      onChangeCategories([])
+      return
+    }
+    if (selectedCategories.includes(value)) {
+      onChangeCategories(selectedCategories.filter(item => item !== value))
+    } else {
+      onChangeCategories([...selectedCategories, value])
+    }
+  }
 
   return (
     <div className="dsh_market_category dsh_market_filterPopover" ref={rootRef}>
@@ -564,8 +590,9 @@ function CatalogFilterPopover({
                 type="button"
                 className="dsh_market_filterResetBtn"
                 onClick={() => {
-                  onSelectCategory('')
+                  onChangeCategories([])
                   if (compatibleOnly) onToggleCompatibleOnly(false)
+                  if (lastMonthOnly) onToggleLastMonthOnly(false)
                 }}
               >
                 {t('filter.reset')}
@@ -584,27 +611,52 @@ function CatalogFilterPopover({
               </div>
             </Tooltip>
           )}
-          {dshVersion !== undefined && categories.length > 0 && <div className="dsh_market_filterDivider" />}
+          {showLastMonth && (
+            <div className="dsh_market_filterCompatRow">
+              <span className="dsh_market_filterCompatLabel">
+                {lastMonthLabel}
+                <span className="dsh_market_filterSwitchCount">{lastMonthCount}</span>
+              </span>
+              <Switch
+                checked={lastMonthOnly}
+                label={lastMonthLabel}
+                onChange={onToggleLastMonthOnly}
+              />
+            </div>
+          )}
+          {hasSwitches && categories.length > 0 && <div className="dsh_market_filterDivider" />}
           {categories.length > 0 && (
-            <div className="dsh_market_filterCatList" role="radiogroup" aria-label={t('filter.category')}>
-              {categories.map(option => (
-                <button
-                  key={option.value || '__all__'}
-                  type="button"
-                  role="radio"
-                  aria-checked={scope === option.value}
-                  className="dsh_market_filterCatItem"
-                  onClick={() => {
-                    onSelectCategory(option.value)
-                    setOpen(false)
-                  }}
-                >
-                  <span>{option.label}</span>
-                  {option.count !== undefined && (
-                    <span className="dsh_market_filterCatItemCount">{option.count}</span>
-                  )}
-                </button>
-              ))}
+            <div className="dsh_market_filterCatList" role="group" aria-label={t('filter.category')}>
+              {categories.map(option => {
+                const isAll = option.value === ''
+                const checked = isAll ? selectedCategories.length === 0 : selectedCategories.includes(option.value)
+                return (
+                  <button
+                    key={option.value || '__all__'}
+                    type="button"
+                    role="checkbox"
+                    aria-checked={checked}
+                    className="dsh_market_filterCatItem"
+                    onClick={() => toggleCategory(option.value)}
+                  >
+                    <span className="dsh_market_filterCatLead">
+                      {!isAll && (
+                        <span className="dsh_market_filterCatCheck" aria-hidden="true">
+                          {checked && (
+                            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M2.5 6.2 5 8.7 9.5 3.5" />
+                            </svg>
+                          )}
+                        </span>
+                      )}
+                      <span>{option.label}</span>
+                    </span>
+                    {option.count !== undefined && (
+                      <span className="dsh_market_filterCatItemCount">{option.count}</span>
+                    )}
+                  </button>
+                )
+              })}
             </div>
           )}
         </div>
@@ -1528,8 +1580,9 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const [category, setCategory] = useState(() => (snapshot.settingsReady && !enabled ? INSTALLED_FILTER : FEATURED_CATEGORY))
   const [installedFilter, setInstalledFilter] = useState<'all' | 'updatable' | 'ignored'>('all')
   const [officialFilter, setOfficialFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
-  const [filterCategory, setFilterCategory] = useState('')
+  const [selectedCategories, setSelectedCategories] = useState<readonly string[]>([])
   const [compatibleOnly, setCompatibleOnly] = useState(false)
+  const [lastMonthOnly, setLastMonthOnly] = useState(false)
   const [sort, setSort] = useState<MarketSort>('active')
   const [featuredSort, setFeaturedSort] = useState<FeaturedSort>('editorial')
   const [page, setPage] = useState(0)
@@ -1698,7 +1751,6 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     [catalog],
   )
   const showLastMonth = catalog !== null && lastMonthWindow.items.length > 0
-  const lastMonthSelected = category === LAST_MONTH_FILTER && showLastMonth
   const lastMonthLabel = lastMonthWindow.isFallback
     ? t('lastMonth.fallbackChip', { month: lastMonthWindow.month })
     : t('lastMonth.chip')
@@ -1708,19 +1760,27 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     }
   }, [officialSelected, showOfficialChip, enabled, showFeatured])
   useEffect(() => {
-    if (category === LAST_MONTH_FILTER && catalog !== null && !showLastMonth) {
-      setCategory(enabled ? (showFeatured ? FEATURED_CATEGORY : '') : INSTALLED_FILTER)
+    if (lastMonthOnly && catalog !== null && !showLastMonth) {
+      setLastMonthOnly(false)
     }
-  }, [category, catalog, showLastMonth, enabled, showFeatured])
+  }, [lastMonthOnly, catalog, showLastMonth])
   const featuredSelected = category === FEATURED_CATEGORY && catalog?.featured !== undefined
   const featuredChipPressed = category === FEATURED_CATEGORY && showFeatured
-  const allSelected = !installedSelected && !officialSelected && !featuredChipPressed && !lastMonthSelected
+  const allSelected = !installedSelected && !officialSelected && !featuredChipPressed
+  const showLastMonthFilter = allSelected && showLastMonth
+  const lastMonthFilterActive = showLastMonthFilter && lastMonthOnly
+  const matchesLastMonth = useCallback(
+    (item: MarketPlugin) => lastMonthWindow.month !== '' && item.addedAt?.startsWith(`${lastMonthWindow.month}-`) === true,
+    [lastMonthWindow.month],
+  )
+  const lastMonthCountForScope = showLastMonthFilter ? lastMonthWindow.items.length : 0
   const filterCategories = featuredSelected
     ? catalog.featured?.categories ?? []
-    : lastMonthSelected
-      ? lastMonthWindow.categories
-      : catalog?.categories.filter(entry => entry.key !== FEATURED_CATEGORY && entry.key !== SUBSCRIPTION_CATEGORY) ?? []
-  const scope = filterCategories.some(entry => entry.key === filterCategory) ? filterCategory : ''
+    : catalog?.categories.filter(entry => entry.key !== FEATURED_CATEGORY && entry.key !== SUBSCRIPTION_CATEGORY) ?? []
+  const activeCategories = useMemo(
+    () => selectedCategories.filter(key => filterCategories.some(entry => entry.key === key)),
+    [selectedCategories, filterCategories],
+  )
   const dshVersion = snapshot.dshVersion?.trim() || undefined
   const featuredRandomEnabled = snapshot.value.featuredRandomEnabled !== false
   const orderedFeatured = useMemo<MarketFeatured | undefined>(() => {
@@ -1732,48 +1792,43 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     }
   }, [catalog?.featured, featuredRandomEnabled, featuredShuffleSeed])
   const compatFilterActive = compatibleOnly && dshVersion !== undefined
-  const compatibleCategoryCounts = useMemo(() => {
+  const dynamicCategoryCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    if (!compatFilterActive || catalog === null) return counts
+    if ((!compatFilterActive && !lastMonthFilterActive) || catalog === null) return counts
     const source = featuredSelected
       ? (catalog.featured?.entries.map(entry => entry.item) ?? [])
-      : lastMonthSelected
-        ? lastMonthWindow.items
-        : catalog.items
+      : catalog.items
     for (const item of source) {
-      if (!isCompatibleCatalogItem(item, dshVersion)) continue
+      if (compatFilterActive && !isCompatibleCatalogItem(item, dshVersion)) continue
+      if (lastMonthFilterActive && !matchesLastMonth(item)) continue
       counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
     }
     return counts
-  }, [compatFilterActive, catalog, featuredSelected, lastMonthSelected, lastMonthWindow.items, dshVersion])
+  }, [compatFilterActive, lastMonthFilterActive, catalog, featuredSelected, dshVersion, matchesLastMonth])
   const shown = useMemo<readonly { item: MarketPlugin; reason?: string }[]>(() => catalog === null || installedSelected || officialSelected
     ? []
     : featuredSelected
       ? sortFeaturedEntries(
-        featuredRows(orderedFeatured, needle, english, scope, { compatibleOnly: compatFilterActive, dshVersion }),
+        featuredRows(orderedFeatured, needle, english, activeCategories, { compatibleOnly: compatFilterActive, dshVersion })
+          .filter(entry => !lastMonthFilterActive || matchesLastMonth(entry.item)),
         featuredSort,
       )
-      : lastMonthSelected
-        ? sortMarketRows(
-          lastMonthWindow.items.filter(item =>
-            matches(item, needle, scope, english) && (!compatFilterActive || isCompatibleCatalogItem(item, dshVersion))),
-          sort,
-          catalog.fetchedAt,
-        ).map(item => ({ item }))
       : sortMarketRows(
         marketRows(catalog.items, catalog.featured, needle).filter(item =>
-          matches(item, needle, scope, english) && (!compatFilterActive || isCompatibleCatalogItem(item, dshVersion))),
+          matches(item, needle, activeCategories, english)
+          && (!compatFilterActive || isCompatibleCatalogItem(item, dshVersion))
+          && (!lastMonthFilterActive || matchesLastMonth(item))),
         sort,
         catalog.fetchedAt,
-      ).map(item => ({ item })), [catalog, orderedFeatured, installedSelected, officialSelected, featuredSelected, featuredSort, lastMonthSelected, lastMonthWindow.items, needle, english, scope, sort, compatFilterActive, dshVersion])
+      ).map(item => ({ item })), [catalog, orderedFeatured, installedSelected, officialSelected, featuredSelected, featuredSort, lastMonthFilterActive, matchesLastMonth, needle, english, activeCategories, sort, compatFilterActive, dshVersion])
   const allMatchCount = useMemo(() => {
     if (catalog === null || installedSelected || officialSelected || shown.length > 0) return 0
-    if (!featuredSelected && !lastMonthSelected && scope === '') return 0
+    if (!featuredSelected && !lastMonthFilterActive && activeCategories.length === 0) return 0
     return allCatalogMatchCount(catalog.items, catalog.featured, needle, english, {
       compatibleOnly: compatFilterActive,
       dshVersion,
     })
-  }, [catalog, installedSelected, officialSelected, shown.length, featuredSelected, lastMonthSelected, scope, needle, english, compatFilterActive, dshVersion])
+  }, [catalog, installedSelected, officialSelected, shown.length, featuredSelected, lastMonthFilterActive, activeCategories.length, needle, english, compatFilterActive, dshVersion])
   const paged = pageOf(shown, page)
   useLayoutEffect(() => {
     scrollResultsToTop('instant')
@@ -1781,7 +1836,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   useEffect(() => {
     setPage(0)
     scrollResultsToTop()
-  }, [catalog, category, filterCategory, compatFilterActive, sort, featuredSort, query, english, featuredRandomEnabled])
+  }, [catalog, category, selectedCategories, compatFilterActive, lastMonthFilterActive, sort, featuredSort, query, english, featuredRandomEnabled])
 
   const canRefresh = snapshot.settingsReady && (enabled || installedSelected || officialSelected)
   const installedRefreshing = installed.state.status === 'loading'
@@ -1879,13 +1934,15 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
 
   const clearFilters = (): void => {
     setQuery('')
-    setFilterCategory('')
+    setSelectedCategories([])
     setCompatibleOnly(false)
+    setLastMonthOnly(false)
   }
 
   const switchToAll = (focusSearch = false, clearQuery = false): void => {
     if (clearQuery) setQuery('')
-    setFilterCategory('')
+    setSelectedCategories([])
+    setLastMonthOnly(false)
     setCategory('')
     if (focusSearch) {
       searchInputRef.current?.focus()
@@ -1895,16 +1952,11 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
 
   const switchToFeatured = (): void => {
     setQuery('')
-    setFilterCategory('')
+    setSelectedCategories([])
     setCategory(FEATURED_CATEGORY)
   }
 
-  const switchToLastMonth = (): void => {
-    setFilterCategory('')
-    setCategory(LAST_MONTH_FILTER)
-  }
-
-  const hasFilters = query.trim() !== '' || scope !== '' || compatFilterActive
+  const hasFilters = query.trim() !== '' || activeCategories.length > 0 || compatFilterActive || lastMonthFilterActive
 
   return (
     <div className="dsh_market_page dsh_market_fixedPage">
@@ -1948,12 +2000,6 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             <button type="button" className="dsh_market_scopeButton" aria-pressed={featuredChipPressed}
               onClick={switchToFeatured}>
               {t('featured.chip')} {catalog?.featured !== undefined && <span>{catalog.featured.count}</span>}
-            </button>
-          )}
-          {showLastMonth && (
-            <button type="button" className="dsh_market_scopeButton" aria-pressed={lastMonthSelected}
-              onClick={switchToLastMonth}>
-              {lastMonthLabel} <span>{lastMonthWindow.items.length}</span>
             </button>
           )}
           {showOfficialChip && (
@@ -2039,21 +2085,26 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 {t('installed.batchUninstall')}
               </MarketButton>
             )}
-            {!installedSelected && !officialSelected && catalog !== null && (filterCategories.length > 0 || dshVersion !== undefined) && (
+            {!installedSelected && !officialSelected && catalog !== null && (filterCategories.length > 0 || dshVersion !== undefined || showLastMonthFilter) && (
               <CatalogFilterPopover
                 t={t}
-                scope={scope}
-                onSelectCategory={setFilterCategory}
+                selectedCategories={activeCategories}
+                onChangeCategories={setSelectedCategories}
                 categories={filterCategories.length > 0
                   ? [{ value: '', label: t('filter.allCategories') }, ...filterCategories.map(entry => ({
                     value: entry.key,
                     label: english ? entry.en : entry.zh,
-                    count: compatFilterActive ? (compatibleCategoryCounts.get(entry.key) ?? 0) : entry.count,
+                    count: (compatFilterActive || lastMonthFilterActive) ? (dynamicCategoryCounts.get(entry.key) ?? 0) : entry.count,
                   }))]
                   : []}
                 dshVersion={dshVersion}
                 compatibleOnly={compatibleOnly}
                 onToggleCompatibleOnly={setCompatibleOnly}
+                showLastMonth={showLastMonthFilter}
+                lastMonthLabel={lastMonthLabel}
+                lastMonthCount={lastMonthCountForScope}
+                lastMonthOnly={lastMonthOnly}
+                onToggleLastMonthOnly={setLastMonthOnly}
               />
             )}
             {featuredSelected && catalog !== null && <MarketSelector
@@ -2062,7 +2113,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 { value: 'editorial', label: t('filter.sort.editorial') },
                 { value: 'downloads', label: t('filter.sort.downloads') },
               ]} />}
-            {(allSelected || lastMonthSelected) && catalog !== null && <MarketSelector
+            {allSelected && catalog !== null && <MarketSelector
               value={sort} onChange={setSort} label={t('filter.sort')} className="dsh_market_sort"
               options={[
                 { value: 'active', label: t('filter.sort.active') },
@@ -2187,7 +2238,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                         secondaryAction={hasFilters ? { label: t('filter.clear'), onClick: clearFilters } : undefined}
                       />
                       )
-                    : lastMonthSelected
+                    : lastMonthFilterActive
                       ? (
                         <MarketEmptyState
                           icon="scope"
@@ -2215,7 +2266,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                           secondaryAction={hasFilters ? { label: t('filter.clear'), onClick: clearFilters } : undefined}
                         />
                         )
-                    : scope !== '' && allMatchCount > 0
+                    : activeCategories.length > 0 && allMatchCount > 0
                       ? (
                         <MarketEmptyState
                           icon="scope"
@@ -2226,7 +2277,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                             label: t('empty.allCategories'),
                             count: allMatchCount,
                             arrow: true,
-                            onClick: () => setFilterCategory(''),
+                            onClick: () => setSelectedCategories([]),
                           }}
                           secondaryAction={{ label: t('filter.clear'), onClick: clearFilters }}
                         />
@@ -2297,7 +2348,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                   )}
                   <span>{[
                     item.owner,
-                    lastMonthSelected && item.addedAt
+                    lastMonthFilterActive && item.addedAt
                       ? t('lastMonth.addedOn', { date: item.addedAt })
                       : item.pushedAt.slice(0, 10),
                     item.archived ? t('repository.archived') : '',
@@ -2483,6 +2534,7 @@ export function MarketSection({
   const onRegisterPluginsRefresh = useCallback((action: HeaderRefreshAction | null) => registerRefresh('plugins', action), [registerRefresh])
   const onRegisterSkillsRefresh = useCallback((action: HeaderRefreshAction | null) => registerRefresh('skills', action), [registerRefresh])
   const onRegisterMcpRefresh = useCallback((action: HeaderRefreshAction | null) => registerRefresh('mcp', action), [registerRefresh])
+  const onRegisterEcosystemRefresh = useCallback((action: HeaderRefreshAction | null) => registerRefresh('ecosystem', action), [registerRefresh])
   const [mcpToolbar, setMcpToolbar] = useState<Pick<McpToolbarActions, 'canAdd'> | null>(null)
   const mcpToolbarHandlers = useRef<{ onAdd?: () => void }>({})
   const onRegisterMcpToolbar = useCallback((actions: McpToolbarActions | null) => {
@@ -2627,6 +2679,7 @@ export function MarketSection({
     { id: 'plugins', label: t('tab.plugins') },
     { id: 'skills', label: t('tab.skills') },
     ...(mcp ? [{ id: 'mcp' as const, label: t('tab.mcp') }] : []),
+    { id: 'ecosystem', label: t('tab.ecosystem') },
     { id: 'settings', label: t('tab.settings') },
   ]
 
@@ -2832,8 +2885,12 @@ export function MarketSection({
           </button>
         ))}
       </div>
-      {searchDock.controlsHidden && page !== 'settings' && (() => {
-        const searchLabel = page === 'skills' ? t('skills.search') : page === 'mcp' ? t('mcp.search') : t('search')
+      {searchDock.controlsHidden && page !== 'settings' && page !== 'ecosystem' && (() => {
+        const searchLabel = page === 'skills'
+          ? t('skills.search')
+          : page === 'mcp'
+            ? t('mcp.search')
+            : t('search')
         return (
           <Tooltip label={searchLabel} side="bottom" portal>
             <button
@@ -2860,7 +2917,7 @@ export function MarketSection({
       {page !== 'settings' && (Boolean(activeRefresh)
         || (page === 'plugins' && directInstaller !== undefined)
         || (page === 'mcp' && Boolean(mcpToolbar?.canAdd))
-        || (snapshot.settingsReady && snapshot.value.aiAssistantEnabled)) && (
+        || (page !== 'ecosystem' && snapshot.settingsReady && snapshot.value.aiAssistantEnabled)) && (
         <div className="dsh_market_tabToolbarActions">
           {activeRefresh && (
             <Tooltip label={activeRefresh.tooltip ?? ''} side="top" align="end" portal maxWidth={360} disabled={!activeRefresh.tooltip}>
@@ -2877,7 +2934,7 @@ export function MarketSection({
               </MarketButton>
             </Tooltip>
           )}
-          {snapshot.settingsReady && snapshot.value.aiAssistantEnabled && (
+          {page !== 'ecosystem' && snapshot.settingsReady && snapshot.value.aiAssistantEnabled && (
             <MarketButton
               intent="secondary"
               className="dsh_market_aiPick"
@@ -3018,6 +3075,23 @@ export function MarketSection({
             onBrowsePlugins={() => { setPage('plugins') }}
             onRegisterRefresh={onRegisterMcpRefresh}
             onRegisterToolbarActions={onRegisterMcpToolbar}
+          />
+        </div>
+      )}
+      {page === 'ecosystem' && (
+        <div
+          id={`${tabsId}-panel-ecosystem`}
+          className="dsh_market_scroll"
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-tab-ecosystem`}
+        >
+          <EcosystemView
+            t={t}
+            english={english}
+            catalogEnabled={snapshot.settingsReady && snapshot.value.enabled}
+            loadCatalog={loadCatalog}
+            peekCatalog={peekCatalog}
+            onRegisterRefresh={onRegisterEcosystemRefresh}
           />
         </div>
       )}

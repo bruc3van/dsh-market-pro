@@ -13,7 +13,17 @@ import {
   runMirrorRace,
 } from './catalogTransport.ts'
 import { parseInstallInfo } from './installInfo.ts'
-import type { MarketCatalog, MarketCategory, MarketFeatured, MarketFeaturedEntry, MarketPlugin } from './contract.ts'
+import type {
+  MarketCatalog,
+  MarketCategory,
+  MarketEcosystem,
+  MarketEcosystemCategory,
+  MarketEcosystemEntry,
+  MarketEcosystemNotice,
+  MarketFeatured,
+  MarketFeaturedEntry,
+  MarketPlugin,
+} from './contract.ts'
 import {
   clipCatalogText,
   hydrateCatalogWithSelectionMeta,
@@ -85,8 +95,10 @@ const SCHEMA_VERSION = 2
  * 12 — `feedVersion`, the feed package version carried in the catalog envelope.
  * 13 — `addedAt` (catalog approval date from `a`/`added_at`) and zero-byte `npmWeeklyDownloads` hydration from subscription.
  * 14 — V4 weekly download totals (`dw`) and npmmirror breakdown (`dm`) across all catalog npm packages.
+ * 15 — Curated non-plugin DSH ecosystem showcase (`ecosystem`) carried in the catalog envelope.
+ * 16 — Preserve long multi-branch `engines.dsh` ranges (`MAX_DSH_ENGINE_LENGTH = 2000`, `||`-boundary bounded).
  */
-export const CATALOG_FORMAT = 14
+export const CATALOG_FORMAT = 16
 
 /** The editorial list is capped. Published subscription packages are not. */
 const FEATURED_LIMIT = 1000
@@ -289,6 +301,128 @@ interface DerivedMarketResult {
   readonly publishedAt: string
 }
 
+const ECOSYSTEM_CATEGORY_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
+const ECOSYSTEM_LIMIT = 200
+
+function safeEcosystemHttpsUrl(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'https:' && parsed.hostname !== '' && !parsed.username && !parsed.password
+      ? parsed.toString()
+      : ''
+  } catch {
+    return ''
+  }
+}
+
+function deriveEcosystem(raw: unknown): MarketEcosystem | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const block = raw as {
+    title_zh?: unknown
+    title_en?: unknown
+    updated_at?: unknown
+    categories?: unknown
+    entries?: unknown
+  }
+  if (!Array.isArray(block.categories) || !Array.isArray(block.entries)) return undefined
+  const categoryIds = new Set<string>()
+  const categories: MarketEcosystemCategory[] = []
+  for (const rawCategory of block.categories) {
+    if (rawCategory === null || typeof rawCategory !== 'object' || Array.isArray(rawCategory)) continue
+    const cat = rawCategory as { id?: unknown; zh?: unknown; en?: unknown }
+    const id = typeof cat.id === 'string' ? cat.id.trim() : ''
+    const zh = clipCatalogText(cat.zh, TITLE_LIMIT)
+    const en = clipCatalogText(cat.en, TITLE_LIMIT)
+    if (!ECOSYSTEM_CATEGORY_ID_PATTERN.test(id) || categoryIds.has(id) || !zh || !en) continue
+    categoryIds.add(id)
+    categories.push({ id, zh, en })
+  }
+  if (categories.length === 0) return undefined
+  const seen = new Set<string>()
+  const entries: MarketEcosystemEntry[] = []
+  for (const rawEntry of block.entries) {
+    if (entries.length >= ECOSYSTEM_LIMIT) break
+    if (rawEntry === null || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+    const item = rawEntry as {
+      full_name?: unknown
+      name?: unknown
+      category?: unknown
+      role_zh?: unknown
+      role_en?: unknown
+      summary_zh?: unknown
+      summary_en?: unknown
+      stars?: unknown
+      license?: unknown
+      language?: unknown
+      pushed_at?: unknown
+      homepage?: unknown
+      platforms?: unknown
+      archived?: unknown
+      notice?: unknown
+    }
+    const slug = repositorySlug(item.full_name)
+    if (slug === null) continue
+    const key = slug.toLowerCase()
+    if (seen.has(key)) continue
+    const category = typeof item.category === 'string' ? item.category.trim() : ''
+    if (!categoryIds.has(category)) continue
+    const roleZh = clipCatalogText(item.role_zh, TITLE_LIMIT)
+    const roleEn = clipCatalogText(item.role_en, TITLE_LIMIT)
+    const summaryZh = clipCatalogText(item.summary_zh, DESCRIPTION_LIMIT)
+    const summaryEn = clipCatalogText(item.summary_en, DESCRIPTION_LIMIT)
+    if (!roleZh || !roleEn || !summaryZh || !summaryEn) continue
+    seen.add(key)
+    const [owner, repoName] = slug.split('/') as [string, string]
+    const name = clipCatalogText(item.name, TITLE_LIMIT) || repoName
+    const stars = count(item.stars)
+    const license = clipCatalogText(item.license, 40)
+    const language = clipCatalogText(item.language, 40)
+    const pushedAt = addedDay(item.pushed_at)
+    const homepage = safeEcosystemHttpsUrl(item.homepage)
+    const platforms = Array.isArray(item.platforms)
+      ? [...new Set(item.platforms.map(value => clipCatalogText(value, 24)).filter(Boolean))].slice(0, 8)
+      : []
+    let notice: MarketEcosystemNotice | undefined
+    if (item.notice !== null && typeof item.notice === 'object' && !Array.isArray(item.notice)) {
+      const rawNotice = item.notice as { level?: unknown; zh?: unknown; en?: unknown }
+      const level = rawNotice.level === 'warning' || rawNotice.level === 'info' ? rawNotice.level : null
+      const zh = clipCatalogText(rawNotice.zh, DESCRIPTION_LIMIT)
+      const en = clipCatalogText(rawNotice.en, DESCRIPTION_LIMIT)
+      if (level !== null && zh && en) notice = { level, zh, en }
+    }
+    entries.push({
+      fullName: slug,
+      owner,
+      name,
+      url: `https://github.com/${slug}`,
+      category,
+      roleZh,
+      roleEn,
+      summaryZh,
+      summaryEn,
+      stars,
+      ...(license ? { license } : {}),
+      ...(language ? { language } : {}),
+      ...(pushedAt ? { pushedAt } : {}),
+      ...(homepage ? { homepage } : {}),
+      ...(platforms.length > 0 ? { platforms } : {}),
+      ...(item.archived === true ? { archived: true } : {}),
+      ...(notice !== undefined ? { notice } : {}),
+    })
+  }
+  if (entries.length === 0) return undefined
+  return {
+    titleZh: clipCatalogText(block.title_zh, TITLE_LIMIT) || 'DSH 生态项目',
+    titleEn: clipCatalogText(block.title_en, TITLE_LIMIT) || 'DSH Ecosystem',
+    updatedAt: clipCatalogText(block.updated_at, 40),
+    categories,
+    entries,
+  }
+}
+
 function deriveMarketInternal(
   body: unknown,
   marketSize: number,
@@ -297,7 +431,7 @@ function deriveMarketInternal(
 ): DerivedMarketResult {
   const envelope = body as {
     schema_version?: unknown; entries?: unknown; category_table?: unknown; source_fetched_at?: unknown; source_repo_count?: unknown; featured?: unknown; featured_count?: unknown
-    subscription?: unknown; subscription_updated_at?: unknown; published_at?: unknown; feed_version?: unknown
+    subscription?: unknown; subscription_updated_at?: unknown; published_at?: unknown; feed_version?: unknown; ecosystem?: unknown
   }
   const schema = envelope.schema_version
   if (schema !== SCHEMA_VERSION && schema !== 3 && schema !== 4) {
@@ -397,12 +531,14 @@ function deriveMarketInternal(
     categories.unshift({ key: SUBSCRIPTION_CATEGORY, zh: subscription.titleZh, en: subscription.titleEn, count: subscription.count })
   }
 
+  const ecosystem = deriveEcosystem(envelope.ecosystem)
   const { feedVersion, publishedAt } = readFeedEnvelopeMeta(body)
   let catalog: MarketCatalog = {
     items: cut,
     categories,
     ...(featured === undefined ? {} : { featured }),
     ...(subscription === undefined ? {} : { subscription }),
+    ...(ecosystem === undefined ? {} : { ecosystem }),
     fetchedAt: clipCatalogText(envelope.source_fetched_at, 40),
     ...(publishedAt === '' ? {} : { publishedAt }),
     ...(feedVersion === '' ? {} : { feedVersion }),

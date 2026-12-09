@@ -915,23 +915,47 @@ test('MarketSection shows Last month tab for catalogs with addedAt, sorts by act
     return { renderer, element: createElement(MarketSection, props) }
   }
 
-  // 1. Legacy catalog without addedAt hides the Last month chip.
+  // 1. Legacy catalog without addedAt hides the Last month switch in Filter popover.
   const legacy = renderWithCatalog(buildCatalog(false))
   const legacyTree = legacy.renderer.render(legacy.element)
-  assert.equal(
-    findAll(legacyTree, node => node.type === 'button' && textOf(node).includes(en['lastMonth.chip'])).length,
-    0,
-  )
+  const legacyFilterBtn = findAll(legacyTree, node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]
+  if (legacyFilterBtn) {
+    legacyFilterBtn.props.onClick()
+    const legacyFilterTree = legacy.renderer.render(legacy.element)
+    assert.equal(
+      findAll(legacyFilterTree, node => node.type === 'input' && node.props.role === 'switch' && String(node.props['aria-label'] ?? '').includes(en['lastMonth.chip'])).length,
+      0,
+    )
+  }
 
-  // 2. Catalog with addedAt shows Last month chip with count 2 and renders Added date on cards.
+  // 2. Catalog with addedAt hides Last month switch on Featured, shows it inside Filter popover on All, and renders Added date on cards.
   const modern = renderWithCatalog(buildCatalog(true))
   const initialTree = modern.renderer.render(modern.element)
-  const lastMonthBtn = findAll(
-    initialTree,
-    node => node.type === 'button' && textOf(node).includes(en['lastMonth.chip']),
+  assert.equal(
+    findAll(initialTree, node => node.type === 'button' && String(node.props.className ?? '').includes('dsh_market_scopeButton') && textOf(node).includes(en['lastMonth.chip'])).length,
+    0,
+  )
+  // On Featured view, Filter popover does NOT show the Last month switch.
+  const featuredFilterBtn = findAll(initialTree, node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]
+  if (featuredFilterBtn) {
+    featuredFilterBtn.props.onClick()
+    const featuredFilterTree = modern.renderer.render(modern.element)
+    assert.equal(
+      findAll(featuredFilterTree, node => node.type === 'input' && node.props.role === 'switch' && node.props['aria-label'] === en['lastMonth.chip']).length,
+      0,
+    )
+    featuredFilterBtn.props.onClick()
+  }
+  const allScopeBtn = findAll(initialTree, node => node.type === 'button' && String(node.props.className ?? '').includes('dsh_market_scopeButton') && textOf(node).startsWith(en.all))[0]!
+  allScopeBtn.props.onClick()
+  const allTree = modern.renderer.render(modern.element)
+  findAll(allTree, node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]!.props.onClick()
+  const modernFilterTree = modern.renderer.render(modern.element)
+  const lastMonthSwitch = findAll(
+    modernFilterTree,
+    node => node.type === 'input' && node.props.role === 'switch' && node.props['aria-label'] === en['lastMonth.chip'],
   )[0]!
-  assert.equal(textOf(lastMonthBtn), `${en['lastMonth.chip']} 2`)
-  lastMonthBtn.props.onClick()
+  lastMonthSwitch.props.onChange(true)
 
   const lastMonthTree = modern.renderer.render(modern.element)
   const cards = findAll(lastMonthTree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_catalogCard'))
@@ -941,7 +965,7 @@ test('MarketSection shows Last month tab for catalogs with addedAt, sorts by act
   )
   assert.match(textOf(cards[0]!), new RegExp(`Added ${prevMonth}-18`))
 
-  // Sort selector is available in Last month view and switching to stars re-orders cards.
+  // Sort selector is available with Last month filter active and switching to stars re-orders cards.
   const sortTriggers = findAll(lastMonthTree, node => node.type === 'button' && String(node.props['aria-label'] ?? '').startsWith(en['filter.sort']))
   assert.equal(sortTriggers.length, 1)
   sortTriggers[0]!.props.onClick()
@@ -961,9 +985,13 @@ test('MarketSection shows Last month tab for catalogs with addedAt, sorts by act
     fetchedAt: `${prevMonth}-15T00:00:00Z`,
   })
   const fallbackLabel = translate('lastMonth.fallbackChip', { month: fallbackMonth })
-  const fallbackChip = findAll(fallback.renderer.render(fallback.element),
-    node => node.type === 'button' && textOf(node) === `${fallbackLabel} 1`)[0]!
-  fallbackChip.props.onClick()
+  const fallbackInit = fallback.renderer.render(fallback.element)
+  findAll(fallbackInit, node => node.type === 'button' && String(node.props.className ?? '').includes('dsh_market_scopeButton') && textOf(node).startsWith(en.all))[0]!.props.onClick()
+  const fallbackAll = fallback.renderer.render(fallback.element)
+  findAll(fallbackAll, node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]!.props.onClick()
+  const fallbackFilterOpen = fallback.renderer.render(fallback.element)
+  const fallbackSwitch = findAll(fallbackFilterOpen, node => node.type === 'input' && node.props.role === 'switch' && node.props['aria-label'] === fallbackLabel)[0]!
+  fallbackSwitch.props.onChange(true)
   const fallbackTree = fallback.renderer.render(fallback.element)
   assert.ok(fallbackTree.map(textOf).join('').includes(`Added ${fallbackMonth}-10`))
   const search = findAll(fallbackTree, node => node.type === 'input' && node.props.type === 'search')[0]!
@@ -1575,18 +1603,28 @@ test('MarketSection supports CatalogFilterPopover, Featured download sort, and I
   const badgeAfterCompat = findAll(compatTree, node => node.props.className === 'dsh_market_filterBadge')[0]!
   assert.equal(textOf(badgeAfterCompat), '1')
 
-  // Select category 'tools' -> updates badge count to 2 and closes the popover.
-  const toolsOption = findAll(compatTree, node => node.type === 'button' && node.props.role === 'radio' && textOf(node).startsWith('Tools'))[0]!
+  // Toggle category 'tools' -> updates badge count to 2 and keeps popover open for multi-select.
+  const toolsOption = findAll(compatTree, node => node.type === 'button' && node.props.role === 'checkbox' && textOf(node).startsWith('Tools'))[0]!
   toolsOption.props.onClick()
-  const catClosedTree = renderer.render(element)
-  assert.equal(findAll(catClosedTree, node => node.props.role === 'dialog').length, 0)
-  const badgeAfterCat = findAll(catClosedTree, node => node.props.className === 'dsh_market_filterBadge')[0]!
+  const catSelectedTree = renderer.render(element)
+  assert.equal(findAll(catSelectedTree, node => node.props.role === 'dialog').length, 1)
+  const badgeAfterCat = findAll(catSelectedTree, node => node.props.className === 'dsh_market_filterBadge')[0]!
   assert.equal(textOf(badgeAfterCat), '2')
 
-  // Reopen and click Reset -> restores both featured items and removes active badge.
-  findAll(catClosedTree, node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]!.props.onClick()
-  const reopenedTree = renderer.render(element)
-  const resetBtn = findAll(reopenedTree, node => node.type === 'button' && node.props.className === 'dsh_market_filterResetBtn')[0]!
+  // Multi-select: toggling a second category ('agents') keeps both checked (badge count 3), toggling it off drops back to 2, and All categories clears categories.
+  const agentsOption = findAll(catSelectedTree, node => node.type === 'button' && node.props.role === 'checkbox' && textOf(node).startsWith('Agents'))[0]!
+  agentsOption.props.onClick()
+  const twoCatTree = renderer.render(element)
+  assert.equal(textOf(findAll(twoCatTree, node => node.props.className === 'dsh_market_filterBadge')[0]!), '3')
+  findAll(twoCatTree, node => node.type === 'button' && node.props.role === 'checkbox' && textOf(node).startsWith('Agents'))[0]!.props.onClick()
+  const oneCatTree = renderer.render(element)
+  assert.equal(textOf(findAll(oneCatTree, node => node.props.className === 'dsh_market_filterBadge')[0]!), '2')
+  findAll(oneCatTree, node => node.type === 'button' && node.props.role === 'checkbox' && textOf(node) === en['filter.allCategories'])[0]!.props.onClick()
+  const allCatTree = renderer.render(element)
+  assert.equal(textOf(findAll(allCatTree, node => node.props.className === 'dsh_market_filterBadge')[0]!), '1')
+
+  // Click Reset -> restores both featured items and removes active badge.
+  const resetBtn = findAll(allCatTree, node => node.type === 'button' && node.props.className === 'dsh_market_filterResetBtn')[0]!
   resetBtn.props.onClick()
   const resetTree = renderer.render(element)
   assert.deepEqual(slugsOf(resetTree), ['dsh-hot-pick', 'dsh-compat-pick'])

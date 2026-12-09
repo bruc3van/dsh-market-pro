@@ -288,9 +288,13 @@ export function starCount(stars: number): string {
   return formatCompactCount(stars)
 }
 
-/** Whether one row survives the current query and category filter. */
-export function matches(item: MarketPlugin, query: string, category: string, english: boolean): boolean {
-  if (category !== '' && item.category !== category) return false
+/** Whether one row survives the current query and category filter (single or multi-select). */
+export function matches(item: MarketPlugin, query: string, category: string | readonly string[], english: boolean): boolean {
+  if (typeof category === 'string') {
+    if (category !== '' && item.category !== category) return false
+  } else if (category.length > 0 && !category.includes(item.category)) {
+    return false
+  }
   if (query === '') return true
   const haystack = `${item.fullName} ${item.name} ${item.packageName ?? ''} ${item.titleZh ?? ''} ${item.titleEn ?? ''} ${item.keywords?.join(' ') ?? ''} ${item.installInfo?.targets.map(t => t.install).join(" ") ?? ""} ${item.installInfo?.tasks.join(" ") ?? ""} ${item.description} ${item.descriptionEn ?? ''} ${english ? item.categoryEn : item.categoryZh} ${item.language}`
     .toLocaleLowerCase()
@@ -298,14 +302,14 @@ export function matches(item: MarketPlugin, query: string, category: string, eng
 }
 
 /**
- * Picks surviving the query and optional subscription category, in published
+ * Picks surviving the query and optional subscription category (single or multi-select), in published
  * order. Legacy editorial reasons remain searchable alongside row fields.
  */
 export function featuredRows(
   featured: MarketFeatured | undefined,
   query: string,
   english: boolean,
-  category = '',
+  category: string | readonly string[] = '',
   compat: MarketCompatFilterOptions = {},
 ): readonly MarketFeaturedEntry[] {
   if (featured === undefined) return []

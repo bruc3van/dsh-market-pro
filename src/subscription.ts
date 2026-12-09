@@ -1,5 +1,5 @@
 /** Adapt the published format-1 subscription without collapsing monorepo packages. */
-import { selectCompatibleSubscriptionVersion } from './compatibility.ts'
+import { boundDshEngineRange, selectCompatibleSubscriptionVersion } from './compatibility.ts'
 import type { MarketCategory, MarketFeatured, MarketPlugin } from './contract.ts'
 import { isInstallSpec, type InstallTargetInfo } from './installInfo.ts'
 import { isMarketIcon, isSafeVersion, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN } from './shapes.ts'
@@ -65,13 +65,13 @@ export function deriveSubscription(
         continue
       }
       const rawVersion = typeof version?.version === 'string' ? version.version.trim().slice(0, 80) : ''
-      const rawEngine = typeof version?.engines?.dsh === 'string' ? version.engines.dsh.trim() : ''
+      const boundedEngine = typeof version?.engines?.dsh === 'string' ? boundDshEngineRange(version.engines.dsh) : ''
       candidates.push({
         version: rawVersion,
         install,
         sourceType: typeof source?.type === 'string' ? source.type : '',
         sourceUrl: typeof source?.url === 'string' ? source.url : '',
-        ...(rawEngine !== '' ? { enginesDsh: rawEngine.slice(0, 400) } : {}),
+        ...(boundedEngine !== '' ? { enginesDsh: boundedEngine } : {}),
       })
     }
     const selection = selectCompatibleSubscriptionVersion(candidates, dshVersion)

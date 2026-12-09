@@ -382,6 +382,31 @@ export function evaluateDshEngineRange(
   }
 }
 
+/** Maximum wire length for an `engines.dsh` range string. */
+export const MAX_DSH_ENGINE_LENGTH = 2000
+
+/**
+ * Bound an `engines.dsh` range string to `maxLength` without ever chopping a
+ * SemVer comparator mid-token (which would turn a valid range into `mismatch`).
+ */
+export function boundDshEngineRange(raw: string, maxLength = MAX_DSH_ENGINE_LENGTH): string {
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed.length <= maxLength) return trimmed
+  const seen = new Set<string>()
+  const kept: string[] = []
+  let length = 0
+  for (const part of trimmed.split(/\s*\|\|\s*/)) {
+    const branch = part.trim()
+    if (branch === '' || seen.has(branch)) continue
+    seen.add(branch)
+    const nextLength = kept.length === 0 ? branch.length : length + 4 + branch.length
+    if (nextLength > maxLength) break
+    kept.push(branch)
+    length = nextLength
+  }
+  return kept.join(' || ')
+}
+
 /** Whether `range` is a non-empty syntactically valid SemVer range. */
 export function isValidDshRange(range: string): boolean {
   const trimmed = range.trim()
