@@ -6,7 +6,7 @@ import type { PluginUpdateResult, PluginVersion, PluginVersionList } from '@deep
 import { createClientCatalogCache } from '../src/client/catalogCache.ts'
 import { createDirectInstaller, type InstallHost } from '../src/client/directInstall.ts'
 import { createPluginUpdater, type UpdateHost } from '../src/client/pluginUpdates.ts'
-import { INITIAL_SEARCH_DOCK_STATE, stepSearchDock } from '../src/client/useSearchDock.ts'
+import { INITIAL_SEARCH_DOCK_STATE, NARROW_SCROLL_MAX_WIDTH, resolveNarrowScrollState, stepSearchDock } from '../src/client/useSearchDock.ts'
 import { previousCalendarMonth } from '../src/client/rows.ts'
 import { classifyPendingSweep } from '../src/installed.ts'
 import { createMarketAiToolDefinition, type HostPluginManagerUpdateFace } from '../src/aiTools.ts'
@@ -574,6 +574,63 @@ test('stepSearchDock enforces hysteresis, focus lock, viewport-height stability,
   assert.equal(state.mode, 'compact')
   state = stepSearchDock(state, { type: 'scroll', scrollTop: 50, clientHeight: 500, rootWidth: 800, focusInside: false })
   assert.equal(state.mode, 'expanded')
+})
+
+test('resolveNarrowScrollState enables unified scroll on narrow standalone surfaces and tracks sticky tab/controls collapse', () => {
+  // Desktop width (> 560px) disables unified scroll.
+  assert.deepEqual(resolveNarrowScrollState({
+    rootWidth: NARROW_SCROLL_MAX_WIDTH + 1,
+    inPluginTab: false,
+    scrollTop: 120,
+    rootTop: 0,
+    tabStripTop: 0,
+    tabStripBottom: 38,
+    controlsBottom: -40,
+  }), { unifiedScroll: false, tabsStuck: false, controlsHidden: false })
+
+  // Embedded pluginTab delegates scrolling to host [data-plugin-body].
+  assert.deepEqual(resolveNarrowScrollState({
+    rootWidth: 390,
+    inPluginTab: true,
+    scrollTop: 120,
+    rootTop: 0,
+    tabStripTop: 0,
+    tabStripBottom: 38,
+    controlsBottom: -40,
+  }), { unifiedScroll: false, tabsStuck: false, controlsHidden: false })
+
+  // Narrow viewport at rest: unified scroll on, tabs not stuck, controls visible.
+  assert.deepEqual(resolveNarrowScrollState({
+    rootWidth: 390,
+    inPluginTab: false,
+    scrollTop: 0,
+    rootTop: 56,
+    tabStripTop: 160,
+    tabStripBottom: 198,
+    controlsBottom: 320,
+  }), { unifiedScroll: true, tabsStuck: false, controlsHidden: false })
+
+  // Scrolled enough to stick tab strip while controls remain visible below it.
+  assert.deepEqual(resolveNarrowScrollState({
+    rootWidth: 390,
+    inPluginTab: false,
+    scrollTop: 110,
+    rootTop: 56,
+    tabStripTop: 56,
+    tabStripBottom: 94,
+    controlsBottom: 210,
+  }), { unifiedScroll: true, tabsStuck: true, controlsHidden: false })
+
+  // Scrolled further so controls slide under the sticky tab strip.
+  assert.deepEqual(resolveNarrowScrollState({
+    rootWidth: 390,
+    inPluginTab: false,
+    scrollTop: 260,
+    rootTop: 56,
+    tabStripTop: 56,
+    tabStripBottom: 94,
+    controlsBottom: 92,
+  }), { unifiedScroll: true, tabsStuck: true, controlsHidden: true })
 })
 
 test('MarketSection randomizes the featured 300-plugin home page per open when enabled and restores default order when turned off in Settings', async () => {

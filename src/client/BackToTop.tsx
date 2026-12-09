@@ -23,6 +23,7 @@ export function resolveBackToTopScroller<T extends ScrollHost>(root: T | null): 
     const hostBody = root.closest('[data-plugin-body]') as T | null
     if (hostBody) return hostBody
   }
+  if (root.closest('[data-unified-scroll="true"]') !== null) return root
   return (root.querySelector?.('[role="tabpanel"]:not([hidden]) .dsh_market_results') as T | null) ?? null
 }
 
@@ -36,16 +37,23 @@ export function scrollResultsContainerToTop(list: ScrollHost | null, behavior?: 
     list.scrollTo({ top: 0, behavior })
     return
   }
-  if (list.closest('[hidden]') !== null || list.closest('.dsh_market_pluginTab') === null) return
+  if (list.closest('[hidden]') !== null) return
+  const unifiedRoot = list.closest('[data-unified-scroll="true"]')
+  if (unifiedRoot && unifiedRoot.scrollTop > 0) {
+    unifiedRoot.scrollTo({ top: 0, behavior })
+    return
+  }
+  if (list.closest('.dsh_market_pluginTab') === null) return
   const hostBody = list.closest('[data-plugin-body]')
   if (hostBody && hostBody.scrollTop > 0) hostBody.scrollTo({ top: 0, behavior })
 }
 
 /** Return the active list to its start without scrolling the surrounding app. */
-export function BackToTop({ root, page, label }: {
+export function BackToTop({ root, page, label, unifiedScroll = false }: {
   root: RefObject<HTMLDivElement | null>
   page: string
   label: string
+  unifiedScroll?: boolean
 }) {
   const [visible, setVisible] = useState(false)
   useEffect(() => {
@@ -67,7 +75,7 @@ export function BackToTop({ root, page, label }: {
     const scroller = hostBody ?? resolveBackToTopScroller(element)
     if (scroller && scroller !== element) resize.observe(scroller)
     return () => { scrollTarget.removeEventListener('scroll', update, capture); resize.disconnect() }
-  }, [root, page])
+  }, [root, page, unifiedScroll])
   if (!visible) return null
   return <Tooltip label={label} side="top" portal><button type="button" className="dsh_market_backToTop" aria-label={label}
     onClick={() => {

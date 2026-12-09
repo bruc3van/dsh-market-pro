@@ -260,5 +260,20 @@ test('resolveBackToTopScroller delegates to [data-plugin-body] inside MarketPlug
   })
   assert.equal(resolveBackToTopScroller(standaloneRoot), innerList)
 
+  const unifiedSectionRoot = fakeScrollHost({
+    scrollTop: 340,
+    descendants: { '[role="tabpanel"]:not([hidden]) .dsh_market_results': fakeScrollHost({ scrollTop: 0 }) },
+  })
+  unifiedSectionRoot.closest = (selector: string) => (selector === '[data-unified-scroll="true"]' ? unifiedSectionRoot : null)
+  assert.equal(resolveBackToTopScroller(unifiedSectionRoot), unifiedSectionRoot)
+
+  const unifiedResultsList = fakeScrollHost({
+    scrollTop: 0,
+    ancestors: { '[data-unified-scroll="true"]': unifiedSectionRoot },
+  })
+  scrollResultsContainerToTop(unifiedResultsList, 'instant')
+  assert.deepEqual(unifiedSectionRoot.calls, [{ top: 0, behavior: 'instant' }])
+
   assert.match(cssText, /\.dsh_market_pluginTab\s+\.dsh_market_backToTop\s*\{[^}]*position:\s*sticky/)
+  assert.match(cssText, /\.dsh_market_section\[data-unified-scroll="true"\]\s+\.dsh_market_backToTop\s*\{[^}]*position:\s*sticky/)
 })

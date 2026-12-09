@@ -1535,10 +1535,24 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const [page, setPage] = useState(0)
   const [featuredShuffleSeed] = useState(() => nextFeaturedShuffleSeed())
   const resultsRef = useRef<HTMLDivElement>(null)
+  const scopeRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   const scrollResultsToTop = (behavior?: ScrollBehavior) => {
     scrollResultsContainerToTop(resultsRef.current, behavior)
   }
+  useEffect(() => {
+    const container = scopeRef.current
+    if (!container || container.scrollWidth <= container.clientWidth) return
+    const active = container.querySelector<HTMLElement>('[aria-pressed="true"]')
+    if (!active) return
+    const containerRect = container.getBoundingClientRect()
+    const activeRect = active.getBoundingClientRect()
+    const activeLeft = container.scrollLeft + (activeRect.left - containerRect.left)
+    const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth)
+    const targetLeft = Math.min(maxScroll, Math.max(0, activeLeft - (container.clientWidth - activeRect.width) / 2))
+    const behavior = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+    container.scrollTo?.({ left: targetLeft, behavior })
+  }, [category])
   const installed = useInstalled({
     t,
     active: snapshot.settingsReady,
@@ -1929,7 +1943,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
         )}
 
       <div className="dsh_market_filterBar">
-        <div className="dsh_market_scope" role="group" aria-label={t('filter.scope')}>
+        <div ref={scopeRef} className="dsh_market_scope" role="group" aria-label={t('filter.scope')}>
           {showFeatured && (
             <button type="button" className="dsh_market_scopeButton" aria-pressed={featuredChipPressed}
               onClick={switchToFeatured}>
@@ -2678,7 +2692,13 @@ export function MarketSection({
   }
 
   return (
-    <div className="dsh_market_section" ref={searchDock.root} data-search-compact={searchDock.compact ? 'true' : undefined}>
+    <div
+      className="dsh_market_section"
+      ref={searchDock.root}
+      data-search-compact={searchDock.compact ? 'true' : undefined}
+      data-unified-scroll={searchDock.unifiedScroll ? 'true' : undefined}
+      data-tabs-stuck={searchDock.tabsStuck ? 'true' : undefined}
+    >
       {/* The market's own version, where it is legible without scrolling. The
           installed panel does carry a row for the in-box seat now, but that
           row is one card among many and only exists while the seat is listed
@@ -2792,6 +2812,7 @@ export function MarketSection({
         onClose={() => setOverlay(current => (current.kind === 'share-single' ? { kind: 'none' } : current))}
       />
       <div className="dsh_market_tabToolbar">
+      <div className="dsh_market_tabStrip">
       <div className="dsh_market_tabs" role="tablist" aria-label={t('tabs.aria')}>
         {pages.map((entry, index) => (
           <button
@@ -2810,6 +2831,31 @@ export function MarketSection({
             {entry.label}
           </button>
         ))}
+      </div>
+      {searchDock.controlsHidden && page !== 'settings' && (() => {
+        const searchLabel = page === 'skills' ? t('skills.search') : page === 'mcp' ? t('mcp.search') : t('search')
+        return (
+          <Tooltip label={searchLabel} side="bottom" portal>
+            <button
+              type="button"
+              className="dsh_market_stickySearchBtn"
+              aria-label={searchLabel}
+              onClick={() => {
+                const rootEl = searchDock.root.current
+                if (!rootEl) return
+                const behavior = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+                rootEl.scrollTo?.({ top: 0, behavior })
+                rootEl.querySelector<HTMLInputElement>('[role="tabpanel"]:not([hidden]) .dsh_market_search')?.focus({ preventScroll: true })
+              }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.8-3.8" />
+              </svg>
+            </button>
+          </Tooltip>
+        )
+      })()}
       </div>
       {page !== 'settings' && (Boolean(activeRefresh)
         || (page === 'plugins' && directInstaller !== undefined)
@@ -2996,7 +3042,7 @@ export function MarketSection({
         </div>
       )}
       {directoryBrowser && <DirectoryBrowserPanel controller={directoryBrowser} ownerId={tabsId} t={t} />}
-      <BackToTop root={searchDock.root} page={page} label={t('backToTop')} />
+      <BackToTop root={searchDock.root} page={page} label={t('backToTop')} unifiedScroll={searchDock.unifiedScroll} />
     </div>
   )
 }

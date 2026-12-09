@@ -35,6 +35,7 @@ import type { MarketLocale } from './copy.ts'
 import type { HeaderRefreshAction } from './MarketSection.tsx'
 import { buildRefreshTooltip } from './refreshTooltip.ts'
 import { matchesSkill, pageOf } from './rows.ts'
+import { scrollResultsContainerToTop } from './BackToTop.tsx'
 
 export const NO_SESSION = 'no-session'
 export const SESSIONS_PENDING = 'sessions-pending'
@@ -231,7 +232,7 @@ export function SkillsView({
   useEffect(() => { setFeaturedPage(0) }, [featuredQuery, featuredCategory, featuredOrigin, subTab])
   const setFeaturedPageTop = (next: number) => {
     setFeaturedPage(next)
-    if (resultsRef.current) resultsRef.current.scrollTop = 0
+    scrollResultsContainerToTop(resultsRef.current)
   }
   const featuredOriginCount = (filter: FeaturedSkillOriginFilter) =>
     FEATURED_SKILLS.filter(item => matchesFeaturedSkillOrigin(item, filter)

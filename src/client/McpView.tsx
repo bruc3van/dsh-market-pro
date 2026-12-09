@@ -16,6 +16,7 @@ import { MarketButton } from './MarketButton.tsx'
 import { PluginLogo } from './PluginLogo.tsx'
 import { MarketDescription } from './MarketDescription.tsx'
 import { pageOf } from './rows.ts'
+import { scrollResultsContainerToTop } from './BackToTop.tsx'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactElement } from 'react'
 import type { McpToolGroup, McpUnmanagedServer } from '../contract.ts'
 import { isMcpStarting } from '../mcpShapes.ts'
@@ -421,7 +422,7 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
   useEffect(() => { setFeaturedPage(0) }, [featuredQuery, featuredCategory, featuredRuntime, subTab])
   const setFeaturedPageTop = (next: number) => {
     setFeaturedPage(next)
-    if (resultsRef.current) resultsRef.current.scrollTop = 0
+    scrollResultsContainerToTop(resultsRef.current)
   }
   const featuredCategoryCount = (value: FeaturedMcpCategory | 'all') =>
     value === 'all' ? FEATURED_MCP_SERVERS.length : FEATURED_MCP_SERVERS.filter(item => item.category === value).length
@@ -755,8 +756,11 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
               )}
               {statics.length > 0 && (
                 <section className="dsh_market_skillGroup" aria-label={t('mcp.static.title')}>
-                  <h3>{t('mcp.static.title')}</h3>
-                  <p className="dsh_market_meta">{t('mcp.static.hint')}</p>
+                  <div className="dsh_market_skillGroupHead">
+                    <h3>{t('mcp.static.title')}</h3>
+                    <span className="dsh_market_skillGroupCount">{statics.length}</span>
+                  </div>
+                  <p className="dsh_market_meta dsh_market_skillGroupDesc">{t('mcp.static.hint')}</p>
                   <ul className="dsh_market_cards dsh_market_cardsUniform">
                     {statics.map(server => (
                       <StaticCard key={server.entryId} t={t} server={server} tools={ownsTools(server) ? toolsOf.get(server.serverName) : undefined}

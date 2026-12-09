@@ -24,7 +24,7 @@ export function MarketSelector<T extends string = string>({ value, onChange, lab
   const close = () => { setMenuState('closed') }
   const selected = options.find(option => option.value === value) ?? options[0]!
   return <div className={className}>
-    <Menu open={open} onClose={close} portal align="end" minWidthFromAnchor autoFocus={menuState === 'open-keyboard'} selectedId={value}
+    <Menu open={open} onClose={close} portal align="end" minWidthFromAnchor autoFocus={menuState === 'open-keyboard'} selectedId={value} className="dsh_market_menuAnchor"
       items={options.map(option => ({
         id: option.value,
         label: option.count === undefined

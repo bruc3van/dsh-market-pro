@@ -7,9 +7,45 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
  */
 const DOCKED_HEIGHT = 30
 const MIN_DOCK_WIDTH = 440
+export const NARROW_SCROLL_MAX_WIDTH = 560
 const TOP_REST_PX = 4
 const COMPACT_THRESHOLD_PX = 40
 const EXPAND_THRESHOLD_PX = -16
+
+/** Inputs for determining mobile unified scroll and sticky-collapse state. */
+export interface NarrowScrollMeasurement {
+  readonly rootWidth: number
+  readonly inPluginTab: boolean
+  readonly scrollTop: number
+  readonly tabStripTop: number
+  readonly rootTop: number
+  readonly controlsBottom: number | null
+  readonly tabStripBottom: number
+}
+
+/** Narrow-container unified scroll and sticky-tab-strip flags. */
+export interface NarrowScrollState {
+  readonly unifiedScroll: boolean
+  readonly tabsStuck: boolean
+  readonly controlsHidden: boolean
+}
+
+const INITIAL_NARROW_SCROLL_STATE: NarrowScrollState = {
+  unifiedScroll: false,
+  tabsStuck: false,
+  controlsHidden: false,
+}
+
+/** Pure classification of narrow unified scroll, sticky tab strip, and scrolled-past controls. */
+export function resolveNarrowScrollState(input: NarrowScrollMeasurement): NarrowScrollState {
+  const unifiedScroll = !input.inPluginTab && input.rootWidth > 0 && input.rootWidth <= NARROW_SCROLL_MAX_WIDTH
+  if (!unifiedScroll) return INITIAL_NARROW_SCROLL_STATE
+  const tabsStuck = input.scrollTop > TOP_REST_PX && input.tabStripTop <= input.rootTop + 1
+  const controlsHidden = input.scrollTop > TOP_REST_PX
+    && input.controlsBottom !== null
+    && input.controlsBottom <= input.tabStripBottom + 4
+  return { unifiedScroll, tabsStuck, controlsHidden }
+}
 
 /** Explicit hysteresis state for the docking search bar. */
 export type SearchDockMode = 'expanded' | 'compact'
@@ -91,6 +127,7 @@ export function stepSearchDock(state: SearchDockState, event: SearchDockEvent): 
 export function useSearchDock(page: string) {
   const root = useRef<HTMLDivElement>(null)
   const [compact, setCompact] = useState(false)
+  const [narrowState, setNarrowState] = useState<NarrowScrollState>(INITIAL_NARROW_SCROLL_STATE)
   const before = useRef<DOMRect | null>(null)
   const bar = () => root.current?.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden]) .dsh_market_dockable')
   useEffect(() => {
@@ -147,6 +184,60 @@ export function useSearchDock(page: string) {
     return () => { observer.disconnect(); element.removeEventListener('scroll', scroll, true) }
   }, [page])
   useLayoutEffect(() => {
+    const element = root.current
+    if (!element) return
+    const inPluginTab = element.closest('.dsh_market_pluginTab') !== null
+    if (!inPluginTab && element.clientWidth > 0 && element.clientWidth <= NARROW_SCROLL_MAX_WIDTH && element.scrollTop > 0) {
+      element.scrollTo?.({ top: 0, behavior: 'instant' })
+    }
+    let observedTabStrip: HTMLElement | null = null
+    let observedControls: HTMLElement | null = null
+    let observer: ResizeObserver | null = null
+    const measureNarrow = () => {
+      const rootRect = element.getBoundingClientRect()
+      const tabStrip = element.querySelector<HTMLElement>('.dsh_market_tabStrip')
+      const tabStripRect = tabStrip?.getBoundingClientRect()
+      const controls = element.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden]) .dsh_market_controls')
+      const controlsRect = controls?.getBoundingClientRect()
+      if (observer) {
+        if (tabStrip !== observedTabStrip) {
+          if (observedTabStrip) observer.unobserve(observedTabStrip)
+          if (tabStrip) observer.observe(tabStrip)
+          observedTabStrip = tabStrip
+        }
+        if (controls !== observedControls) {
+          if (observedControls) observer.unobserve(observedControls)
+          if (controls) observer.observe(controls)
+          observedControls = controls
+        }
+      }
+      const next = resolveNarrowScrollState({
+        rootWidth: element.clientWidth,
+        inPluginTab,
+        scrollTop: element.scrollTop,
+        rootTop: rootRect.top,
+        tabStripTop: tabStripRect?.top ?? rootRect.top,
+        tabStripBottom: tabStripRect?.bottom ?? rootRect.top,
+        controlsBottom: controlsRect ? controlsRect.bottom : null,
+      })
+      setNarrowState(previous => (
+        previous.unifiedScroll === next.unifiedScroll
+        && previous.tabsStuck === next.tabsStuck
+        && previous.controlsHidden === next.controlsHidden
+          ? previous
+          : next
+      ))
+    }
+    observer = new ResizeObserver(measureNarrow)
+    observer.observe(element)
+    measureNarrow()
+    element.addEventListener('scroll', measureNarrow, { passive: true })
+    return () => {
+      observer?.disconnect()
+      element.removeEventListener('scroll', measureNarrow)
+    }
+  }, [page])
+  useLayoutEffect(() => {
     const control = bar()
     const old = before.current
     before.current = null
@@ -158,5 +249,5 @@ export function useSearchDock(page: string) {
     ], { duration: 180, easing: 'ease-out' })
     return () => animation.cancel()
   }, [compact])
-  return { root, compact }
+  return { root, compact, ...narrowState }
 }
