@@ -237,7 +237,7 @@ export const cssText = `
   font-size: 12px;
   line-height: 18px;
 }
-.dsh_market_installFooter .dsh_market_link { height: 36px; padding: 0 14px; border-radius: var(--dsw-radius-md); font-size: 14px; line-height: 22px; }
+.dsh_market_installFooter .dsh_market_link { height: auto; min-height: 36px; padding: 0 14px; border-radius: var(--dsw-radius-md); font-size: 14px; line-height: 22px; }
 
 /* Single & batch update dialogs: header and footer stay pinned while long version/queue lists scroll locally. */
 .dsh_market_directPanel.dsh_market_updateDialog {
@@ -582,8 +582,10 @@ export const cssText = `
   flex: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  height: 28px;
+  height: auto;
+  min-height: 28px;
   box-sizing: border-box;
   padding: 0 10px;
   border-radius: var(--dsw-radius-sm);
@@ -594,6 +596,9 @@ export const cssText = `
   font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
+}
+.dsh_market_starActions > .dsh_market_starAction {
+  align-self: stretch;
 }
 @media (hover: hover) {
   .dsh_market_starAction:hover { background: var(--dsw-alias-button-primary-hover); }
@@ -772,6 +777,7 @@ export const cssText = `
   text-decoration: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   flex: none;
   padding: 0 12px;
@@ -786,6 +792,11 @@ export const cssText = `
   line-height: 20px;
   white-space: nowrap;
   cursor: pointer;
+}
+.dsh_market_headerActions > a.dsh_market_headerAction {
+  height: auto;
+  min-height: 32px;
+  align-self: stretch;
 }
 .dsh_market_headerAction > svg {
   display: block;
@@ -1659,7 +1670,8 @@ export const cssText = `
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 28px;
+  height: auto;
+  min-height: 28px;
   padding: 0 10px;
   border-radius: var(--dsw-radius-sm);
   box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l3);
@@ -1667,6 +1679,10 @@ export const cssText = `
   font-size: 12px;
   line-height: 18px;
   text-decoration: none;
+}
+.dsh_market_foot > .dsh_market_link,
+.dsh_market_installFooter > .dsh_market_link {
+  align-self: stretch;
 }
 @media (hover: hover) {
   .dsh_market_link:hover { background: var(--dsw-alias-interactive-bg-hover); }
@@ -2404,6 +2420,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   .dsh_market_heading { font-size: 18px; line-height: 26px; gap: 6px; }
   .dsh_market_headerActions { margin-left: 0; gap: 6px; }
   .dsh_market_headerAction, .dsh_market_selfUpdate { height: 30px; padding: 0 10px; font-size: 12.5px; }
+  .dsh_market_headerActions > a.dsh_market_headerAction { height: auto; min-height: 30px; }
   .dsh_market_subtitle { font-size: 12px; line-height: 18px; }
   .dsh_market_tabToolbar { display: contents; }
   .dsh_market_tabStrip { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; box-sizing: border-box; border-bottom: 0.5px solid var(--dsw-alias-border-l2); }

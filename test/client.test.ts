@@ -181,6 +181,11 @@ test('narrow containers stack search above full-width selectors and drop desktop
   )
   assert.match(cssText, /\.dsh_market_card\.dsh_market_skillCard\s*\{[^}]*min-height:\s*212px/)
   assert.match(cssText, /\.dsh_market_card\.dsh_market_installedCard\s*\{[^}]*min-height:\s*212px/)
+  assert.match(cssText, /\.dsh_market_headerActions\s*>\s*a\.dsh_market_headerAction\s*\{[^}]*height:\s*auto;\s*min-height:\s*32px;\s*align-self:\s*stretch/)
+  assert.match(block, /\.dsh_market_headerActions\s*>\s*a\.dsh_market_headerAction\s*\{[^}]*height:\s*auto;\s*min-height:\s*30px/)
+  assert.match(cssText, /\.dsh_market_link\s*\{[^}]*height:\s*auto;\s*min-height:\s*28px/)
+  assert.match(cssText, /\.dsh_market_foot\s*>\s*\.dsh_market_link,\s*\.dsh_market_installFooter\s*>\s*\.dsh_market_link\s*\{[^}]*align-self:\s*stretch/)
+  assert.match(cssText, /\.dsh_market_starActions\s*>\s*\.dsh_market_starAction\s*\{[^}]*align-self:\s*stretch/)
 })
 
 test('one overlapping client module cannot remove another module copy\'s stylesheet', async () => {
