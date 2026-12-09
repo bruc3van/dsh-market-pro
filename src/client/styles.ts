@@ -2764,9 +2764,48 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   .dsh_market_directClose { width: 32px; height: 32px; }
   .dsh_market_iconButton { width: 36px; height: 36px; }
   .dsh_market_stickySearchBtn { width: 34px; height: 34px; }
+  .dsh_market_chip { height: 32px; }
+  .dsh_market_mcpPair .dsh_market_chip { height: 36px; }
+  .dsh_market_shareThemeBtn { height: 34px; }
+  .dsh_market_filterCatItem { padding: 8px 10px; }
+  .dsh_market_updateSplit button.dsh_market_updateMoreTrigger { min-width: 32px; }
   .dsh_market_scroll,
   .dsh_market_results { scrollbar-gutter: auto; padding-right: 0; }
   .dsh_market_pagination { margin-right: 0; }
+}
+/* Compact inline/micro/pill buttons must keep their explicit geometry even on
+   mobile hosts (such as DSHGo) that enforce a global 44x44 min-size on <button>. */
+:is(.dsh_market_section, .dsh_market_projectSkills, .dsh_market_modal, .dsh_market_directPanel) :is(
+  button.dsh_market_ignoredRestoreBtn,
+  button.dsh_market_mcpStateButton,
+  button.dsh_market_mcpSecretToggle,
+  button.dsh_market_mcpCopyBtn,
+  button.dsh_market_clearFilters,
+  button.dsh_market_mcpOpenDocLink,
+  button.dsh_market_filterResetBtn,
+  button.dsh_market_shareTextBtn,
+  button.dsh_market_shareFilterBtn,
+  button.dsh_market_dirCrumb,
+  button.dsh_market_manualGuideToggle,
+  button.dsh_market_folderButton,
+  button.dsh_market_directClose,
+  button.dsh_market_stickySearchBtn,
+  button.dsh_market_chip,
+  button.dsh_market_shareThemeBtn,
+  button.dsh_market_filterCatItem
+) {
+  min-width: 0;
+  min-height: 0;
+}
+:is(.dsh_market_section, .dsh_market_projectSkills) button.dsh_market_tab {
+  min-width: 0;
+}
+:is(.dsh_market_section, .dsh_market_projectSkills, .dsh_market_modal, .dsh_market_directPanel) :is(
+  input[type="checkbox"],
+  input[type="radio"]
+) {
+  min-width: 0;
+  min-height: 0;
 }
 
 /* Share Plugins modal: left controls + right live high-DPI canvas preview. */
@@ -3146,6 +3185,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 @media (pointer: coarse) {
   .dsh_market_shareInput,
   .dsh_market_shareSearchInput { font-size: 16px; height: 36px; }
+  .dsh_market_shareFilterBtn { height: 36px; }
 }
 `
 

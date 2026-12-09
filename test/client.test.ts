@@ -186,6 +186,31 @@ test('narrow containers stack search above full-width selectors and drop desktop
   assert.match(cssText, /\.dsh_market_link\s*\{[^}]*height:\s*auto;\s*min-height:\s*28px/)
   assert.match(cssText, /\.dsh_market_foot\s*>\s*\.dsh_market_link,\s*\.dsh_market_installFooter\s*>\s*\.dsh_market_link\s*\{[^}]*align-self:\s*stretch/)
   assert.match(cssText, /\.dsh_market_starActions\s*>\s*\.dsh_market_starAction\s*\{[^}]*align-self:\s*stretch/)
+  const compactGuard = cssText.match(
+    /:is\(\.dsh_market_section,\s*\.dsh_market_projectSkills,\s*\.dsh_market_modal,\s*\.dsh_market_directPanel\)\s*:is\(([\s\S]*?)\)\s*\{\s*min-width:\s*0;\s*min-height:\s*0;\s*\}/,
+  )
+  assert.ok(compactGuard, 'expected a compact button min-size guard against host touch-target rules')
+  for (const selector of [
+    'button.dsh_market_ignoredRestoreBtn',
+    'button.dsh_market_mcpStateButton',
+    'button.dsh_market_mcpSecretToggle',
+    'button.dsh_market_directClose',
+    'button.dsh_market_stickySearchBtn',
+    'button.dsh_market_chip',
+    'button.dsh_market_shareThemeBtn',
+    'button.dsh_market_filterCatItem',
+  ]) {
+    assert.ok(compactGuard[1]!.includes(selector), `expected compact button guard to cover ${selector}`)
+  }
+  assert.match(cssText, /:is\(\.dsh_market_section,\s*\.dsh_market_projectSkills\)\s*button\.dsh_market_tab\s*\{\s*min-width:\s*0;\s*\}/)
+  assert.match(cssText, /:is\(\.dsh_market_section,\s*\.dsh_market_projectSkills,\s*\.dsh_market_modal,\s*\.dsh_market_directPanel\)\s*:is\(\s*input\[type="checkbox"\],\s*input\[type="radio"\]\s*\)\s*\{\s*min-width:\s*0;\s*min-height:\s*0;\s*\}/)
+  const coarseBlock = cssText.match(/@media \(pointer:\s*coarse\)\s*\{\r?\n\s*\.dsh_market_search\.dsh_market_filterSearch([\s\S]*?)\r?\n\}/)
+  assert.ok(coarseBlock, 'expected main @media (pointer: coarse) mobile touch block')
+  assert.match(coarseBlock[1]!, /\.dsh_market_chip\s*\{\s*height:\s*32px;\s*\}/)
+  assert.match(coarseBlock[1]!, /\.dsh_market_mcpPair\s+\.dsh_market_chip\s*\{\s*height:\s*36px;\s*\}/)
+  assert.match(coarseBlock[1]!, /\.dsh_market_shareThemeBtn\s*\{\s*height:\s*34px;\s*\}/)
+  assert.match(coarseBlock[1]!, /\.dsh_market_filterCatItem\s*\{\s*padding:\s*8px 10px;\s*\}/)
+  assert.match(coarseBlock[1]!, /\.dsh_market_updateSplit\s+button\.dsh_market_updateMoreTrigger\s*\{\s*min-width:\s*32px;\s*\}/)
 })
 
 test('one overlapping client module cannot remove another module copy\'s stylesheet', async () => {
