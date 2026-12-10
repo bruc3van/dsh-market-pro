@@ -105,6 +105,33 @@ function hostLocaleMetaOf(meta: { readonly title?: unknown; readonly description
   }
 }
 
+function classifyDependencyInstallKind(spec: string | undefined): 'registry' | 'git' | 'local' | undefined {
+  if (typeof spec !== 'string') return undefined
+  const trimmed = spec.trim()
+  if (trimmed === '') return undefined
+  if (
+    trimmed.startsWith('git+')
+    || trimmed.startsWith('github:')
+    || /^https?:\/\//i.test(trimmed)
+    || /^git:\/\//i.test(trimmed)
+    || /^ssh:\/\//i.test(trimmed)
+  ) {
+    return 'git'
+  }
+  if (
+    trimmed.startsWith('file:')
+    || trimmed.startsWith('link:')
+    || trimmed.startsWith('workspace:')
+    || trimmed.startsWith('.')
+    || trimmed.startsWith('/')
+    || /^[A-Za-z]:[\\/]/.test(trimmed)
+    || trimmed.startsWith('npm:')
+  ) {
+    return 'local'
+  }
+  return 'registry'
+}
+
 /** Fiber state names, indexed by the cordis `FiberState` enum's numeric values. */
 const FIBER_PHASE = ['pending', 'loading', 'active', 'failed', 'disposed', 'unloading'] as const
 
@@ -376,6 +403,7 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     hostIcons: Map<string, string>
     hostMeta: Map<string, BundleLocaleMeta>
     hostErrors: Map<string, MarketHostError>
+    hostInstallKinds: Map<string, 'registry' | 'git' | 'local'>
   }> => {
     const manifest = await readManifest(profileDir)
     const bundles = userBundles(manifest)
@@ -384,6 +412,7 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     const hostIcons = new Map<string, string>()
     const hostMeta = new Map<string, BundleLocaleMeta>()
     const hostErrors = new Map<string, MarketHostError>()
+    const hostInstallKinds = new Map<string, 'registry' | 'git' | 'local'>()
     // A deselected dependency whose package can no longer be read declares no
     // bundle we can see, but the Host still lists it with its load error.
     // Keep it in the panel so the residue stays reachable for Uninstall.
@@ -400,11 +429,23 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
         if (localized !== undefined) hostMeta.set(row.name, localized)
         const hostError = normalizeHostError(row.error)
         if (hostError !== undefined) hostErrors.set(row.name, hostError)
+        const rowUpdate = (row as { readonly update?: unknown; readonly updatable?: unknown }).update
+        const rowUpdatable = (row as { readonly updatable?: unknown }).updatable
+        if (rowUpdate === 'registry' || rowUpdatable === true) {
+          hostInstallKinds.set(row.name, 'registry')
+        } else if (rowUpdate === 'git') {
+          hostInstallKinds.set(row.name, 'git')
+        } else if (row.installed && !row.official && row.source !== undefined) {
+          const fallbackKind = classifyDependencyInstallKind(row.source)
+          if (fallbackKind !== undefined && fallbackKind !== 'registry') {
+            hostInstallKinds.set(row.name, fallbackKind)
+          }
+        }
         if (row.installed && !row.enabled && !row.official && row.source !== undefined && row.error !== undefined
           && !known.has(row.name)) unregistered.push(row.name)
       }
     }
-    return { manifest, bundles, unregistered, seats, hostIcons, hostMeta, hostErrors }
+    return { manifest, bundles, unregistered, seats, hostIcons, hostMeta, hostErrors, hostInstallKinds }
   }
 
   const assertInstalled = (bundles: readonly string[], packageName: string): void => {
@@ -448,8 +489,9 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     let hostIcons: Map<string, string>
     let hostMeta: Map<string, BundleLocaleMeta>
     let hostErrors: Map<string, MarketHostError>
+    let hostInstallKinds: Map<string, 'registry' | 'git' | 'local'>
     try {
-      ;({ manifest, bundles, unregistered, seats, hostIcons, hostMeta, hostErrors } = await readUserBundles())
+      ;({ manifest, bundles, unregistered, seats, hostIcons, hostMeta, hostErrors, hostInstallKinds } = await readUserBundles())
     } catch (error) {
       return { packages: [], profile: options.profile, error: messageOf(error) }
     }
@@ -471,6 +513,9 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
       const hostError = !flags.inBox ? hostErrors.get(packageName) : undefined
       const dependencySpec = typeof manifest.dependencies?.[packageName] === 'string'
         ? manifest.dependencies[packageName]
+        : undefined
+      const installKind = !flags.inBox
+        ? (hostInstallKinds.get(packageName) ?? classifyDependencyInstallKind(dependencySpec))
         : undefined
       try {
         const info = await readBundleInfo(profileDir, packageName, dependencySpec)
@@ -511,6 +556,7 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
           entries,
           error: '',
           ...(hostError !== undefined ? { hostError } : {}),
+          ...(installKind !== undefined ? { installKind } : {}),
           heldDown: heldDown(packageName),
         })
       } catch (error) {
@@ -526,7 +572,7 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
           inBox: flags.inBox, unregistered: flags.unregistered && bundleEnabled === undefined,
           ...(bundleEnabled === undefined ? {} : { bundleEnabled }),
           enabled: bundleEnabled ?? false, entries: [],
-          error: messageOf(error), ...(hostError !== undefined ? { hostError } : {}), heldDown: heldDown(packageName),
+          error: messageOf(error), ...(hostError !== undefined ? { hostError } : {}), ...(installKind !== undefined ? { installKind } : {}), heldDown: heldDown(packageName),
         })
       }
     }

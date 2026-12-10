@@ -3,6 +3,7 @@ import { IconCloseOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primi
 import { PACKAGE_NAME } from '../shapes.ts'
 import type { MarketLocale } from './copy.ts'
 import { MarketButton } from './MarketButton.tsx'
+import { useBusyModalGuard } from './modalGuard.ts'
 import { shortName } from './owned.ts'
 import { isBundleInUse, orderBatchTargets, type AvailableUpdate, type BatchItemStatus, type BatchUpdateItem, type PluginUpdater, type UpdateState } from './pluginUpdates.ts'
 import { isPrereleaseVersion } from '../updateCandidate.ts'
@@ -44,7 +45,7 @@ function restoreText(t: MarketLocale, restore: BatchUpdateItem['restoreApplicati
 }
 
 /** Three-stage sequential batch updater: confirm list -> run with skip-on-failure -> summary. */
-export function BatchUpdatePanel({ open, state, updater, includePrerelease = false, busy = false, t, onClose }: {
+export function BatchUpdatePanel({ open, state, updater, includePrerelease = false, busy = false, t, onClose, onBackground }: {
   open: boolean
   state: UpdateState
   updater: PluginUpdater
@@ -52,6 +53,7 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
   busy?: boolean
   t: MarketLocale
   onClose: () => void
+  onBackground?: () => void
 }): ReactElement {
   const { batch } = state
   const candidates = useMemo(
@@ -98,14 +100,19 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
   const anyCandidatePrerelease = candidates.some(itemIsPrerelease)
   const chosenCount = candidates.filter(item => selectedSet.has(item.packageName)).length
   const running = batch.phase === 'running'
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(running)
 
   const close = () => {
     if (running) {
-      onClose()
+      notifyBlockedClose()
       return
     }
     updater.resetBatch()
     onClose()
+  }
+
+  const runInBackground = () => {
+    (onBackground ?? onClose)()
   }
 
   const toggle = (packageName: string) => {
@@ -156,7 +163,7 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
             <span>{t('update.title')}</span>
             <h3>{title}</h3>
           </div>
-          <button type="button" className="dsh_market_directClose" aria-label={t('direct.close')} onClick={close}>
+          <button type="button" className="dsh_market_directClose" disabled={running} aria-label={t('direct.close')} onClick={close}>
             <IconCloseOutlineRegular size={16} />
           </button>
         </div>
@@ -283,6 +290,11 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
               </ul>
             </>
           )}
+          {guardHintVisible && (
+            <p className="dsh_market_modalGuardHint" role="status">
+              {t('modal.busyGuardBackground')}
+            </p>
+          )}
         </div>
 
         <div className="dsh_market_updateActions">
@@ -295,14 +307,19 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
             </>
           )}
           {batch.phase === 'running' && (
-            <MarketButton
-              size="md"
-              intent="secondary"
-              disabled={batch.stopRequested}
-              onClick={() => updater.requestStopBatch()}
-            >
-              {batch.stopRequested ? t('batchUpdate.stopping') : t('batchUpdate.stopAfter')}
-            </MarketButton>
+            <>
+              <MarketButton
+                size="md"
+                intent="secondary"
+                disabled={batch.stopRequested}
+                onClick={() => updater.requestStopBatch()}
+              >
+                {batch.stopRequested ? t('batchUpdate.stopping') : t('batchUpdate.stopAfter')}
+              </MarketButton>
+              <MarketButton size="md" intent="primary" onClick={runInBackground}>
+                {t('task.runInBackground')}
+              </MarketButton>
+            </>
           )}
           {batch.phase === 'done' && (
             <>

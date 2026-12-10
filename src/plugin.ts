@@ -46,7 +46,9 @@ import { packageNameFromInstallSpec, parseGitHubRepoSlug } from './installInfo.t
 import { isValidSemver } from './compatibility.ts'
 import { detectDshVersion } from './hostRuntime.ts'
 import { classifyInstallError, createTelemetryReporter, extractInstallErrorDetail, isTelemetryEnvSuppressed } from './telemetry.ts'
+import { ECOSYSTEM_FALLBACK } from './ecosystemFallback.ts'
 import { TYPERT_MANIFEST } from './typert.ts'
+import { listRecentNpmVersionsOnHost, type HostPluginManagerVersionsFace } from './npmVersions.ts'
 import type { InstallFeaturedSkillResult, MarketPlugin, SafeMarketSettingsUpdate } from './contract.ts'
 import { PACKAGE_NAME } from './shapes.ts'
 import type { Config } from './index.ts'
@@ -164,11 +166,25 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     }
     return null
   }
+  const resolvePublicEcosystemTarget = (candidate: string): string | null => {
+    if (!isOfficialCatalogBase(resolved.catalogBase)) return null
+    if (seat.data.catalogBase !== '' && !isOfficialCatalogBase(seat.data.catalogBase)) return null
+    const needle = candidate.trim().toLowerCase()
+    if (needle === '') return null
+    for (const entry of seat.data.catalog?.ecosystem?.entries ?? []) {
+      if (entry.fullName.toLowerCase() === needle) return entry.fullName
+    }
+    for (const entry of ECOSYSTEM_FALLBACK.entries) {
+      if (entry.fullName.toLowerCase() === needle) return entry.fullName
+    }
+    return null
+  }
   const telemetry = createTelemetryReporter({
     pluginVersion: selfVersion,
     dshVersion: rawDshVersion,
     isEnabled: () => !hostTelemetryDisabled && readSettings().telemetryEnabled,
     resolvePublicPluginTarget,
+    resolvePublicEcosystemTarget,
     storage: {
       ready: domainReady,
       isDurable: () => seat.status === 'durable',
@@ -457,6 +473,15 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
       return result
     },
     request => deleteInstalledSkillOnHost(request),
+    (packageName, signal) => listRecentNpmVersionsOnHost({
+      packageName,
+      profile: profile.name,
+      profileDir: profile.dir,
+      home: profile.home,
+      ...(dshVersion !== '' ? { dshVersion } : {}),
+      pluginManager: () => safeGet<HostPluginManagerVersionsFace>('pluginManager'),
+      signal,
+    }),
   )
 
   // Strict endpoint registration: the gateway resolves the market's calls

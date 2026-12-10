@@ -908,6 +908,15 @@ test('MCP controller save omits onSaveOutcome on local validation errors and rep
   assert.equal(outcomes.length, 2)
   assert.deepEqual(outcomes[1], { ok: true, message: '' })
 
+  // Editing an existing server also reports onSaveOutcome.
+  const editOk = await controller.save(
+    { ...emptyDraft(), name: 'mine', command: 'npx', args: ['srv-updated'] },
+    { name: 'mine', revision: controller.getSnapshot().settings!.revision },
+  )
+  assert.equal(editOk.ok, true)
+  assert.equal(outcomes.length, 3)
+  assert.deepEqual(outcomes[2], { ok: true, message: '' })
+
   detach()
 })
 

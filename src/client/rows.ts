@@ -9,12 +9,14 @@
  * it lives here and the section imports it.
  */
 import type { MarketCategory, MarketFeatured, MarketFeaturedEntry, MarketInstalledPackage, MarketPlugin, MarketSkill } from '../contract.ts'
+import { packageNameFromInstallSpec } from '../installInfo.ts'
 import { catalogItemCompatibility } from './compatCopy.ts'
 
-/** Optional host-compatibility filter passed to catalog row helpers. */
+/** Optional host-compatibility and source filters passed to catalog row helpers. */
 export interface MarketCompatFilterOptions {
   readonly compatibleOnly?: boolean
   readonly dshVersion?: string
+  readonly npmOnly?: boolean
 }
 
 /**
@@ -23,6 +25,12 @@ export interface MarketCompatFilterOptions {
  */
 export function isCompatibleCatalogItem(item: Pick<MarketPlugin, 'installInfo'>, dshVersion: string | undefined): boolean {
   return catalogItemCompatibility(item, dshVersion) === undefined
+}
+
+/** Whether a catalog plugin has at least one direct npm registry install target. */
+export function isNpmCatalogItem(item: Pick<MarketPlugin, 'installStatus' | 'installInfo'>): boolean {
+  if (installState(item as MarketPlugin) !== 'command') return false
+  return item.installInfo?.targets.some(target => packageNameFromInstallSpec(target.install) !== '') === true
 }
 
 /**
@@ -391,11 +399,13 @@ export function allCatalogMatchCount(
 ): number {
   const rows = marketRows(items, featured, query)
   const filterCompat = compat.compatibleOnly === true && Boolean(compat.dshVersion)
-  if (query === '' && !filterCompat) return rows.length
+  const filterNpm = compat.npmOnly === true
+  if (query === '' && !filterCompat && !filterNpm) return rows.length
   let count = 0
   for (const item of rows) {
     if ((query === '' || matches(item, query, '', english))
-      && (!filterCompat || isCompatibleCatalogItem(item, compat.dshVersion))) {
+      && (!filterCompat || isCompatibleCatalogItem(item, compat.dshVersion))
+      && (!filterNpm || isNpmCatalogItem(item))) {
       count += 1
     }
   }

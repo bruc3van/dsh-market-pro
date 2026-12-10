@@ -62,10 +62,15 @@ export function registerMarketPluginTab(ctx: Context, injectMarket: () => Market
 }
 
 /** Publish the navigation row only while its destination slot is available. */
-export function registerMarketNavigation(ctx: Context, injectMarket: () => MarketSectionInjected): void {
+export function registerMarketNavigation(
+  ctx: Context,
+  injectMarket: () => MarketSectionInjected,
+  onOpenPanelReady?: (open: (() => void) | null) => void,
+): void {
   ctx.inject(['layout'], (panelCtx) => {
     const t = panelCtx.locale.bind(NS)
     panelCtx.effect(() => panelCtx.slots.inject('main', () => {
+      onOpenPanelReady?.(() => { panelCtx.layout.selectPanel(MARKET_TAB_ID as never) })
       const disposeMain = panelCtx.slots.register({
         name: 'main', key: MARKET_TAB_ID, locale: NS,
         inject: () => ({ ...injectMarket(), close: () => panelCtx.layout.selectPanel(null) }),
@@ -73,7 +78,11 @@ export function registerMarketNavigation(ctx: Context, injectMarket: () => Marke
       const disposeRow = panelCtx.slots.inject('sidebar.panellist', () => panelCtx.slots.register({
         name: 'sidebar.panellist', id: MARKET_TAB_ID, order: 60, label: () => t('nav'),
       }, MarketIcon))
-      return () => { disposeRow(); disposeMain() }
+      return () => {
+        onOpenPanelReady?.(null)
+        disposeRow()
+        disposeMain()
+      }
     }), 'dsh-market-pro: left navigation')
   })
 }

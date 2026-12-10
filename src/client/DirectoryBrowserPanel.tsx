@@ -3,14 +3,17 @@ import { IconCloseOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primi
 import type { MarketLocale } from './copy.ts'
 import type { DirectoryBrowserController } from './directoryBrowser.ts'
 import { MarketButton } from './MarketButton.tsx'
+import { useBusyModalGuard } from './modalGuard.ts'
+import type { NotificationCenter } from './notifications.ts'
 
 /**
  * In-app Host directory browser modal for runtimes whose directoryPicker serves
  * `"browse"` (such as DSH-go / Web) instead of a native OS file dialog.
  */
-export function DirectoryBrowserPanel({ controller, ownerId, t }: {
+export function DirectoryBrowserPanel({ controller, ownerId, notifications, t }: {
   controller: DirectoryBrowserController
   ownerId?: string
+  notifications?: NotificationCenter
   t: MarketLocale
 }): ReactElement {
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
@@ -37,6 +40,7 @@ export function DirectoryBrowserPanel({ controller, ownerId, t }: {
     : (showHidden ? listing.entries : listing.entries.filter(entry => !entry.hidden))
   const hasHidden = listing !== null && listing.entries.some(entry => entry.hidden)
   const busy = state.loading || state.creating
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(state.creating)
   const canConfirm = listing !== null && listing.path !== '' && !busy
   const failedSubdir = state.error !== '' && listing !== null
     && state.currentPath !== '' && state.currentPath !== listing.path
@@ -54,11 +58,26 @@ export function DirectoryBrowserPanel({ controller, ownerId, t }: {
   }
 
   const submitCreate = async () => {
+    const createdName = folderName.trim()
     const ok = await controller.createFolder(folderName)
     if (ok) {
+      notifications?.push({
+        tone: 'success',
+        title: t('toast.folderCreatedTitle'),
+        detail: createdName,
+        dedupeKey: 'dir-create',
+      })
       setFolderName('')
       setCreatingOpen(false)
     }
+  }
+
+  const handleClose = () => {
+    if (state.creating) {
+      notifyBlockedClose()
+      return
+    }
+    controller.cancel(ownerId)
   }
 
   return (
@@ -67,7 +86,7 @@ export function DirectoryBrowserPanel({ controller, ownerId, t }: {
       headless
       title={t('workspace.browser.title')}
       className="dsh_market_modal"
-      onClose={() => { if (!state.creating) controller.cancel(ownerId) }}
+      onClose={handleClose}
     >
       <div className="dsh_market_directPanel dsh_market_updateDialog dsh_market_dirDialog">
         <div className="dsh_market_directHead">
@@ -80,7 +99,7 @@ export function DirectoryBrowserPanel({ controller, ownerId, t }: {
             className="dsh_market_directClose"
             disabled={state.creating}
             aria-label={t('direct.close')}
-            onClick={() => controller.cancel(ownerId)}
+            onClick={handleClose}
           >
             <IconCloseOutlineRegular size={16} />
           </button>
@@ -226,6 +245,12 @@ export function DirectoryBrowserPanel({ controller, ownerId, t }: {
             <p className="dsh_market_dirHint">{t('workspace.browser.truncated')}</p>
           )}
         </div>
+
+        {guardHintVisible && (
+          <p className="dsh_market_modalGuardHint" role="status">
+            {t('modal.busyGuard')}
+          </p>
+        )}
 
         <div className="dsh_market_updateActions">
           <MarketButton size="md" intent="secondary" disabled={state.creating} onClick={() => controller.cancel(ownerId)}>

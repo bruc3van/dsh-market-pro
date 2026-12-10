@@ -1,8 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createElement } from 'react'
 import { deriveMarket } from '../src/catalog.ts'
 import { marketCatalogSchema, marketEcosystemSchema } from '../src/contract.ts'
 import { ECOSYSTEM_FALLBACK } from '../src/ecosystemFallback.ts'
+import { en, type SafeMarketLocaleKey } from '../src/client/locales.ts'
+import { createTestRenderer, findAll, loadClientBundle } from './support/react-test-harness.ts'
 
 test('ECOSYSTEM_FALLBACK satisfies wire schema and carries the 6 curated projects', () => {
   const parsed = marketEcosystemSchema.parse(ECOSYSTEM_FALLBACK)
@@ -91,4 +94,44 @@ test('deriveMarket parses ecosystem block, rebuilds GitHub URLs, and drops unsaf
   assert.equal(validated.ecosystem.entries[0]?.homepage, undefined)
   assert.equal(validated.ecosystem.entries[1]?.homepage, 'https://dshtui.com/')
   assert.equal(validated.ecosystem.entries[1]?.notice?.level, 'warning')
+})
+
+test('EcosystemView reports github and homepage link clicks through onEcosystemClick', async () => {
+  const { EcosystemView } = await loadClientBundle(`
+    export { EcosystemView } from './src/client/EcosystemView.tsx'
+  `)
+  const translate = (key: SafeMarketLocaleKey, params?: Record<string, string>) => {
+    let text = en[key]
+    for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
+    return text
+  }
+  const clicks: Array<{ target: string; linkKind: string }> = []
+  const renderer = createTestRenderer()
+  const tree = renderer.render(createElement(EcosystemView, {
+    t: translate,
+    english: true,
+    catalogEnabled: false,
+    loadCatalog: async () => ({ catalog: null, stale: false, error: '' }),
+    onEcosystemClick: (event: { target: string; linkKind: string }) => { clicks.push(event) },
+  }))
+
+  const desktopHomepage = findAll(
+    tree,
+    node => node.type === 'a' && node.props.href === 'https://bruc3van.com/dsh-desktop/',
+  )[0]!
+  const desktopGithub = findAll(
+    tree,
+    node => node.type === 'a' && node.props.href === 'https://github.com/bruc3van/dsh-desktop-pro',
+  )[0]!
+
+  desktopHomepage.props.onClick()
+  desktopGithub.props.onClick()
+  desktopGithub.props.onAuxClick({ button: 1 })
+  desktopGithub.props.onAuxClick({ button: 0 })
+
+  assert.deepEqual(clicks, [
+    { target: 'bruc3van/dsh-desktop-pro', linkKind: 'homepage' },
+    { target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' },
+    { target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' },
+  ])
 })

@@ -3,6 +3,7 @@ import { IconCloseOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primi
 import type { MarketLocale } from './copy.ts'
 import { InstallStatusBanner } from './InstallStatusBanner.tsx'
 import { MarketButton } from './MarketButton.tsx'
+import { useBusyModalGuard } from './modalGuard.ts'
 import { MarketSelector } from './InstallModeSelector.tsx'
 import {
   installRegistryLabel,
@@ -101,6 +102,7 @@ export function ManualInstallPanel({
   dshVersion,
   t,
   onClose,
+  onBackground,
   onInstalled,
   onReview,
   reviewBusy,
@@ -112,6 +114,7 @@ export function ManualInstallPanel({
   readonly dshVersion?: string
   readonly t: MarketLocale
   readonly onClose: () => void
+  readonly onBackground?: () => void
   readonly onInstalled: () => void
   readonly onReview: (targets: ReviewTarget[]) => Promise<boolean>
   readonly reviewBusy: boolean
@@ -122,7 +125,7 @@ export function ManualInstallPanel({
   const [dismissed, setDismissed] = useState(false)
   const isManualRun = state.origin === 'manual' && state.phase !== 'idle'
   const unknownFromOtherOrigin = requestedOpen && state.origin !== 'manual' && state.phase === 'unknown'
-  const open = !dismissed && (requestedOpen || isManualRun)
+  const open = onBackground !== undefined ? requestedOpen : !dismissed && (requestedOpen || isManualRun)
   const installerBusy = ['checking', 'installing', 'cancelling', 'unknown'].includes(state.phase)
   const busy = isManualRun && installerBusy
   const checking = isManualRun && !state.manualTitle && state.phase === 'checking'
@@ -132,6 +135,7 @@ export function ManualInstallPanel({
   const showForm = !unknownFromOtherOrigin && (!isManualRun || (!state.manualTitle && (checking || inlineInspectError !== undefined)))
   const showResult = (isManualRun || unknownFromOtherOrigin) && !showForm
   const canDismiss = (!busy && !unknownFromOtherOrigin) || (state.phase === 'unknown' && !state.recovering)
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(!canDismiss || reviewBusy)
 
   const [spec, setSpec] = useState('')
   const [guideOpen, setGuideOpen] = useState(false)
@@ -326,7 +330,13 @@ export function ManualInstallPanel({
       headless
       title={heading}
       className="dsh_market_modal"
-      onClose={() => { if (canDismiss && !reviewBusy) dismiss() }}
+      onClose={() => {
+        if (!canDismiss || reviewBusy) {
+          notifyBlockedClose()
+          return
+        }
+        dismiss()
+      }}
     >
       <div className="dsh_market_directPanel">
         <div className="dsh_market_directHead">
@@ -495,20 +505,32 @@ export function ManualInstallPanel({
         )}
 
         {reviewTargets.length > 0 && reviewMessage && <p role="status">{reviewMessage}</p>}
+        {guardHintVisible && (
+          <p className="dsh_market_modalGuardHint" role="status">
+            {t(onBackground && busy && state.phase !== 'unknown' ? 'modal.busyGuardBackground' : 'modal.busyGuard')}
+          </p>
+        )}
 
         <fieldset className="dsh_market_installFooter" disabled={reviewBusy}>
           {showForm ? (
-            <MarketButton
-              size="md"
-              intent="primary"
-              className="dsh_market_manualSubmit"
-              disabled={checking || installerBusy || !canSubmit}
-              aria-busy={checking}
-              onClick={submit}
-            >
-              {checking && <span className="dsh_market_manualSpinner" aria-hidden="true" />}
-              {checking ? t('manual.checking') : t('manual.submit')}
-            </MarketButton>
+            <>
+              {checking && onBackground && (
+                <MarketButton size="md" intent="secondary" onClick={onBackground}>
+                  {t('task.runInBackground')}
+                </MarketButton>
+              )}
+              <MarketButton
+                size="md"
+                intent="primary"
+                className="dsh_market_manualSubmit"
+                disabled={checking || installerBusy || !canSubmit}
+                aria-busy={checking}
+                onClick={submit}
+              >
+                {checking && <span className="dsh_market_manualSpinner" aria-hidden="true" />}
+                {checking ? t('manual.checking') : t('manual.submit')}
+              </MarketButton>
+            </>
           ) : needsApproval ? (
             <>
               <MarketButton size="md" intent="secondary" onClick={dismiss}>{t('direct.decline')}</MarketButton>
@@ -535,14 +557,21 @@ export function ManualInstallPanel({
               {state.recovering ? t('direct.recovering') : t('direct.recover')}
             </MarketButton>
           ) : busy ? (
-            <MarketButton
-              size="md"
-              intent="secondary"
-              disabled={state.phase !== 'installing'}
-              onClick={() => { void installer.cancel() }}
-            >
-              {t('direct.cancel')}
-            </MarketButton>
+            <>
+              <MarketButton
+                size="md"
+                intent="secondary"
+                disabled={state.phase !== 'installing'}
+                onClick={() => { void installer.cancel() }}
+              >
+                {t('direct.cancel')}
+              </MarketButton>
+              {onBackground && (
+                <MarketButton size="md" intent="primary" onClick={onBackground}>
+                  {t('task.runInBackground')}
+                </MarketButton>
+              )}
+            </>
           ) : (
             <>
               {!state.manualTitle && (

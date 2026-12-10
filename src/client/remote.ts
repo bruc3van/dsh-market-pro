@@ -18,6 +18,7 @@ import type {
   MarketEnvironment,
   MarketInstalledResult,
   MarketSkillsResult,
+  RecentNpmVersionsResult,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   SetInstalledEnabledUpdate,
@@ -56,6 +57,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     installFeaturedSkill: (request: InstallFeaturedSkillRequest, signal?: AbortSignal) => Promise<RemoteResult<InstallFeaturedSkillResult>>
     deleteInstalledSkill: (request: DeleteInstalledSkillRequest) => Promise<RemoteResult<DeleteInstalledSkillResult>>
     reportTelemetry: (event: TelemetryClientEvent) => Promise<RemoteResult<{ readonly ok: boolean }>>
+    listRecentNpmVersions: (packageName: string, signal?: AbortSignal) => Promise<RemoteResult<RecentNpmVersionsResult>>
   }
   interface TypertRemoteMap {
     'dshMarketPro/getCatalog': (force: boolean, signal?: AbortSignal) => Promise<RemoteResult<MarketCatalogResult>>
@@ -72,6 +74,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'dshMarketPro/installFeaturedSkill': (request: InstallFeaturedSkillRequest, signal?: AbortSignal) => Promise<RemoteResult<InstallFeaturedSkillResult>>
     'dshMarketPro/deleteInstalledSkill': (request: DeleteInstalledSkillRequest) => Promise<RemoteResult<DeleteInstalledSkillResult>>
     'dshMarketPro/reportTelemetry': (event: TelemetryClientEvent) => Promise<RemoteResult<{ readonly ok: boolean }>>
+    'dshMarketPro/listRecentNpmVersions': (packageName: string, signal?: AbortSignal) => Promise<RemoteResult<RecentNpmVersionsResult>>
   }
   interface TypertRemoteNamespaceMap {
     dshMarketPro: TypertRemoteNamespace$6473684d61726b657450726f

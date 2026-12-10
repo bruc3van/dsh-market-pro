@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
-import type { MarketCatalog } from '../contract.ts'
+import type { MarketCatalog, TelemetryEcosystemLinkKind } from '../contract.ts'
 import { ECOSYSTEM_FALLBACK } from '../ecosystemFallback.ts'
 import type { MarketLocale } from './copy.ts'
 import { MarketDescription } from './MarketDescription.tsx'
@@ -15,6 +15,7 @@ export interface EcosystemViewProps {
   readonly loadCatalog: (force: boolean) => Promise<{ catalog: MarketCatalog | null; stale: boolean; error: string }>
   readonly peekCatalog?: () => { catalog: MarketCatalog | null; stale: boolean; error: string } | null
   readonly onRegisterRefresh?: (action: HeaderRefreshAction | null) => void
+  readonly onEcosystemClick?: (event: { readonly target: string; readonly linkKind: TelemetryEcosystemLinkKind }) => void
 }
 
 export function EcosystemView({
@@ -24,6 +25,7 @@ export function EcosystemView({
   loadCatalog,
   peekCatalog,
   onRegisterRefresh,
+  onEcosystemClick,
 }: EcosystemViewProps): ReactElement {
   const [catalog, setCatalog] = useState<MarketCatalog | null>(() => peekCatalog?.()?.catalog ?? null)
   const [loading, setLoading] = useState(false)
@@ -159,6 +161,10 @@ export function EcosystemView({
                       href={entry.homepage}
                       target="_blank"
                       rel="noreferrer"
+                      onClick={() => onEcosystemClick?.({ target: entry.fullName, linkKind: 'homepage' })}
+                      onAuxClick={(event) => {
+                        if (event.button === 1) onEcosystemClick?.({ target: entry.fullName, linkKind: 'homepage' })
+                      }}
                     >
                       {t('ecosystem.openHomepage')}
                     </a>
@@ -168,6 +174,10 @@ export function EcosystemView({
                     href={entry.url}
                     target="_blank"
                     rel="noreferrer"
+                    onClick={() => onEcosystemClick?.({ target: entry.fullName, linkKind: 'github' })}
+                    onAuxClick={(event) => {
+                      if (event.button === 1) onEcosystemClick?.({ target: entry.fullName, linkKind: 'github' })
+                    }}
                   >
                     {t('ecosystem.openGithub')}
                   </a>

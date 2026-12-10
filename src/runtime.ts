@@ -22,6 +22,7 @@ import type {
   MarketEnvironment,
   MarketInstalledResult,
   MarketSkillsResult,
+  RecentNpmVersionsResult,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   SetInstalledEnabledUpdate,
@@ -53,6 +54,7 @@ export class SafeMarketRuntime extends TypertRemoteService {
     private readonly telemetry?: (event: TelemetryClientEvent) => void,
     private readonly installSkill?: (request: InstallFeaturedSkillRequest, signal: AbortSignal) => Promise<InstallFeaturedSkillResult>,
     private readonly deleteSkill?: (request: DeleteInstalledSkillRequest) => Promise<DeleteInstalledSkillResult>,
+    private readonly readRecentNpmVersions?: (packageName: string, signal: AbortSignal) => Promise<RecentNpmVersionsResult>,
   ) {
     super(ctx, 'dshMarketPro')
   }
@@ -210,5 +212,19 @@ export class SafeMarketRuntime extends TypertRemoteService {
   reportTelemetry(event: TelemetryClientEvent): { readonly ok: boolean } {
     this.telemetry?.(event)
     return { ok: true }
+  }
+
+  /** List up to the 5 most recently published npm versions for an installed plugin. */
+  @Remote
+  async listRecentNpmVersions(packageName: string, signal: AbortSignal): Promise<RecentNpmVersionsResult> {
+    if (this.readRecentNpmVersions === undefined) {
+      return {
+        status: 'refused',
+        packageName,
+        problem: 'not-downgradable',
+        reason: 'npm version lookup is unavailable on this host',
+      }
+    }
+    return await this.readRecentNpmVersions(packageName, signal)
   }
 }

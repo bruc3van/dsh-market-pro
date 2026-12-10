@@ -4,12 +4,14 @@ import { StarActionLink } from './StarPromptCard.tsx'
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react'
 import type { SafeMarketSettings, SafeMarketSettingsUpdate } from '../contract.ts'
 import type { MarketLocale } from './copy.ts'
+import type { NotificationCenter } from './notifications.ts'
 
 export interface SettingsViewProps {
   readonly t: MarketLocale
   readonly settings: SafeMarketSettings
   readonly settingsReady: boolean
   readonly telemetrySuppressedByEnv?: boolean
+  readonly notifications?: NotificationCenter
   readonly updateSettings?: (update: SafeMarketSettingsUpdate) => Promise<SafeMarketSettings>
   readonly onTryAssistant?: () => void
   readonly tryBusy?: boolean
@@ -28,6 +30,7 @@ export function SettingsView({
   settings,
   settingsReady,
   telemetrySuppressedByEnv = false,
+  notifications,
   updateSettings,
   onTryAssistant,
   tryBusy = false,
@@ -49,16 +52,41 @@ export function SettingsView({
     return () => { mounted.current = false }
   }, [])
 
+  const settingLabel = (field: SafeMarketSettingsUpdate['field']): string => {
+    switch (field) {
+      case 'aiAssistantEnabled': return t('settings.ai.title')
+      case 'enabled': return t('settings.catalog.title')
+      case 'featuredRandomEnabled': return t('settings.featuredRandom.title')
+      case 'includePrereleaseUpdates': return t('settings.prereleaseUpdates.title')
+      case 'telemetryEnabled': return t('settings.telemetry.title')
+    }
+  }
+
   const toggle = (field: SafeMarketSettingsUpdate['field'], next: boolean): void => {
     if (!updateSettings || saveState.status === 'saving') return
     setSaveState({ status: 'saving', field })
     void updateSettings({ field, value: next }).then(
-      () => { if (mounted.current) setSaveState({ status: 'idle' }) },
+      () => {
+        notifications?.push({
+          tone: 'success',
+          title: t('toast.settingsSavedTitle'),
+          detail: settingLabel(field),
+          dedupeKey: `settings:${field}`,
+        })
+        if (mounted.current) setSaveState({ status: 'idle' })
+      },
       (cause: unknown) => {
+        const msg = t('settings.saveFailed', { reason: cause instanceof Error ? cause.message : String(cause) })
+        notifications?.push({
+          tone: 'error',
+          title: t('toast.settingsFailedTitle'),
+          detail: msg,
+          dedupeKey: `settings:${field}`,
+        })
         if (!mounted.current) return
         setSaveState({
           status: 'error',
-          message: t('settings.saveFailed', { reason: cause instanceof Error ? cause.message : String(cause) }),
+          message: msg,
         })
       },
     )

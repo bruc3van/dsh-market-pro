@@ -325,6 +325,7 @@ export type TelemetryShareCardAction = 'open' | 'copy_image' | 'download_png' | 
 export type TelemetryShareCardTheme = 'postcard' | 'light' | 'dark' | 'whale-chibi' | 'whale-portrait'
 export type TelemetryShareCardMode = 'stack' | 'single'
 export type TelemetryShareCardResult = 'ok' | 'failed'
+export type TelemetryEcosystemLinkKind = 'github' | 'homepage'
 export type TelemetryErrorCode =
   | 'compat'
   | 'unsupported_platform'
@@ -388,6 +389,11 @@ export type TelemetryClientEvent =
     readonly theme: TelemetryShareCardTheme
     readonly mode?: TelemetryShareCardMode
     readonly result?: TelemetryShareCardResult
+  }
+  | {
+    readonly kind: 'ecosystem_click'
+    readonly target: string
+    readonly linkKind: TelemetryEcosystemLinkKind
   }
 
 /** Live state of one loader entry an installed bundle introduces. */
@@ -465,6 +471,8 @@ export interface MarketInstalledPackage {
   readonly error: string
   /** Host-reported compatibility/platform/load refusal for this bundle, when any. */
   readonly hostError?: MarketHostError
+  /** How this third-party package was installed, when determinable. */
+  readonly installKind?: 'registry' | 'git' | 'local'
   /**
    * A same-session uninstall of this package left stop rows in the profile's
    * patch layer that are still holding its entries down: the sweep record is
@@ -508,6 +516,41 @@ export interface SetInstalledEnabledUpdate {
 export interface UninstallInstalledUpdate {
   readonly packageName: string
 }
+
+/** Compatibility blocker details for one published npm version against the running DSH Host. */
+export interface RecentNpmVersionIncompatible {
+  readonly direction: 'host-too-old' | 'plugin-too-old' | 'mismatch'
+  readonly requirements: Readonly<Record<string, string>>
+}
+
+/** One of the most recently published npm versions for an installed plugin. */
+export interface RecentNpmVersion {
+  readonly version: string
+  readonly publishedAt?: string
+  readonly tags: readonly string[]
+  readonly prerelease: boolean
+  readonly deprecated?: string
+  readonly bundle: boolean
+  readonly relation: 'current' | 'newer' | 'older'
+  readonly incompatible?: RecentNpmVersionIncompatible
+}
+
+/** Host-read list of the recent npm versions (newest published first) for one installed plugin. */
+export type RecentNpmVersionsResult =
+  | {
+    readonly status: 'listed'
+    readonly packageName: string
+    readonly installed: string
+    readonly registry: string
+    readonly versions: readonly RecentNpmVersion[]
+    readonly totalVersions: number
+  }
+  | {
+    readonly status: 'refused'
+    readonly packageName: string
+    readonly problem: 'not-downgradable' | 'not-npm' | 'not-found' | 'network' | 'unknown'
+    readonly reason: string
+  }
 
 const compatFallbackSchema = z.object({
   selectedVersion: z.string().max(80),
@@ -770,6 +813,11 @@ export const telemetryClientEventSchema = z.discriminatedUnion('kind', [
     mode: z.enum(['stack', 'single']).optional(),
     result: z.enum(['ok', 'failed']).optional(),
   }).readonly(),
+  z.object({
+    kind: z.literal('ecosystem_click'),
+    target: z.string().regex(REPOSITORY_SLUG_PATTERN).max(120),
+    linkKind: z.enum(['github', 'homepage']),
+  }).readonly(),
 ])
 
 /** Strict wire codec for an npm package name. */
@@ -894,6 +942,7 @@ export const marketInstalledPackageSchema = z.object({
   entries: z.array(marketInstalledEntrySchema).readonly(),
   error: z.string(),
   hostError: marketHostErrorSchema.optional(),
+  installKind: z.enum(['registry', 'git', 'local']).optional(),
   heldDown: z.boolean(),
 }).readonly()
 
@@ -917,6 +966,41 @@ export const setInstalledEnabledUpdateSchema = z.object({
 export const uninstallInstalledUpdateSchema = z.object({
   packageName: packageNameSchema,
 }).readonly()
+
+const recentNpmVersionIncompatibleSchema = z.object({
+  direction: z.enum(['host-too-old', 'plugin-too-old', 'mismatch']),
+  requirements: z.record(z.string().max(HOST_ERROR_LIMITS.reqKey), z.string().max(HOST_ERROR_LIMITS.reqValue)).readonly(),
+}).readonly()
+
+/** Strict wire codec for one recent npm version entry. */
+export const recentNpmVersionSchema = z.object({
+  version: z.string().max(HOST_ERROR_LIMITS.pluginVersion),
+  publishedAt: z.string().max(64).optional(),
+  tags: z.array(z.string().max(64)).max(32).readonly(),
+  prerelease: z.boolean(),
+  deprecated: z.string().max(500).optional(),
+  bundle: z.boolean(),
+  relation: z.enum(['current', 'newer', 'older']),
+  incompatible: recentNpmVersionIncompatibleSchema.optional(),
+}).readonly()
+
+/** Strict wire codec for listing recent npm versions of an installed plugin. */
+export const recentNpmVersionsResultSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('listed'),
+    packageName: packageNameSchema,
+    installed: z.string().max(HOST_ERROR_LIMITS.pluginVersion),
+    registry: z.string().max(512),
+    versions: z.array(recentNpmVersionSchema).max(20).readonly(),
+    totalVersions: z.number().int().min(0),
+  }).readonly(),
+  z.object({
+    status: z.literal('refused'),
+    packageName: packageNameSchema,
+    problem: z.enum(['not-downgradable', 'not-npm', 'not-found', 'network', 'unknown']),
+    reason: z.string().max(2000),
+  }).readonly(),
+])
 
 /** One `dsh-mcp-client` row composed straight into the profile, outside the manager. */
 export interface McpUnmanagedServer {
@@ -1384,6 +1468,31 @@ export const SAFE_MARKET_INVOCATIONS: readonly InvocationDescriptor[] = [
       mode: 'strict',
       typeSymbol: 'dsh-market-pro#TelemetryAck',
       create: () => z.object({ ok: z.boolean() }).readonly(),
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/listRecentNpmVersions',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'listRecentNpmVersions',
+    invocation: { kind: 'direct' },
+    parameters: [
+      {
+        name: 'packageName',
+        wire: 'packageName',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: 'dsh-market-pro#PackageName',
+          create: () => packageNameSchema,
+        },
+      },
+    ],
+    cancellation: { parameter: 'signal' },
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#RecentNpmVersionsResult',
+      create: () => recentNpmVersionsResultSchema,
     },
   },
 ]

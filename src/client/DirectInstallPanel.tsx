@@ -13,6 +13,7 @@ import {
 } from './compatCopy.ts'
 import { InstallStatusBanner } from './InstallStatusBanner.tsx'
 import { installChoices, installLabel } from './installTargets.ts'
+import { useBusyModalGuard } from './modalGuard.ts'
 import { ownedByTarget } from './owned.ts'
 import {
   reconcileSelectedTargets,
@@ -23,12 +24,13 @@ import { installedReviewTargets, type ReviewTarget } from './reviewPrompt.ts'
 import { PluginLogo } from './PluginLogo.tsx'
 
 /** One shared installation remains observable if the recommendation page remounts. */
-export function DirectInstallPanel({ item, installer, ownedIndex, dshVersion, t, onClose, onInstalled, onReview, onAgentInstall, reviewBusy, reviewAvailable, reviewMessage }: {
+export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex, dshVersion, t, onClose, onBackground, onInstalled, onReview, onAgentInstall, reviewBusy, reviewAvailable, reviewMessage }: {
+  open?: boolean
   item: MarketPlugin | null; installer: DirectInstaller
   ownedIndex?: ReadonlyMap<string, MarketInstalledPackage>
   dshVersion?: string
   t: MarketLocale
-  onClose: () => void; onInstalled: () => void
+  onClose: () => void; onBackground?: () => void; onInstalled: () => void
   onReview: (targets: ReviewTarget[]) => Promise<boolean>
   onAgentInstall?: () => void
   reviewBusy: boolean; reviewAvailable: boolean; reviewMessage: string
@@ -43,13 +45,23 @@ export function DirectInstallPanel({ item, installer, ownedIndex, dshVersion, t,
   dshVersionRef.current = dshVersion
   const userTouchedRef = useRef(false)
   const id = useId()
-  const open = !dismissed && (item !== null || (state.phase !== 'idle' && state.origin !== 'manual'))
+  const open = openProp !== undefined
+    ? openProp
+    : !dismissed && (item !== null || (state.phase !== 'idle' && state.origin !== 'manual'))
   const busy = ['checking', 'installing', 'cancelling', 'unknown'].includes(state.phase)
-  const visibleItem = busy && !submitted ? null : item
+  const itemTargets = installChoices(item?.installInfo?.targets ?? [])
+  const catalogStateMatchesItem = state.origin !== 'manual'
+    && state.phase !== 'idle'
+    && item !== null
+    && (
+      (state.spec !== '' && itemTargets.some(target => target.install === state.spec))
+      || state.queue.some(entry => itemTargets.some(target => target.install === entry.spec))
+    )
+  const visibleItem = busy && !submitted && !catalogStateMatchesItem ? null : item
   const dismiss = () => { setDismissed(true); installer.reset(); onClose() }
   const info = visibleItem?.installInfo
   const targets = installChoices(info?.targets ?? [])
-  const showResult = submitted || busy || state.phase === 'unavailable' || !item
+  const showResult = submitted || catalogStateMatchesItem || busy || state.phase === 'unavailable' || !item
   useEffect(() => {
     userTouchedRef.current = false
     const initialTargets = installChoices(item?.installInfo?.targets ?? [])
@@ -99,6 +111,7 @@ export function DirectInstallPanel({ item, installer, ownedIndex, dshVersion, t,
   const isIncompatFailure = showResult && state.phase === 'failed' && state.errorCode === 'incompatible-version'
   const finished = showResult && state.phase === 'done'
   const canDismiss = !busy || (state.phase === 'unknown' && !state.recovering)
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(!canDismiss || reviewBusy)
   const start = () => { if (chosen.length) { setSubmitted(true); void installer.start(chosen.map(target => target.install)) } }
   const reviewTargets = showResult && !busy ? installedReviewTargets(state) : []
   const reviewButton = reviewTargets.length > 0 ? <MarketButton
@@ -114,7 +127,13 @@ export function DirectInstallPanel({ item, installer, ownedIndex, dshVersion, t,
   const description = english ? visibleItem?.descriptionEn || visibleItem?.description : visibleItem?.description
   const heading = (english ? visibleItem?.titleEn : visibleItem?.titleZh) || visibleItem?.name || state.spec || t('direct.title')
   return <Modal open={open} headless title={heading} className="dsh_market_modal"
-    onClose={() => { if (canDismiss && !reviewBusy) dismiss() }}>
+    onClose={() => {
+      if (!canDismiss || reviewBusy) {
+        notifyBlockedClose()
+        return
+      }
+      dismiss()
+    }}>
   <div className="dsh_market_directPanel">
     <div className="dsh_market_directHead">
       {visibleItem && <PluginLogo src={visibleItem.icon} name={visibleItem.name} fullName={visibleItem.fullName} />}
@@ -215,6 +234,11 @@ export function DirectInstallPanel({ item, installer, ownedIndex, dshVersion, t,
       </div>
     </details>}
     {reviewTargets.length > 0 && reviewMessage && <p role="status">{reviewMessage}</p>}
+    {guardHintVisible && (
+      <p className="dsh_market_modalGuardHint" role="status">
+        {t(onBackground && busy && state.phase !== 'unknown' ? 'modal.busyGuardBackground' : 'modal.busyGuard')}
+      </p>
+    )}
     <fieldset className="dsh_market_installFooter" disabled={reviewBusy}>
       {needsApproval ? <>
         <MarketButton size="md" intent="secondary" onClick={dismiss}>{t('direct.decline')}</MarketButton>
@@ -228,7 +252,10 @@ export function DirectInstallPanel({ item, installer, ownedIndex, dshVersion, t,
           <MarketButton size="md" intent="primary" onClick={dismiss}>{t('direct.finishUnconfirmed')}</MarketButton>
         </>
         : state.phase === 'unknown' ? <MarketButton size="md" intent="primary" disabled={state.recovering} aria-busy={state.recovering} onClick={() => { void installer.recover() }}>{state.recovering ? t('direct.recovering') : t('direct.recover')}</MarketButton>
-        : busy ? <MarketButton size="md" intent="secondary" disabled={state.phase !== 'installing'} onClick={() => { void installer.cancel() }}>{t('direct.cancel')}</MarketButton>
+        : busy ? <>
+          <MarketButton size="md" intent="secondary" disabled={state.phase !== 'installing'} onClick={() => { void installer.cancel() }}>{t('direct.cancel')}</MarketButton>
+          {onBackground && <MarketButton size="md" intent="primary" onClick={onBackground}>{t('task.runInBackground')}</MarketButton>}
+        </>
         : allAlreadyInstalled ? <MarketButton size="md" intent="primary" onClick={dismiss}>{t('direct.close')}</MarketButton>
         : (available || (showResult && state.phase === 'failed')) ? <>
           {visibleItem && (allRemainingIncompatible || isIncompatFailure) && (

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type { MarketLocale } from './copy.ts'
+import type { NotificationCenter } from './notifications.ts'
 import { PluginLogo } from './PluginLogo.tsx'
 import { ShareCardDialog } from './ShareCardDialog.tsx'
 import type { ShareCardTelemetryPayload } from './shareCard.ts'
@@ -20,6 +21,7 @@ export function ShareSinglePluginPanel({
   plugin,
   english,
   t,
+  notifications,
   getShareNickname,
   onTelemetry,
   onClose,
@@ -28,6 +30,7 @@ export function ShareSinglePluginPanel({
   plugin: SingleSharePlugin | null
   english: boolean
   t: MarketLocale
+  notifications?: NotificationCenter
   getShareNickname?: () => string | undefined
   onTelemetry?: (event: ShareCardTelemetryPayload) => void
   onClose: () => void
@@ -146,6 +149,7 @@ export function ShareSinglePluginPanel({
       resolveExportAssets={resolveExportAssets}
       english={english}
       t={t}
+      notifications={notifications}
       getShareNickname={getShareNickname}
       onTelemetry={onTelemetry}
       onClose={onClose}

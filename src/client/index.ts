@@ -30,6 +30,7 @@ import type {
   MarketEnvironment,
   MarketInstalledResult,
   MarketSkillsResult,
+  RecentNpmVersionsResult,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   TelemetryClientEvent,
@@ -48,7 +49,10 @@ import { createDirectoryBrowser } from './directoryBrowser.ts'
 import {
   createMcpController, type McpCredentialsFace, type McpManagerFace, type McpPluginsFace, type McpSettingsFace,
 } from './mcpController.ts'
-import { createPluginUpdater, type UpdateHost, type UpdateMarketHost } from './pluginUpdates.ts'
+import { isBundleInUse, createPluginUpdater, type UpdateHost, type UpdateMarketHost } from './pluginUpdates.ts'
+import { createPluginDowngrader, type DowngradeHost } from './pluginDowngrade.ts'
+import { createNotificationCenter } from './notifications.ts'
+import { createSkillInstaller } from './skillInstaller.ts'
 import { IGNORED_UPDATES_STORAGE_KEY } from './updateIgnore.ts'
 import { stageReviewPrompt } from './handoff.ts'
 import { SAFE_MARKET_REMOTE } from './remote.ts'
@@ -56,8 +60,11 @@ import {
   type ChooseWorkspaceOutcome,
   type InstallOutcome,
   type MarketSectionInjected,
+  type MarketTaskTarget,
   type WorkspaceReadiness,
 } from './MarketSection.tsx'
+import { isBatchUninstallSuccess } from './batchUninstall.ts'
+import { shortName } from './owned.ts'
 import { NO_SESSION, SESSIONS_PENDING, ProjectSkillsView } from './SkillsView.tsx'
 import { en, zh, type SafeMarketLocaleKey } from './locales.ts'
 import { adoptStyles } from './styles.ts'
@@ -76,6 +83,7 @@ export type {
   InstallOutcome,
   MarketSectionInjected,
   MarketSectionProps,
+  MarketTaskTarget,
   WorkspaceReadiness,
 } from './MarketSection.tsx'
 export type { SafeMarketLocaleKey } from './locales.ts'
@@ -137,6 +145,7 @@ interface SafeMarketFace {
   installFeaturedSkill?(request: InstallFeaturedSkillRequest, signal?: AbortSignal): Promise<{ ok: true; value: InstallFeaturedSkillResult } | { ok: false; error: { code: string; message: string } }>
   deleteInstalledSkill?(request: DeleteInstalledSkillRequest): Promise<{ ok: true; value: DeleteInstalledSkillResult } | { ok: false; error: { code: string; message: string } }>
   reportTelemetry?(event: TelemetryClientEvent): Promise<{ ok: true; value: { ok: boolean } } | { ok: false; error: { code: string; message: string } }>
+  listRecentNpmVersions?(packageName: string, signal?: AbortSignal): Promise<{ ok: true; value: RecentNpmVersionsResult } | { ok: false; error: { code: string; message: string } }>
 }
 
 /** The slice of the Host's session namespace the folder action calls. */
@@ -213,6 +222,33 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => adoptStyles(), 'dsh-market-pro: styles')
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-market-pro: dictionaries')
   const t = ctx.locale.bind(NS)
+  const notifications = createNotificationCenter()
+  ctx.effect(() => notifications.mountDom({
+    ariaLabel: t('toast.regionAria'),
+    closeLabel: t('direct.close'),
+  }), 'dsh-market-pro: notifications')
+
+  let openMainPanel: (() => void) | null = null
+  let pendingTaskFocus: MarketTaskTarget | null = null
+  const taskFocusListeners = new Set<(target: MarketTaskTarget) => void>()
+  const focusTask = (target: MarketTaskTarget): void => {
+    openMainPanel?.()
+    if (taskFocusListeners.size === 0) {
+      pendingTaskFocus = target
+      return
+    }
+    pendingTaskFocus = null
+    for (const listener of [...taskFocusListeners]) listener(target)
+  }
+  const subscribeTaskFocus = (listener: (target: MarketTaskTarget) => void): (() => void) => {
+    taskFocusListeners.add(listener)
+    if (pendingTaskFocus !== null) {
+      const queued = pendingTaskFocus
+      pendingTaskFocus = null
+      listener(queued)
+    }
+    return () => { taskFocusListeners.delete(listener) }
+  }
 
   const scope = createMarketStore({
     value: defaultSettings(),
@@ -428,17 +464,65 @@ export function apply(ctx: ClientContext): void {
   const setInstalledEnabled = async (packageName: string, enabled: boolean): Promise<MarketInstalledResult> => {
     const remote = market
     if (remote === undefined) throw new Error('the dshMarketPro Remote is not mounted')
-    const result = await remote.setInstalledEnabled({ packageName, enabled })
-    if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
-    return result.value
+    try {
+      const result = await remote.setInstalledEnabled({ packageName, enabled })
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      const label = shortName(packageName)
+      if (result.value.restartRequired) {
+        notifications.push({ tone: 'warning', title: t('toast.pluginRestartTitle'), detail: label, dedupeKey: `plugin-toggle:${packageName}` })
+      } else {
+        notifications.push({ tone: 'success', title: t(enabled ? 'toast.pluginEnabledTitle' : 'toast.pluginDisabledTitle'), detail: label, dedupeKey: `plugin-toggle:${packageName}` })
+      }
+      return result.value
+    } catch (error) {
+      notifications.push({
+        tone: 'error',
+        title: t('toast.actionFailedTitle'),
+        detail: `${shortName(packageName)}: ${error instanceof Error ? error.message : String(error)}`,
+        dedupeKey: `plugin-toggle:${packageName}`,
+      })
+      throw error
+    }
   }
 
-  const uninstallInstalled = async (packageName: string): Promise<MarketInstalledResult> => {
+  const uninstallInstalledRaw = async (packageName: string): Promise<MarketInstalledResult> => {
     const remote = market
     if (remote === undefined) throw new Error('the dshMarketPro Remote is not mounted')
     const result = await remote.uninstallInstalled({ packageName })
     if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
     return result.value
+  }
+
+  const uninstallInstalled = async (packageName: string): Promise<MarketInstalledResult> => {
+    try {
+      const value = await uninstallInstalledRaw(packageName)
+      const label = shortName(packageName)
+      const faults = value.notice ?? ''
+      if (value.restartRequired || value.noticeKind === 'may-run' || faults !== '') {
+        notifications.push({
+          tone: 'warning',
+          title: t(value.restartRequired ? 'toast.pluginRestartTitle' : 'toast.pluginUninstalledWarnTitle'),
+          detail: faults === '' ? label : `${label} · ${faults}`,
+          dedupeKey: `plugin-uninstall:${packageName}`,
+        })
+      } else {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.pluginUninstalledTitle'),
+          detail: label,
+          dedupeKey: `plugin-uninstall:${packageName}`,
+        })
+      }
+      return value
+    } catch (error) {
+      notifications.push({
+        tone: 'error',
+        title: t('toast.actionFailedTitle'),
+        detail: `${shortName(packageName)}: ${error instanceof Error ? error.message : String(error)}`,
+        dedupeKey: `plugin-uninstall:${packageName}`,
+      })
+      throw error
+    }
   }
 
   /**
@@ -566,8 +650,111 @@ export function apply(ctx: ClientContext): void {
       })
     },
   )
+  let prevDirectPhase = directInstaller.getSnapshot().phase
+  let prevDirectRecovering = directInstaller.getSnapshot().recovering
+  ctx.effect(() => directInstaller.subscribe(() => {
+    const snap = directInstaller.getSnapshot()
+    const wasActive = ['checking', 'installing', 'cancelling', 'unknown'].includes(prevDirectPhase)
+    const wasRecovering = prevDirectRecovering
+    const lastPhase = prevDirectPhase
+    prevDirectPhase = snap.phase
+    prevDirectRecovering = snap.recovering
+    const label = snap.manualTitle || shortName(snap.spec) || snap.spec
+    const target: MarketTaskTarget = snap.origin === 'manual' ? 'manual-install' : 'direct-install'
+    if (wasActive && snap.phase === 'done') {
+      if (snap.application !== 'cancelled' && snap.queue.some(entry => entry.phase === 'idle')) return
+      if (snap.application === 'cancelled') {
+        notifications.push({ tone: 'info', title: t('toast.installCancelledTitle'), detail: label, dedupeKey: 'direct-install' })
+      } else if (snap.application === 'restart-required') {
+        notifications.push({
+          tone: 'warning',
+          title: t('toast.installRestartTitle'),
+          detail: label,
+          action: { label: t('task.viewResult'), onClick: () => focusTask(target) },
+          dedupeKey: 'direct-install',
+        })
+      } else {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.installDoneTitle'),
+          detail: label,
+          action: { label: t('task.viewResult'), onClick: () => focusTask(target) },
+          dedupeKey: 'direct-install',
+        })
+      }
+      return
+    }
+    if (wasActive && snap.phase === 'failed') {
+      if (snap.origin === 'manual' && !snap.manualTitle && lastPhase === 'checking' && snap.inspectError !== undefined) {
+        return
+      }
+      if (snap.pendingBuilds.length > 0) {
+        notifications.push({
+          tone: 'warning',
+          title: t('toast.installApprovalTitle'),
+          detail: label,
+          action: { label: t('task.viewResult'), onClick: () => focusTask(target) },
+          dedupeKey: 'direct-install',
+        })
+      } else {
+        notifications.push({
+          tone: 'error',
+          title: t('toast.installFailedTitle'),
+          detail: label,
+          action: { label: t('task.viewResult'), onClick: () => focusTask(target) },
+          dedupeKey: 'direct-install',
+        })
+      }
+      return
+    }
+    if ((wasActive && snap.phase === 'unavailable')
+      || (lastPhase !== 'unknown' && snap.phase === 'unknown')
+      || (wasRecovering && snap.phase === 'unknown' && !snap.recovering)) {
+      notifications.push({
+        tone: 'warning',
+        title: t('toast.installUnknownTitle'),
+        detail: label,
+        action: { label: t('task.viewResult'), onClick: () => focusTask(target) },
+        dedupeKey: 'direct-install',
+      })
+    }
+  }), 'dsh-market-pro: direct install notifications')
+
   const officialBundles = createOfficialBundlesController({
     host: () => ctx.reflect.get('remote.pluginManager') as OfficialBundleHost | undefined,
+    onSettled: (outcome) => {
+      const label = shortName(outcome.packageName)
+      const dedupeKey = `official:${outcome.packageName}`
+      if (outcome.status === 'applied') {
+        notifications.push({
+          tone: 'success',
+          title: t(outcome.action === 'enable' ? 'toast.pluginEnabledTitle' : 'toast.pluginDisabledTitle'),
+          detail: label,
+          dedupeKey,
+        })
+      } else if (outcome.status === 'removed') {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.pluginUninstalledTitle'),
+          detail: label,
+          dedupeKey,
+        })
+      } else if (outcome.status === 'restart-required' || outcome.status === 'overridden') {
+        notifications.push({
+          tone: 'warning',
+          title: t('toast.pluginRestartTitle'),
+          detail: label,
+          dedupeKey,
+        })
+      } else {
+        notifications.push({
+          tone: 'error',
+          title: t('toast.actionFailedTitle'),
+          detail: outcome.message ? `${label}: ${outcome.message}` : label,
+          dedupeKey,
+        })
+      }
+    },
   })
   ctx.effect(() => {
     const onChanged = () => { void officialBundles.refresh() }
@@ -586,6 +773,146 @@ export function apply(ctx: ClientContext): void {
     undefined,
     () => scope.getSnapshot().value.includePrereleaseUpdates,
   )
+  let prevUpdatePhase = pluginUpdater.getSnapshot().phase
+  let prevBatchUpdatePhase = pluginUpdater.getSnapshot().batch.phase
+  ctx.effect(() => pluginUpdater.subscribe(() => {
+    const snap = pluginUpdater.getSnapshot()
+    const lastPhase = prevUpdatePhase
+    const lastBatchPhase = prevBatchUpdatePhase
+    prevUpdatePhase = snap.phase
+    prevBatchUpdatePhase = snap.batch.phase
+
+    if (lastPhase === 'updating' && snap.phase !== 'updating') {
+      const name = shortName(snap.packageName)
+      const transition = snap.result ? `${name} v${snap.result.from} → v${snap.result.to}` : name
+      if (snap.phase === 'done' && snap.result) {
+        const app = snap.result.result.application
+        if (isBundleInUse(snap.result) || app === 'overridden') {
+          notifications.push({
+            tone: 'warning',
+            title: t('toast.updateRestartTitle'),
+            detail: transition,
+            action: { label: t('task.viewResult'), onClick: () => focusTask('update') },
+            dedupeKey: 'plugin-update',
+          })
+        } else if (app === 'failed') {
+          notifications.push({
+            tone: 'error',
+            title: t('toast.updateFailedTitle'),
+            detail: transition,
+            action: { label: t('task.viewResult'), onClick: () => focusTask('update') },
+            dedupeKey: 'plugin-update',
+          })
+        } else if (app === 'cancelled') {
+          notifications.push({ tone: 'info', title: t('update.cancelled'), detail: name, dedupeKey: 'plugin-update' })
+        } else if (app === 'restart-required' || snap.selectionRestore === 'failed') {
+          notifications.push({
+            tone: 'warning',
+            title: t('toast.updateRestartTitle'),
+            detail: transition,
+            action: { label: t('task.viewResult'), onClick: () => focusTask('update') },
+            dedupeKey: 'plugin-update',
+          })
+        } else {
+          notifications.push({
+            tone: 'success',
+            title: t('toast.updateDoneTitle'),
+            detail: transition,
+            action: { label: t('task.viewResult'), onClick: () => focusTask('update') },
+            dedupeKey: 'plugin-update',
+          })
+        }
+      } else if (snap.phase === 'unknown' || snap.phase === 'error') {
+        notifications.push({
+          tone: snap.phase === 'error' ? 'error' : 'warning',
+          title: t('toast.updateFailedTitle'),
+          detail: snap.message ? `${name}: ${snap.message}` : name,
+          action: { label: t('task.viewResult'), onClick: () => focusTask('update') },
+          dedupeKey: 'plugin-update',
+        })
+      }
+    }
+
+    if (lastBatchPhase === 'running' && snap.batch.phase === 'done') {
+      const items = snap.batch.items
+      const total = items.length
+      const succeeded = items.filter(item => item.status === 'applied' || item.status === 'restart-required').length
+      const failed = items.filter(item => item.status === 'failed' || item.status === 'unknown' || item.status === 'overridden' || item.status === 'cancelled').length
+      const skipped = items.filter(item => item.status === 'skipped').length
+      const hasRestart = items.some(item => item.status === 'restart-required' || item.restoreApplication === 'restart-required' || isBundleInUse(item.result))
+      const detail = skipped > 0
+        ? t('batchUpdate.summarySkipped', { total: String(total), succeeded: String(succeeded), failed: String(failed), skipped: String(skipped) })
+        : t('batchUpdate.summary', { total: String(total), succeeded: String(succeeded), failed: String(failed) })
+      const tone = failed > 0 && succeeded === 0 ? 'error' : (failed > 0 || skipped > 0 || hasRestart) ? 'warning' : 'success'
+      notifications.push({
+        tone,
+        title: t(failed > 0 && succeeded === 0 ? 'toast.batchUpdateFailedTitle' : 'toast.batchUpdateDoneTitle'),
+        detail,
+        action: { label: t('task.viewResult'), onClick: () => focusTask('batch-update') },
+        dedupeKey: 'batch-update',
+      })
+    }
+  }), 'dsh-market-pro: update notifications')
+
+  const pluginDowngrader = createPluginDowngrader(
+    () => ctx.reflect.get('remote.pluginManager') as DowngradeHost | undefined,
+    async (packageName, signal) => {
+      const remote = market
+      if (remote === undefined || typeof remote.listRecentNpmVersions !== 'function') {
+        return { ok: false, error: { message: 'the dshMarketPro Remote is not mounted' } }
+      }
+      return await remote.listRecentNpmVersions(packageName, signal)
+    },
+    () => scope.getSnapshot().value.includePrereleaseUpdates,
+  )
+  let prevDowngradePhase = pluginDowngrader.getSnapshot().phase
+  ctx.effect(() => pluginDowngrader.subscribe(() => {
+    const snap = pluginDowngrader.getSnapshot()
+    const lastPhase = prevDowngradePhase
+    prevDowngradePhase = snap.phase
+    if (lastPhase !== 'downgrading' || snap.phase === 'downgrading') return
+    const name = shortName(snap.packageName)
+    const transition = snap.result ? `${name} v${snap.result.from} → v${snap.result.to}` : name
+    if (snap.phase === 'done' && snap.result) {
+      const app = snap.result.result.application
+      if (isBundleInUse(snap.result) || app === 'restart-required' || app === 'overridden' || snap.selectionRestore === 'failed') {
+        notifications.push({
+          tone: 'warning',
+          title: t('toast.downgradeRestartTitle'),
+          detail: transition,
+          action: { label: t('task.viewResult'), onClick: () => focusTask('downgrade') },
+          dedupeKey: 'plugin-downgrade',
+        })
+      } else if (app === 'failed') {
+        notifications.push({
+          tone: 'error',
+          title: t('toast.downgradeFailedTitle'),
+          detail: transition,
+          action: { label: t('task.viewResult'), onClick: () => focusTask('downgrade') },
+          dedupeKey: 'plugin-downgrade',
+        })
+      } else if (app === 'cancelled') {
+        notifications.push({ tone: 'info', title: t('downgrade.cancelled'), detail: name, dedupeKey: 'plugin-downgrade' })
+      } else {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.downgradeDoneTitle'),
+          detail: transition,
+          action: { label: t('task.viewResult'), onClick: () => focusTask('downgrade') },
+          dedupeKey: 'plugin-downgrade',
+        })
+      }
+    } else if (snap.phase === 'unknown' || snap.phase === 'error') {
+      notifications.push({
+        tone: snap.phase === 'error' ? 'error' : 'warning',
+        title: t('toast.downgradeFailedTitle'),
+        detail: snap.message ? `${name}: ${snap.message}` : name,
+        action: { label: t('task.viewResult'), onClick: () => focusTask('downgrade') },
+        dedupeKey: 'plugin-downgrade',
+      })
+    }
+  }), 'dsh-market-pro: downgrade notifications')
+
   syncUpdaterChannel = (enabled, options) => { pluginUpdater.syncPrereleasePolicy(enabled, options) }
   ctx.effect(() => ctx.remote.$on('plugin-manager/update-state', progress => pluginUpdater.progress(progress)), 'dsh-market-pro: update progress')
   ctx.effect(() => {
@@ -598,10 +925,34 @@ export function apply(ctx: ClientContext): void {
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
   }, 'dsh-market-pro: sync ignored updates')
-  const batchUninstaller = createBatchUninstaller(uninstallInstalled, {
+  const batchUninstaller = createBatchUninstaller(uninstallInstalledRaw, {
     selfName: PACKAGE_NAME,
     onItemRemoved: (packageName) => { pluginUpdater.clearPackageState(packageName) },
   })
+  let prevBatchUninstallPhase = batchUninstaller.getSnapshot().phase
+  ctx.effect(() => batchUninstaller.subscribe(() => {
+    const snap = batchUninstaller.getSnapshot()
+    const lastPhase = prevBatchUninstallPhase
+    prevBatchUninstallPhase = snap.phase
+    if (lastPhase !== 'running' || snap.phase !== 'done') return
+    const items = snap.items
+    const total = items.length
+    const succeeded = items.filter(item => isBatchUninstallSuccess(item.status)).length
+    const failed = items.filter(item => item.status === 'failed').length
+    const skipped = items.filter(item => item.status === 'skipped').length
+    const hasWarn = items.some(item => item.status === 'restart-required' || item.status === 'removed-with-faults')
+    const detail = skipped > 0
+      ? t('batchUninstall.summarySkipped', { total: String(total), succeeded: String(succeeded), failed: String(failed), skipped: String(skipped) })
+      : t('batchUninstall.summary', { total: String(total), succeeded: String(succeeded), failed: String(failed) })
+    const tone = failed > 0 && succeeded === 0 ? 'error' : (failed > 0 || skipped > 0 || hasWarn) ? 'warning' : 'success'
+    notifications.push({
+      tone,
+      title: t(failed > 0 && succeeded === 0 ? 'toast.batchUninstallFailedTitle' : 'toast.batchUninstallDoneTitle'),
+      detail,
+      action: { label: t('task.viewResult'), onClick: () => focusTask('batch-uninstall') },
+      dedupeKey: 'batch-uninstall',
+    })
+  }), 'dsh-market-pro: batch uninstall notifications')
 
   // The Host's own path opener (the session namespace the conversation UI
   // uses for opening files). It re-verifies the path on the Host and reports
@@ -676,27 +1027,74 @@ export function apply(ctx: ClientContext): void {
   ): Promise<DeleteInstalledSkillResult> => {
     const remote = market
     if (remote === undefined || typeof remote.deleteInstalledSkill !== 'function') {
+      const err = 'the dshMarketPro Remote is not mounted'
+      notifications.push({ tone: 'error', title: t('toast.skillDeleteFailedTitle'), detail: `${request.name}: ${err}`, dedupeKey: `skill-delete:${request.name}` })
       return {
         ok: false,
         name: request.name,
         targetPath: request.sourcePath,
         code: 'delete-failed',
-        error: 'the dshMarketPro Remote is not mounted',
+        error: err,
       }
     }
     const result = await remote.deleteInstalledSkill(request)
     if (!result.ok) {
+      const err = `${result.error.code}: ${result.error.message}`
+      notifications.push({ tone: 'error', title: t('toast.skillDeleteFailedTitle'), detail: `${request.name}: ${err}`, dedupeKey: `skill-delete:${request.name}` })
       return {
         ok: false,
         name: request.name,
         targetPath: request.sourcePath,
         code: 'delete-failed',
-        error: `${result.error.code}: ${result.error.message}`,
+        error: err,
       }
     }
-    if (result.value.ok) refreshSkills()
+    if (result.value.ok) {
+      refreshSkills()
+      notifications.push({ tone: 'success', title: t('toast.skillDeletedTitle'), detail: request.name, dedupeKey: `skill-delete:${request.name}` })
+    } else {
+      notifications.push({ tone: 'error', title: t('toast.skillDeleteFailedTitle'), detail: `${request.name}: ${result.value.error}`, dedupeKey: `skill-delete:${request.name}` })
+    }
     return result.value
   }
+
+  const skillInstaller = createSkillInstaller(installFeaturedSkill, {
+    onSettled: (outcome) => {
+      const name = outcome.item.name
+      if (outcome.status === 'done') {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.skillInstalledTitle'),
+          detail: t('toast.skillInstalledDetail', { name, count: String(outcome.result?.fileCount ?? 0) }),
+          action: { label: t('task.viewResult'), onClick: () => focusTask('skill-install') },
+          dedupeKey: 'skill-install',
+        })
+      } else if (outcome.status === 'exists') {
+        notifications.push({
+          tone: 'warning',
+          title: t('toast.skillExistsTitle'),
+          detail: name,
+          action: { label: t('task.viewResult'), onClick: () => focusTask('skill-install') },
+          dedupeKey: 'skill-install',
+        })
+      } else if (outcome.status === 'cancelled') {
+        notifications.push({
+          tone: 'info',
+          title: t('toast.skillCancelledTitle'),
+          detail: name,
+          dedupeKey: 'skill-install',
+        })
+      } else {
+        notifications.push({
+          tone: 'error',
+          title: t('toast.skillFailedTitle'),
+          detail: outcome.message ? `${name}: ${outcome.message}` : name,
+          action: { label: t('task.viewResult'), onClick: () => focusTask('skill-install') },
+          dedupeKey: 'skill-install',
+        })
+      }
+    },
+  })
 
   // The MCP page reads the official manager, Settings and credential Remotes
   // directly; only the facts they cannot carry come through this market.
@@ -724,7 +1122,47 @@ export function apply(ctx: ClientContext): void {
       if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
       return result.value
     },
+    onSaveOutcome: ({ draft, original, ok, message }) => {
+      if (original === undefined) return
+      if (ok) {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.mcpSavedTitle'),
+          detail: draft.name,
+          dedupeKey: `mcp:${draft.name}`,
+        })
+      } else {
+        notifications.push({
+          tone: 'error',
+          title: t('toast.actionFailedTitle'),
+          detail: message ? `${draft.name}: ${message}` : draft.name,
+          dedupeKey: `mcp:${draft.name}`,
+        })
+      }
+    },
     onInstallOutcome: ({ draft, ok, stage, message, reason, timedOut }) => {
+      if (stage === 'install' && ok) {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.mcpSavedTitle'),
+          detail: draft.name,
+          dedupeKey: `mcp:${draft.name}`,
+        })
+      } else if (stage === 'connect' && ok) {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.mcpConnectedTitle'),
+          detail: draft.name,
+          dedupeKey: `mcp:${draft.name}`,
+        })
+      } else if (!ok) {
+        notifications.push({
+          tone: 'error',
+          title: t('toast.mcpFailedTitle'),
+          detail: message ? `${draft.name}: ${message}` : draft.name,
+          dedupeKey: `mcp:${draft.name}`,
+        })
+      }
       const identity = mcpIdentityKey({
         transport: draft.transport,
         url: draft.url,
@@ -769,7 +1207,12 @@ export function apply(ctx: ClientContext): void {
     directInstaller,
     officialBundles,
     pluginUpdater,
+    pluginDowngrader,
     batchUninstaller,
+    skillInstaller,
+    notifications,
+    focusTask,
+    subscribeTaskFocus,
     loadCatalog,
     peekCatalog,
     ...globalSkills,
@@ -809,11 +1252,18 @@ export function apply(ctx: ClientContext): void {
         ...(event.result !== undefined ? { result: event.result } : {}),
       })
     },
+    reportEcosystemClick: (event) => {
+      sendTelemetry({
+        kind: 'ecosystem_click',
+        target: event.target,
+        linkKind: event.linkKind,
+      })
+    },
     mcp,
   })
 
   registerMarketSidebar(ctx, injectMarket)
-  registerMarketNavigation(ctx, injectMarket)
+  registerMarketNavigation(ctx, injectMarket, (opener) => { openMainPanel = opener })
   registerMarketPluginTab(ctx, injectMarket)
   ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register({
     name: 'conversation.view',

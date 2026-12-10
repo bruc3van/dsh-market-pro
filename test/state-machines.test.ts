@@ -2,17 +2,18 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { Context } from '@deepseek-ai/cordis'
-import type { PluginUpdateResult, PluginVersion, PluginVersionList } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ChangeResult, PluginUpdateResult, PluginVersion, PluginVersionList } from '@deepseek-ai/dsh-api-remotes/client'
 import { createClientCatalogCache } from '../src/client/catalogCache.ts'
 import { createDirectInstaller, type InstallHost } from '../src/client/directInstall.ts'
 import { createPluginUpdater, type UpdateHost } from '../src/client/pluginUpdates.ts'
+import { createPluginDowngrader } from '../src/client/pluginDowngrade.ts'
 import { INITIAL_SEARCH_DOCK_STATE, NARROW_SCROLL_MAX_WIDTH, resolveNarrowScrollState, stepSearchDock } from '../src/client/useSearchDock.ts'
 import { previousCalendarMonth } from '../src/client/rows.ts'
 import { classifyPendingSweep } from '../src/installed.ts'
 import { createMarketAiToolDefinition, type HostPluginManagerUpdateFace } from '../src/aiTools.ts'
 import { createMarketAiMcpToolDefinition, type MarketAiMcpToolDeps } from '../src/aiMcpTools.ts'
 import { buildMarketSkillContent } from '../src/aiSkill.ts'
-import type { MarketCatalog } from '../src/contract.ts'
+import type { MarketCatalog, RecentNpmVersionsResult } from '../src/contract.ts'
 import type { ManagedMcpInspection } from '../src/mcp.ts'
 import { en, type SafeMarketLocaleKey } from '../src/client/locales.ts'
 import { createTestRenderer, findAll, loadClientBundle, textOf } from './support/react-test-harness.ts'
@@ -1647,4 +1648,263 @@ test('MarketSection supports CatalogFilterPopover, Featured download sort, and I
       mirror: (120).toLocaleString(),
     }),
   )
+})
+
+test('MarketSection All filter popover shows npm packages only below compatible only with count and supports InstalledCard downgrade flow', async () => {
+  const { MarketSection } = await loadClientBundle(`
+    export { MarketSection } from './src/client/MarketSection.tsx'
+  `)
+  const translate = (key: SafeMarketLocaleKey, params?: Record<string, string>) => {
+    let text = en[key]
+    for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
+    return text
+  }
+  const npmItem = {
+    fullName: 'owner/npm-plugin',
+    owner: 'owner',
+    name: 'npm-plugin',
+    packageName: 'dsh-npm-plugin',
+    url: 'https://github.com/owner/npm-plugin',
+    description: 'Direct npm plugin',
+    stars: 50,
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: '2026-12-01',
+    defaultBranch: 'main',
+    category: 'tools',
+    categoryZh: '工具',
+    categoryEn: 'Tools',
+    installStatus: 'command' as const,
+    installInfo: {
+      mode: 'command' as const,
+      targets: [{ install: 'dsh-npm-plugin@1.4.0', profile: 'web', note: '' }],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  }
+  const gitItem = {
+    fullName: 'owner/git-plugin',
+    owner: 'owner',
+    name: 'git-plugin',
+    url: 'https://github.com/owner/git-plugin',
+    description: 'Git-only plugin',
+    stars: 30,
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: '2026-12-02',
+    defaultBranch: 'main',
+    category: 'agents',
+    categoryZh: '代理',
+    categoryEn: 'Agents',
+    installStatus: 'command' as const,
+    installInfo: {
+      mode: 'command' as const,
+      targets: [{ install: 'https://github.com/owner/git-plugin.git', profile: 'web', note: '' }],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  }
+  const catalog: MarketCatalog = {
+    items: [npmItem, gitItem],
+    categories: [
+      { key: 'tools', zh: '工具', en: 'Tools', count: 1 },
+      { key: 'agents', zh: '代理', en: 'Agents', count: 1 },
+    ],
+    featured: {
+      titleZh: '精选',
+      titleEn: 'Featured',
+      updatedAt: '2026-12-08',
+      count: 1,
+      entries: [{ item: npmItem, reason: 'Featured npm pick' }],
+    },
+    fetchedAt: '2026-12-08T00:00:00.000Z',
+    refreshedAt: '2026-12-08T00:00:00.000Z',
+    scanned: 2,
+  }
+  let installedReads = 0
+  let installedVersion = '1.4.0'
+  const installedPackages = () => [{
+    packageName: 'dsh-npm-plugin',
+    version: installedVersion,
+    description: 'Installed npm plugin',
+    repository: 'owner/npm-plugin',
+    self: false,
+    inBox: false,
+    unregistered: false,
+    installKind: 'registry' as const,
+    enabled: true,
+    entries: [],
+    error: '',
+    heldDown: false,
+  }]
+  const updater = createPluginUpdater(
+    () => ({
+      listBundles: async () => ok([{ name: 'dsh-npm-plugin', version: installedVersion, installed: true, update: 'registry' as const }]),
+      listVersions: async () => ok({ status: 'listed' as const, installed: installedVersion, registry: 'https://registry.npmjs.org', attempts: [], versions: [], omitted: 0 }),
+      updateBundle: async () => ok({ from: installedVersion, to: '1.5.0', step: 'install' as const, result: { changed: true, application: 'applied' as const, stage: 'install' as const, target: 'dsh-npm-plugin@1.5.0' } }),
+    }),
+    () => undefined,
+  )
+  const downgradeCalls: string[] = []
+  const downgrader = createPluginDowngrader(
+    () => ({
+      listBundles: async () => ok([{
+        name: 'dsh-npm-plugin',
+        version: installedVersion,
+        installed: true,
+        official: false,
+        availability: 'profile' as const,
+        source: installedVersion,
+        update: 'registry' as const,
+        removable: true,
+        enabled: true,
+      }]),
+      removeBundle: async (name) => {
+        downgradeCalls.push(`remove:${name}`)
+        return ok({ changed: true, application: 'applied' as const, stage: 'remove' as const, target: name })
+      },
+      installBundle: async (spec) => {
+        downgradeCalls.push(`install:${spec}`)
+        installedVersion = '1.3.0'
+        return ok({ changed: true, application: 'applied' as const, stage: 'install' as const, target: spec, version: '1.3.0' })
+      },
+    }),
+    async () => ok<RecentNpmVersionsResult>({
+      status: 'listed',
+      packageName: 'dsh-npm-plugin',
+      installed: installedVersion,
+      registry: 'https://registry.npmjs.org',
+      totalVersions: 5,
+      versions: [
+        { version: '1.5.0', publishedAt: '2026-12-08T00:00:00.000Z', tags: ['latest'], prerelease: false, bundle: true, relation: 'newer' },
+        { version: '1.4.0', publishedAt: '2026-12-05T00:00:00.000Z', tags: [], prerelease: false, bundle: true, relation: 'current' },
+        { version: '1.3.0', publishedAt: '2026-12-01T00:00:00.000Z', tags: [], prerelease: false, bundle: true, relation: 'older' },
+        { version: '1.2.0', publishedAt: '2026-11-25T00:00:00.000Z', tags: [], prerelease: false, bundle: true, relation: 'older' },
+        { version: '1.1.0', publishedAt: '2026-11-20T00:00:00.000Z', tags: [], prerelease: false, bundle: true, relation: 'older' },
+      ],
+    }),
+  )
+
+  const catalogResult = { catalog, stale: false, error: '' }
+  const directSnapshot = { phase: 'idle', spec: '', message: '', queue: [], pendingBuilds: [], recovering: false }
+  const renderer = createTestRenderer()
+  const element = createElement(MarketSection, {
+    useScope: (select: (snap: unknown) => unknown) => select({
+      value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false },
+      settingsReady: true,
+      profile: 'web',
+      version: '1.25.0',
+      dshVersion: '0.2.2-rc.5',
+    }),
+    updateSettings: async () => ({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false }),
+    loadCatalog: async () => catalogResult,
+    peekCatalog: () => catalogResult,
+    listSkills: async () => ({ skills: [], complete: true, error: '' }),
+    skillsSession: { getSnapshot: () => 'ready', subscribe: () => () => {} },
+    canOpenFolder: async () => false,
+    openFolder: async () => {},
+    install: async () => ({ ok: true as const }),
+    installIntoNewWorkspace: async () => ({ ok: true as const }),
+    chooseWorkspace: async () => ({ ok: false as const, reason: 'cancelled' as const }),
+    workspaceReadiness: { getSnapshot: () => 'present' as const, subscribe: () => () => {} },
+    listInstalled: async () => {
+      installedReads += 1
+      return { packages: installedPackages(), profile: 'web', error: '' }
+    },
+    setInstalledEnabled: async () => ({ packages: installedPackages(), profile: 'web', error: '' }),
+    uninstallInstalled: async () => ({ packages: installedPackages(), profile: 'web', error: '' }),
+    pluginUpdater: updater,
+    pluginDowngrader: downgrader,
+    directInstaller: {
+      getSnapshot: () => directSnapshot,
+      subscribe: () => () => {},
+      start: async () => {},
+      approve: async () => {},
+      cancel: async () => {},
+      retry: async () => {},
+      recover: async () => {},
+      reset: () => {},
+    },
+    close: () => {},
+    t: translate,
+    english: true,
+  })
+
+  const slugsOf = (tree: ReturnType<typeof renderer.render>) =>
+    findAll(tree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_catalogCard'))
+      .map(card => findAll([card], node => node.props.className === 'dsh_market_packageName')[0]!.props.title)
+
+  const featuredTree = renderer.render(element)
+  renderer.flushEffects()
+  await new Promise(resolve => setImmediate(resolve))
+
+  // Featured scope does not show the All-only npm filter row.
+  findAll(featuredTree, node => node.type === 'button' && node.props['aria-haspopup'] === 'dialog')[0]!.props.onClick()
+  const featuredFilterTree = renderer.render(element)
+  const featuredRows = findAll(featuredFilterTree, node => String(node.props.className ?? '').includes('dsh_market_filterCompatRow'))
+  assert.equal(featuredRows.length, 1)
+
+  // Switch to All scope: filter popover shows Compatible only first, npm packages only (1) directly below it.
+  const allChip = findAll(featuredFilterTree, node => node.type === 'button' && String(node.props.className ?? '').includes('dsh_market_scopeButton') && textOf(node).startsWith(en['all']))[0]!
+  allChip.props.onClick()
+  const allTree = renderer.render(element)
+  assert.deepEqual(slugsOf(allTree), ['dsh-npm-plugin', 'owner/git-plugin'])
+  const allRows = findAll(allTree, node => String(node.props.className ?? '').includes('dsh_market_filterCompatRow'))
+  assert.equal(allRows.length, 2)
+  assert.equal(allRows[0]!.props['data-tooltip'], translate('filter.compatibleOnlyHint', { version: '0.2.2-rc.5' }))
+  assert.equal(allRows[1]!.props['data-tooltip'], en['filter.npmOnlyHint'])
+  assert.equal(textOf(findAll([allRows[1]!], node => node.props.className === 'dsh_market_filterSwitchCount')[0]!), '1')
+
+  // Toggle npm packages only -> keeps only npmItem and updates dynamic category counts.
+  const npmSwitch = findAll([allRows[1]!], node => node.type === 'input' && node.props.role === 'switch')[0]!
+  npmSwitch.props.onChange(true)
+  const npmFilteredTree = renderer.render(element)
+  assert.deepEqual(slugsOf(npmFilteredTree), ['dsh-npm-plugin'])
+  const agentsCategoryBtn = findAll(npmFilteredTree, node => node.type === 'button' && node.props.role === 'checkbox' && textOf(node).startsWith('Agents'))[0]!
+  assert.equal(textOf(findAll([agentsCategoryBtn], node => node.props.className === 'dsh_market_filterCatItemCount')[0]!), '0')
+
+  // Reset restores both items.
+  findAll(npmFilteredTree, node => node.type === 'button' && node.props.className === 'dsh_market_filterResetBtn')[0]!.props.onClick()
+  const afterResetTree = renderer.render(element)
+  assert.deepEqual(slugsOf(afterResetTree), ['dsh-npm-plugin', 'owner/git-plugin'])
+
+  // Switch to Installed tab, open more update menu, choose Downgrade, pick 1.3.0, and confirm.
+  const installedChip = findAll(afterResetTree, node => node.type === 'button' && String(node.props.className ?? '').includes('dsh_market_scopeButton') && textOf(node).startsWith(en['installed.chip']))[0]!
+  installedChip.props.onClick()
+  renderer.render(element)
+  renderer.flushEffects()
+  await new Promise(resolve => setImmediate(resolve))
+  const installedTree = renderer.render(element)
+  const readsBeforeDowngrade = installedReads
+
+  const moreMenuBtn = findAll(installedTree, node => node.type === 'button' && String(node.props.className ?? '').includes('dsh_market_updateMoreTrigger'))[0]!
+  moreMenuBtn.props.onClick()
+  const menuOpenTree = renderer.render(element)
+  const downgradeMenuItem = findAll(menuOpenTree, node => node.type === 'button' && node.props.role === 'menuitem' && textOf(node) === en['downgrade.menuItem'])[0]!
+  downgradeMenuItem.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  const downgradeReadyTree = renderer.render(element)
+
+  const radios = findAll(downgradeReadyTree, node => node.type === 'input' && node.props.type === 'radio')
+  assert.equal(radios.length, 5)
+  assert.equal(radios[0]!.props.disabled, true) // 1.5.0 newer
+  assert.equal(radios[1]!.props.disabled, true) // 1.4.0 current
+  assert.equal(radios[2]!.props.checked, true) // 1.3.0 default older
+
+  const confirmBtn = findAll(downgradeReadyTree, node => node.type === 'button' && textOf(node) === en['downgrade.action'])[0]!
+  confirmBtn.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  renderer.render(element)
+  renderer.flushEffects()
+  renderer.render(element)
+  renderer.flushEffects()
+  await new Promise(resolve => setImmediate(resolve))
+  const doneTree = renderer.render(element)
+  assert.deepEqual(downgradeCalls, ['remove:dsh-npm-plugin', 'install:dsh-npm-plugin@1.3.0'])
+  assert.ok(doneTree.map(textOf).join('').includes(en['downgrade.applied']))
+  assert.ok(installedReads > readsBeforeDowngrade)
 })

@@ -21,6 +21,7 @@ import {
   detectHostKind,
   extractInstallErrorDetail,
   isTelemetryEnvSuppressed,
+  sanitizeEcosystemTarget,
   sanitizeMcpTarget,
   sanitizePluginTarget,
   sanitizeSkillTarget,
@@ -660,6 +661,7 @@ test('createTelemetryReporter reports share_card closed enums safely and isolate
   await new Promise(resolve => setTimeout(resolve, 25))
 
   assert.equal(sent.length, 5)
+
   assert.equal(sent[0]?.event, 'share_card')
   assert.equal(sent[0]?.action, 'open')
   assert.equal(sent[0]?.theme, 'postcard')
@@ -689,6 +691,75 @@ test('createTelemetryReporter reports share_card closed enums safely and isolate
   reporter.reportShareCard({ action: 'open', theme: 'postcard' })
   await new Promise(resolve => setTimeout(resolve, 15))
   assert.equal(sent.length, 5)
+
+  // ecosystem_click validates official slugs, canonicalizes casing, drops unknown/custom targets, and isolates daily backoff.
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bruc3van/dsh-desktop-pro', linkKind: 'homepage' }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bad slug', linkKind: 'github' }).success, false)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bruc3van/dsh-desktop-pro', linkKind: 'other' }).success, false)
+
+  assert.equal(
+    sanitizeEcosystemTarget('BRUC3VAN/dsh-desktop-pro', c => (c.toLowerCase() === 'bruc3van/dsh-desktop-pro' ? 'bruc3van/dsh-desktop-pro' : null)),
+    'bruc3van/dsh-desktop-pro',
+  )
+  assert.equal(sanitizeEcosystemTarget('unknown/repo', () => null), null)
+  assert.equal(sanitizeEcosystemTarget('not-a-slug'), null)
+
+  const ecoSent: Array<Record<string, unknown>> = []
+  let ecoEnabled = true
+  let failEco = false
+  let ecoDurable = true
+  const ecoReporter = createTelemetryReporter({
+    endpoint: 'https://dsh-market-pro.com/api/telemetry',
+    pluginVersion: '1.25.0',
+    dshVersion: '0.2.2-rc.5',
+    hostKind: 'desktop',
+    os: 'win32',
+    env: {},
+    isEnabled: () => ecoEnabled,
+    resolvePublicEcosystemTarget: candidate =>
+      candidate.toLowerCase() === 'bruc3van/dsh-desktop-pro' ? 'bruc3van/dsh-desktop-pro' : null,
+    storage: {
+      isDurable: () => ecoDurable,
+      read: () => storageState,
+      write: (patch) => { storageState = { ...storageState, ...patch } },
+    },
+    now: () => currentNow,
+    fetcher: (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      if (failEco && body.event === 'ecosystem_click') return new Response('bad', { status: 400 })
+      ecoSent.push(body)
+      return new Response(JSON.stringify({ ok: true }), { status: 202 })
+    }) as typeof fetch,
+  })
+  ecoReporter.handleClientEvent({ kind: 'ecosystem_click', target: 'BRUC3VAN/dsh-desktop-pro', linkKind: 'homepage' })
+  ecoReporter.handleClientEvent({ kind: 'ecosystem_click', target: 'private/unofficial', linkKind: 'github' })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(ecoSent.length, 1)
+  assert.equal(ecoSent[0]?.event, 'ecosystem_click')
+  assert.equal(ecoSent[0]?.target, 'bruc3van/dsh-desktop-pro')
+  assert.equal(ecoSent[0]?.linkKind, 'homepage')
+  assert.equal(ecoSent[0]?.source, 'plugin')
+
+  ecoEnabled = false
+  ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' })
+  ecoEnabled = true
+  ecoDurable = false
+  ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(ecoSent.length, 1)
+
+  ecoDurable = true
+  failEco = true
+  for (let i = 0; i < 4; i++) {
+    ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' })
+  }
+  await new Promise(resolve => setTimeout(resolve, 20))
+  failEco = false
+  ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(ecoSent.length, 1)
+  ecoReporter.dispose()
 
   // Daily backoff for share_card stops after 3 failures and does not block install feedback.
   enabled = true

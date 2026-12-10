@@ -24,6 +24,7 @@ import { FEATURED_MCP_SERVERS } from './mcpFeatured.ts'
 import { findFeaturedSkillByExactId } from './skillsFeatured.ts'
 import type {
   TelemetryClientEvent,
+  TelemetryEcosystemLinkKind,
   TelemetryErrorCode,
   TelemetryHostKind,
   TelemetryLocale,
@@ -33,7 +34,7 @@ import type {
   TelemetryShareCardResult,
   TelemetryShareCardTheme,
 } from './contract.ts'
-import { PACKAGE_NAME_PATTERN, TELEMETRY_ERROR_DETAIL_PATTERN } from './shapes.ts'
+import { PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN, TELEMETRY_ERROR_DETAIL_PATTERN } from './shapes.ts'
 import { classifyInstallError, extractInstallErrorDetail, type InstallErrorHints } from './telemetryError.ts'
 
 export { classifyInstallError, detectDshVersion, extractInstallErrorDetail, type InstallErrorHints }
@@ -58,6 +59,7 @@ const SHARE_EXECUTION_ACTIONS = new Set<TelemetryShareCardAction>([
   'download_png',
   'copy_text',
 ])
+const ECOSYSTEM_LINK_KINDS = new Set<TelemetryEcosystemLinkKind>(['github', 'homepage'])
 
 export interface TelemetryStoragePort {
   read(): {
@@ -89,6 +91,7 @@ export interface TelemetryOptions {
   readonly isEnabled: () => boolean
   readonly isPublicPluginTarget?: (target: string) => boolean
   readonly resolvePublicPluginTarget?: (candidate: string) => string | null
+  readonly resolvePublicEcosystemTarget?: (candidate: string) => string | null
   readonly storage: TelemetryStoragePort
   readonly disposeSignal?: AbortSignal
   readonly env?: Readonly<Record<string, string | undefined>>
@@ -126,6 +129,10 @@ export interface TelemetryReporter {
     readonly theme: TelemetryShareCardTheme
     readonly mode?: TelemetryShareCardMode
     readonly result?: TelemetryShareCardResult
+  }): void
+  reportEcosystemClick(input: {
+    readonly target: string
+    readonly linkKind: TelemetryEcosystemLinkKind
   }): void
   dispose(): void
 }
@@ -217,6 +224,21 @@ export function sanitizeSkillTarget(rawId: string): string {
   return found !== undefined ? found.id : 'custom'
 }
 
+/** Validate and canonicalize an official curated ecosystem `owner/repo` slug, or return `null`. */
+export function sanitizeEcosystemTarget(
+  rawTarget: string,
+  resolver?: (candidate: string) => string | null,
+): string | null {
+  const trimmed = rawTarget.trim()
+  if (trimmed === '' || trimmed.length > 120 || !REPOSITORY_SLUG_PATTERN.test(trimmed)) return null
+  if (resolver === undefined) return trimmed
+  const resolved = resolver(trimmed)
+  if (typeof resolved !== 'string') return null
+  const clean = resolved.trim()
+  if (clean === '' || clean.length > 120 || !REPOSITORY_SLUG_PATTERN.test(clean)) return null
+  return clean
+}
+
 export function createTelemetryReporter(options: TelemetryOptions): TelemetryReporter {
   const endpoint = options.endpoint ?? DEFAULT_TELEMETRY_ENDPOINT
   const fetcher = options.fetcher ?? fetch
@@ -240,6 +262,9 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
   let shareCardFailureDay = ''
   let shareCardFailuresToday = 0
   const MAX_DAILY_SHARE_FAILURES = 3
+  let ecosystemClickFailureDay = ''
+  let ecosystemClickFailuresToday = 0
+  const MAX_DAILY_ECOSYSTEM_FAILURES = 3
 
   const canSend = (): boolean =>
     !disposed
@@ -414,6 +439,39 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     else shareCardFailuresToday += 1
   }
 
+  const sendEcosystemClick = async (
+    target: string,
+    linkKind: TelemetryEcosystemLinkKind,
+  ): Promise<void> => {
+    if (!ECOSYSTEM_LINK_KINDS.has(linkKind)) return
+    if (options.storage.ready !== undefined) {
+      await options.storage.ready.catch(() => undefined)
+    }
+    if (!canSend()) return
+    const today = telemetryDay(now())
+    if (ecosystemClickFailureDay !== today) {
+      ecosystemClickFailureDay = today
+      ecosystemClickFailuresToday = 0
+    }
+    if (ecosystemClickFailuresToday >= MAX_DAILY_ECOSYSTEM_FAILURES) return
+    const id = ensureInstallId()
+    const ok = await post({
+      v: 1,
+      event: 'ecosystem_click',
+      id,
+      pluginVersion,
+      dshVersion,
+      hostKind: observedHostKind,
+      os,
+      locale: observedLocale,
+      target,
+      linkKind,
+      source: 'plugin',
+    })
+    if (ok) ecosystemClickFailuresToday = 0
+    else ecosystemClickFailuresToday += 1
+  }
+
   const pluginTargetResolver = options.resolvePublicPluginTarget ?? options.isPublicPluginTarget
 
   return {
@@ -457,6 +515,12 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       }
       if (event.kind === 'share_card') {
         void sendShareCard(event.action, event.theme, event.result, event.mode)
+        return
+      }
+      if (event.kind === 'ecosystem_click') {
+        const cleanTarget = sanitizeEcosystemTarget(event.target, options.resolvePublicEcosystemTarget)
+        if (cleanTarget === null) return
+        void sendEcosystemClick(cleanTarget, event.linkKind)
       }
     },
 
@@ -480,6 +544,12 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
 
     reportShareCard(input) {
       void sendShareCard(input.action, input.theme, input.result, input.mode)
+    },
+
+    reportEcosystemClick(input) {
+      const cleanTarget = sanitizeEcosystemTarget(input.target, options.resolvePublicEcosystemTarget)
+      if (cleanTarget === null) return
+      void sendEcosystemClick(cleanTarget, input.linkKind)
     },
 
     dispose() {

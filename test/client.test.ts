@@ -28,6 +28,7 @@ import {
   installState,
   installedReviewCardKey,
   isCompatibleCatalogItem,
+  isNpmCatalogItem,
   lastMonthCatalogWindow,
   marketRows,
   matches,
@@ -547,6 +548,96 @@ test('isCompatibleCatalogItem, featuredRows, and allCatalogMatchCount exclude ho
   assert.match(cssText, /\.dsh_market_filterPanel\s*\{/)
   assert.match(cssText, /@container\s*\(max-width:\s*560px\)[\s\S]*?\.dsh_market_filterPanel\s*\{\s*left:\s*0;\s*right:\s*auto;\s*\}/)
   assert.doesNotMatch(cssText, /\.dsh_market_compatToggle/)
+})
+
+test('isNpmCatalogItem and allCatalogMatchCount filter direct npm plugins accurately', () => {
+  const host = '0.2.2-rc.5'
+  const npmPlain = plugin({
+    fullName: 'a/npm-plain',
+    name: 'npm-plain',
+    installStatus: 'command',
+    installInfo: {
+      mode: 'command',
+      targets: [{ install: 'dsh-plugin-demo', profile: 'dsh', note: '', dshEngine: '>=0.2.2-rc.1 <0.3.0' }],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  })
+  const npmScoped = plugin({
+    fullName: 'b/npm-scoped',
+    name: 'npm-scoped',
+    installStatus: 'command',
+    installInfo: {
+      mode: 'command',
+      targets: [{ install: '@scope/dsh-plugin@1.2.3', profile: 'dsh', note: '', dshEngine: '>=1.0.0' }],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  })
+  const gitOnly = plugin({
+    fullName: 'c/git-only',
+    name: 'git-only',
+    installStatus: 'command',
+    installInfo: {
+      mode: 'command',
+      targets: [{ install: 'https://github.com/c/git-only.git', profile: 'dsh', note: '' }],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  })
+  const monorepoMixed = plugin({
+    fullName: 'd/monorepo',
+    name: 'monorepo',
+    installStatus: 'command',
+    installInfo: {
+      mode: 'command',
+      targets: [
+        { install: 'https://github.com/d/monorepo#path:/packages/a', profile: 'dsh', note: '' },
+        { install: '@d/plugin-b', profile: 'dsh', note: '' },
+      ],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  })
+  const manualOnly = plugin({
+    fullName: 'e/manual',
+    name: 'manual',
+    installStatus: 'manual',
+    installInfo: {
+      mode: 'manual',
+      targets: [],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: 'See README',
+    },
+  })
+  const noneItem = plugin({
+    fullName: 'f/none',
+    name: 'none',
+    installStatus: 'none',
+  })
+
+  assert.equal(isNpmCatalogItem(npmPlain), true)
+  assert.equal(isNpmCatalogItem(npmScoped), true)
+  assert.equal(isNpmCatalogItem(gitOnly), false)
+  assert.equal(isNpmCatalogItem(monorepoMixed), true)
+  assert.equal(isNpmCatalogItem(manualOnly), false)
+  assert.equal(isNpmCatalogItem(noneItem), false)
+
+  const items = [npmPlain, npmScoped, gitOnly, monorepoMixed, manualOnly, noneItem]
+  assert.equal(allCatalogMatchCount(items, undefined, '', false, { npmOnly: true }), 3)
+  assert.equal(allCatalogMatchCount(items, undefined, '', false, { npmOnly: true, compatibleOnly: true, dshVersion: host }), 2)
+  assert.equal(allCatalogMatchCount(items, undefined, 'monorepo', false, { npmOnly: true }), 1)
+  assert.equal(allCatalogMatchCount(items, undefined, 'git-only', false, { npmOnly: true }), 0)
 })
 
 test('sortMarketRows orders All rows by active heat, stars, or update date', () => {

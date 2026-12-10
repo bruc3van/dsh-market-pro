@@ -279,6 +279,59 @@ export const cssText = `
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 14%, transparent);
   color: var(--dsw-alias-state-warn-primary);
 }
+.dsh_market_versionMeta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+.dsh_market_versionMeta > .dsh_market_updateBadge {
+  margin-left: 0;
+}
+.dsh_market_versionTag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px; corner-shape: round;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 17px;
+}
+.dsh_market_versionDate {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.dsh_market_downgradeNotice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-module-platform));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+}
+.dsh_market_downgradeNotice > p {
+  margin: 0;
+}
+.dsh_market_downgradeCmd {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  font-size: 11.5px;
+  line-height: 16px;
+  overflow-x: auto;
+  user-select: all;
+}
 .dsh_market_directPanel .dsh_market_batchPrereleaseNotice {
   margin: 12px 0 0;
   padding: 8px 12px;
@@ -1829,6 +1882,9 @@ export const cssText = `
   border-bottom-left-radius: 0;
   border-left: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary-foreground) 24%, transparent);
 }
+.dsh_market_updateSplitSecondary button.dsh_market_updateMoreTrigger {
+  border-left: 1px solid var(--dsw-alias-border-l2);
+}
 /* The desktop-seat hint: an inline info glyph; its explanation is the host Tooltip. */
 .dsh_market_hint {
   display: inline-flex;
@@ -3262,6 +3318,173 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 }
 @media (pointer: coarse) {
   .dsh_market_ecosystemAction { height: 34px; }
+}
+
+/* Modal anti-accidental-dismissal inline guard hint */
+.dsh_market_modalGuardHint {
+  margin: 10px 0 0; padding: 8px 12px; border-radius: var(--dsw-radius-md);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 42%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
+  color: var(--dsw-alias-state-warn-label);
+  font-size: 12.5px; line-height: 18px; font-weight: 500;
+}
+
+/* Unified background task status strip in the market header */
+.dsh_market_bgTaskBar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 10px;
+}
+.dsh_market_bgTaskChipGroup {
+  display: inline-flex; align-items: center; max-width: 100%;
+  border-radius: var(--dsw-radius-pill);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-soft);
+  overflow: hidden;
+}
+.dsh_market_bgTaskChipGroup[data-tone="running"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 36%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, var(--dsw-alias-bg-layer-2));
+}
+.dsh_market_bgTaskChipGroup[data-tone="done"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 36%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, var(--dsw-alias-bg-layer-2));
+}
+.dsh_market_bgTaskChipGroup[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-layer-2));
+}
+.dsh_market_bgTaskChipGroup[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-2));
+}
+.dsh_market_bgTaskChip {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0; max-width: 280px;
+  height: 28px; padding: 0 11px; border: 0; background: transparent;
+  color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; line-height: 18px;
+  cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dsh_market_bgTaskChip > span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dsh_market_bgTaskDot {
+  flex: none; width: 7px; height: 7px; border-radius: var(--dsw-radius-pill);
+  background: var(--dsw-alias-state-business-primary);
+}
+.dsh_market_bgTaskChipGroup[data-tone="done"] .dsh_market_bgTaskDot {
+  background: var(--dsw-alias-state-success-primary);
+}
+.dsh_market_bgTaskChipGroup[data-tone="warn"] .dsh_market_bgTaskDot {
+  background: var(--dsw-alias-state-warn-primary);
+}
+.dsh_market_bgTaskChipGroup[data-tone="error"] .dsh_market_bgTaskDot {
+  background: var(--dsw-alias-state-error-primary);
+}
+.dsh_market_bgTaskChipGroup[data-tone="running"] .dsh_market_bgTaskDot {
+  animation: dsh_market_bgPulse 1.4s ease-in-out infinite;
+}
+.dsh_market_bgTaskDismiss {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 28px; padding: 0; border: 0; background: transparent;
+  color: var(--dsw-alias-label-tertiary); cursor: pointer;
+}
+@media (hover: hover) {
+  .dsh_market_bgTaskChip:hover { background: var(--dsw-alias-interactive-bg-hover); }
+  .dsh_market_bgTaskDismiss:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+@keyframes dsh_market_bgPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+/* Global macOS-style top-right notification stack */
+.dsh_market_toastStack {
+  position: fixed; top: 16px; right: 16px; z-index: 1200;
+  display: flex; flex-direction: column; gap: 10px;
+  width: min(368px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.dsh_market_toast {
+  pointer-events: auto;
+  display: flex; align-items: flex-start; gap: 11px;
+  padding: 12px 14px;
+  border-radius: var(--dsw-radius-xl);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-2) 92%, transparent);
+  backdrop-filter: blur(18px);
+  box-shadow: var(--dsw-elevation-panel), 0 10px 28px rgba(0, 0, 0, 0.14);
+  color: var(--dsw-alias-label-primary);
+  animation: dsh_market_toastIn 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.dsh_market_toast[data-tone="warning"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 34%, var(--dsw-alias-border-l2));
+}
+.dsh_market_toast[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 34%, var(--dsw-alias-border-l2));
+}
+.dsh_market_toastIcon {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; margin-top: 1px; border-radius: var(--dsw-radius-pill);
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+}
+.dsh_market_toastIcon[data-tone="success"] {
+  color: var(--dsw-alias-state-success-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent);
+}
+.dsh_market_toastIcon[data-tone="warning"] {
+  color: var(--dsw-alias-state-warn-label);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent);
+}
+.dsh_market_toastIcon[data-tone="error"] {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+}
+.dsh_market_toastBody {
+  flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px;
+}
+.dsh_market_toastTitle {
+  margin: 0; font-size: 13px; line-height: 18px; font-weight: 600;
+  color: var(--dsw-alias-label-primary); overflow-wrap: anywhere;
+}
+.dsh_market_toastDetail {
+  margin: 0; font-size: 12px; line-height: 17px; color: var(--dsw-alias-label-secondary);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.dsh_market_toastActions {
+  display: flex; align-items: center; gap: 8px; margin-top: 4px;
+}
+.dsh_market_toastActionBtn {
+  padding: 2px 9px; border: 0; border-radius: var(--dsw-radius-pill);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
+  color: var(--dsw-alias-link); font: inherit; font-size: 12px; line-height: 18px; font-weight: 500;
+  cursor: pointer;
+}
+.dsh_market_toastClose {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; margin: -2px -4px 0 0; border: 0; border-radius: var(--dsw-radius-sm);
+  background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer;
+}
+@media (hover: hover) {
+  .dsh_market_toastActionBtn:hover {
+    background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 22%, transparent);
+  }
+  .dsh_market_toastClose:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+@keyframes dsh_market_toastIn {
+  from { opacity: 0; transform: translate3d(18px, 0, 0) scale(0.97); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh_market_toast { animation: none; }
+  .dsh_market_bgTaskChipGroup[data-tone="running"] .dsh_market_bgTaskDot { animation: none; }
 }
 `
 

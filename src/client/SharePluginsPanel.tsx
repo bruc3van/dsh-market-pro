@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type { MarketCatalog, MarketInstalledPackage } from '../contract.ts'
 import type { MarketLocale } from './copy.ts'
+import type { NotificationCenter } from './notifications.ts'
 import { ShareCardDialog } from './ShareCardDialog.tsx'
 import {
   collectShareablePlugins,
@@ -23,13 +24,14 @@ import {
  * switches to the spotlight single-plugin card when 1 plugin is selected, and
  * delegates modal chrome, telemetry, Canvas preview, and exports to `ShareCardDialog`.
  */
-export function SharePluginsPanel({ open, packages, catalog, catalogLoading, english, t, getShareNickname, onTelemetry, onClose }: {
+export function SharePluginsPanel({ open, packages, catalog, catalogLoading, english, t, notifications, getShareNickname, onTelemetry, onClose }: {
   open: boolean
   packages: readonly MarketInstalledPackage[]
   catalog: MarketCatalog | null
   catalogLoading: boolean
   english: boolean
   t: MarketLocale
+  notifications?: NotificationCenter
   getShareNickname?: () => string | undefined
   onTelemetry?: (event: ShareCardTelemetryPayload) => void
   onClose: () => void
@@ -287,6 +289,7 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
       resolveExportAssets={resolveExportAssets}
       english={english}
       t={t}
+      notifications={notifications}
       getShareNickname={getShareNickname}
       onTelemetry={onTelemetry}
       onClose={onClose}

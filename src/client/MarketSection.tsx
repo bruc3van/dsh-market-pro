@@ -1,7 +1,11 @@
-import { IconChevronDownOutlineRegular, IconInfoOutlineRegular, Menu, Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconChevronDownOutlineRegular, IconCloseOutlineRegular, IconInfoOutlineRegular, Menu, Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { MarketButton } from './MarketButton.tsx'
 import { MarketDescription } from './MarketDescription.tsx'
 import type { DirectInstaller } from './directInstall.ts'
+import type { NotificationCenter } from './notifications.ts'
+import type { SkillInstaller } from './skillInstaller.ts'
+import { isBatchUninstallSuccess } from './batchUninstall.ts'
+import { isBundleInUse } from '../pluginUpdateRecovery.ts'
 import { loadingProgressOf } from './catalogCache.ts'
 import { MarketSelector } from './InstallModeSelector.tsx'
 import { DirectInstallPanel } from './DirectInstallPanel.tsx'
@@ -11,6 +15,8 @@ import type { DirectoryBrowserController } from './directoryBrowser.ts'
 import { DirectoryBrowserPanel } from './DirectoryBrowserPanel.tsx'
 import type { PluginUpdater } from './pluginUpdates.ts'
 import { PluginUpdatePanel } from './PluginUpdatePanel.tsx'
+import type { PluginDowngrader } from './pluginDowngrade.ts'
+import { PluginDowngradePanel } from './PluginDowngradePanel.tsx'
 import { BatchUpdatePanel } from './BatchUpdatePanel.tsx'
 import type { BatchUninstaller } from './batchUninstall.ts'
 import { BatchUninstallPanel } from './BatchUninstallPanel.tsx'
@@ -58,12 +64,13 @@ import type {
   MarketSkillsResult,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
+  TelemetryEcosystemLinkKind,
 } from '../contract.ts'
 import { FEATURED_CATEGORY, PACKAGE_NAME, SUBSCRIPTION_CATEGORY, isSafeVersion } from '../shapes.ts'
 import type { MarketLocale } from './copy.ts'
 import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
 import {
-  INSTALLED_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
+  INSTALLED_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, isNpmCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
 } from './rows.ts'
 import { SkillsView } from './SkillsView.tsx'
 import type { FeaturedSkill } from '../skillsFeatured.ts'
@@ -133,12 +140,26 @@ export type ChooseWorkspaceOutcome =
  */
 export type WorkspaceReadiness = 'pending' | 'none' | 'present'
 
+export type MarketTaskTarget =
+  | 'direct-install'
+  | 'manual-install'
+  | 'update'
+  | 'downgrade'
+  | 'batch-update'
+  | 'batch-uninstall'
+  | 'skill-install'
+
 /** Injected business face: the live source and the section's verbs. */
 export interface MarketSectionInjected {
   directInstaller?: DirectInstaller
   officialBundles?: OfficialBundlesController
   pluginUpdater?: PluginUpdater
+  pluginDowngrader?: PluginDowngrader
   batchUninstaller?: BatchUninstaller
+  skillInstaller?: SkillInstaller
+  notifications?: NotificationCenter
+  focusTask?: (target: MarketTaskTarget) => void
+  subscribeTaskFocus?: (listener: (target: MarketTaskTarget) => void) => () => void
   hooks: { scope: SafeMarketSource }
   /** Persist one marketplace setting field and return the updated snapshot. */
   updateSettings?: (update: SafeMarketSettingsUpdate) => Promise<SafeMarketSettings>
@@ -186,6 +207,8 @@ export interface MarketSectionInjected {
   uninstallInstalled: (packageName: string) => Promise<MarketInstalledResult>
   /** Report privacy-safe share-card interaction telemetry (closed enums only). */
   reportShareCard?: (event: ShareCardTelemetryPayload) => void
+  /** Report privacy-safe outbound clicks from the curated Ecosystem tab. */
+  reportEcosystemClick?: (event: { readonly target: string; readonly linkKind: TelemetryEcosystemLinkKind }) => void
   getShareNickname?: () => string | undefined
   /** The MCP page's store; absent where the client cannot mount it. */
   mcp?: McpController
@@ -252,9 +275,10 @@ type WorkspacePickState =
 
 type MarketOverlay =
   | { readonly kind: 'none' }
-  | { readonly kind: 'direct-install'; readonly item: MarketPlugin }
+  | { readonly kind: 'direct-install'; readonly item: MarketPlugin | null }
   | { readonly kind: 'manual-install' }
   | { readonly kind: 'update' }
+  | { readonly kind: 'downgrade' }
   | { readonly kind: 'batch-update' }
   | { readonly kind: 'batch-uninstall' }
   | { readonly kind: 'share' }
@@ -499,6 +523,10 @@ function CatalogFilterPopover({
   dshVersion,
   compatibleOnly,
   onToggleCompatibleOnly,
+  showNpmOnly,
+  npmCount,
+  npmOnly,
+  onToggleNpmOnly,
   showLastMonth,
   lastMonthLabel,
   lastMonthCount,
@@ -512,6 +540,10 @@ function CatalogFilterPopover({
   dshVersion?: string
   compatibleOnly: boolean
   onToggleCompatibleOnly: (next: boolean) => void
+  showNpmOnly: boolean
+  npmCount: number
+  npmOnly: boolean
+  onToggleNpmOnly: (next: boolean) => void
   showLastMonth: boolean
   lastMonthLabel: string
   lastMonthCount: number
@@ -522,9 +554,10 @@ function CatalogFilterPopover({
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const compatActive = dshVersion !== undefined && compatibleOnly
+  const npmOnlyActive = showNpmOnly && npmOnly
   const lastMonthActive = showLastMonth && lastMonthOnly
-  const activeCount = selectedCategories.length + (compatActive ? 1 : 0) + (lastMonthActive ? 1 : 0)
-  const hasSwitches = dshVersion !== undefined || showLastMonth
+  const activeCount = selectedCategories.length + (compatActive ? 1 : 0) + (npmOnlyActive ? 1 : 0) + (lastMonthActive ? 1 : 0)
+  const hasSwitches = dshVersion !== undefined || showNpmOnly || showLastMonth
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') return
@@ -546,7 +579,7 @@ function CatalogFilterPopover({
     }
   }, [open])
 
-  const singleCategory = selectedCategories.length === 1 && !compatActive && !lastMonthActive
+  const singleCategory = selectedCategories.length === 1 && !compatActive && !npmOnlyActive && !lastMonthActive
     ? categories.find(c => c.value === selectedCategories[0])
     : undefined
   const triggerLabel = singleCategory !== undefined ? singleCategory.label : t('filter.button')
@@ -592,6 +625,7 @@ function CatalogFilterPopover({
                 onClick={() => {
                   onChangeCategories([])
                   if (compatibleOnly) onToggleCompatibleOnly(false)
+                  if (npmOnly) onToggleNpmOnly(false)
                   if (lastMonthOnly) onToggleLastMonthOnly(false)
                 }}
               >
@@ -607,6 +641,21 @@ function CatalogFilterPopover({
                   checked={compatibleOnly}
                   label={t('filter.compatibleOnlyHint', { version: dshVersion })}
                   onChange={onToggleCompatibleOnly}
+                />
+              </div>
+            </Tooltip>
+          )}
+          {showNpmOnly && (
+            <Tooltip label={t('filter.npmOnlyHint')} side="top" portal maxWidth={260}>
+              <div className="dsh_market_filterCompatRow">
+                <span className="dsh_market_filterCompatLabel">
+                  {t('filter.npmOnly')}
+                  <span className="dsh_market_filterSwitchCount">{npmCount}</span>
+                </span>
+                <Switch
+                  checked={npmOnly}
+                  label={t('filter.npmOnly')}
+                  onChange={onToggleNpmOnly}
                 />
               </div>
             </Tooltip>
@@ -697,7 +746,7 @@ function WeeklyDownloadsBadge({ downloads, mirror, t }: {
  * stays one grid and the eye does not have to re-learn the layout when the
  * filter changes.
  */
-function InstalledCard({ t, english, item, matched, reason, installed, snapshot, card, installBusy, readiness, onReview, onShare, onCheckUpdate, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates }: {
+function InstalledCard({ t, english, item, matched, reason, installed, snapshot, card, installBusy, readiness, onReview, onShare, onCheckUpdate, onOpenDowngrade, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates }: {
   t: MarketLocale
   english: boolean
   item: MarketInstalledPackage
@@ -711,6 +760,7 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
   onShare?: (plugin: SingleSharePlugin) => void
   onCheckUpdate?: (packageName: string) => void
+  onOpenDowngrade?: (packageName: string, self: boolean) => void
   availableVersion?: string
   ignoredRule?: IgnoredUpdateRule
   onIgnoreUpdateVersion?: (packageName: string, version: string) => void
@@ -870,56 +920,63 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
                   onClick={() => onShare(buildSingleSharePluginFromInstalled(item, { matched, reason, english }))}
                 />
               )}
-              {onCheckUpdate && (availableVersion && (onIgnoreUpdateVersion || onIgnoreAllUpdates)
-                ? (
-                  <div className="dsh_market_updateSplit">
-                    <MarketButton intent="primary"
+              {onCheckUpdate && (() => {
+                const canShowDowngrade = Boolean(onOpenDowngrade) && !item.inBox && item.installKind !== 'git' && item.installKind !== 'local'
+                const menuItems = [
+                  ...(availableVersion && onIgnoreUpdateVersion ? [{ id: 'ignore-version', label: t('update.ignoreVersionItem', { version: availableVersion }) }] : []),
+                  ...(availableVersion && onIgnoreAllUpdates ? [{ id: 'ignore-all', label: t('update.ignoreAll') }] : []),
+                  ...(canShowDowngrade ? [{ id: 'downgrade', label: t('downgrade.menuItem') }] : []),
+                ]
+                const primaryIntent = availableVersion ? 'primary' : 'secondary'
+                return menuItems.length > 0
+                  ? (
+                    <div className={availableVersion ? 'dsh_market_updateSplit' : 'dsh_market_updateSplit dsh_market_updateSplitSecondary'}>
+                      <MarketButton intent={primaryIntent}
+                        disabled={anyBusy || installBusy || item.error !== ''}
+                        onClick={() => { setUpdateMenuOpen(false); onCheckUpdate(item.packageName) }}>
+                        {availableVersion ? t('update.to', { version: availableVersion }) : t('update.check')}
+                      </MarketButton>
+                      <Menu
+                        open={updateMenuOpen && !anyBusy && !installBusy && item.error === ''}
+                        onClose={() => setUpdateMenuOpen(false)}
+                        portal
+                        compact
+                        align="end"
+                        items={menuItems}
+                        onSelect={(id) => {
+                          setUpdateMenuOpen(false)
+                          if (id === 'ignore-version' && availableVersion) onIgnoreUpdateVersion?.(item.packageName, availableVersion)
+                          else if (id === 'ignore-all') onIgnoreAllUpdates?.(item.packageName)
+                          else if (id === 'downgrade') onOpenDowngrade?.(item.packageName, item.self)
+                        }}
+                        anchor={
+                          <Tooltip label={t('update.moreActions')} side="top" portal disabled={updateMenuOpen}>
+                            <MarketButton
+                              intent={primaryIntent}
+                              className="dsh_market_updateMoreTrigger"
+                              aria-label={t('update.moreActions')}
+                              aria-haspopup="menu"
+                              aria-expanded={updateMenuOpen}
+                              disabled={anyBusy || installBusy || item.error !== ''}
+                              onClick={() => setUpdateMenuOpen(open => !open)}
+                            >
+                              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="m6 9 6 6 6-6" />
+                              </svg>
+                            </MarketButton>
+                          </Tooltip>
+                        }
+                      />
+                    </div>
+                    )
+                  : (
+                    <MarketButton intent={primaryIntent}
                       disabled={anyBusy || installBusy || item.error !== ''}
-                      onClick={() => { setUpdateMenuOpen(false); onCheckUpdate(item.packageName) }}>
-                      {t('update.to', { version: availableVersion })}
+                      onClick={() => onCheckUpdate(item.packageName)}>
+                      {availableVersion ? t('update.to', { version: availableVersion }) : t('update.check')}
                     </MarketButton>
-                    <Menu
-                      open={updateMenuOpen && !anyBusy && !installBusy && item.error === ''}
-                      onClose={() => setUpdateMenuOpen(false)}
-                      portal
-                      compact
-                      align="end"
-                      items={[
-                        ...(onIgnoreUpdateVersion ? [{ id: 'ignore-version', label: t('update.ignoreVersionItem', { version: availableVersion }) }] : []),
-                        ...(onIgnoreAllUpdates ? [{ id: 'ignore-all', label: t('update.ignoreAll') }] : []),
-                      ]}
-                      onSelect={(id) => {
-                        setUpdateMenuOpen(false)
-                        if (id === 'ignore-version') onIgnoreUpdateVersion?.(item.packageName, availableVersion)
-                        else if (id === 'ignore-all') onIgnoreAllUpdates?.(item.packageName)
-                      }}
-                      anchor={
-                        <Tooltip label={t('update.moreActions')} side="top" portal disabled={updateMenuOpen}>
-                          <MarketButton
-                            intent="primary"
-                            className="dsh_market_updateMoreTrigger"
-                            aria-label={t('update.moreActions')}
-                            aria-haspopup="menu"
-                            aria-expanded={updateMenuOpen}
-                            disabled={anyBusy || installBusy || item.error !== ''}
-                            onClick={() => setUpdateMenuOpen(open => !open)}
-                          >
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <path d="m6 9 6 6 6-6" />
-                            </svg>
-                          </MarketButton>
-                        </Tooltip>
-                      }
-                    />
-                  </div>
-                  )
-                : (
-                  <MarketButton intent={availableVersion ? 'primary' : 'secondary'}
-                    disabled={anyBusy || installBusy || item.error !== ''}
-                    onClick={() => onCheckUpdate(item.packageName)}>
-                    {availableVersion ? t('update.to', { version: availableVersion }) : t('update.check')}
-                  </MarketButton>
-                  ))}
+                    )
+              })()}
               <MarketButton
                 intent="secondary"
                 disabled={reviewDisabled}
@@ -1093,7 +1150,7 @@ function MarketLoadingState({ t, mode, installedCount = 0, onViewInstalled }: {
 }
 
 /** The installed set as a card grid, with its own status lines above it. */
-function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, onReview, onSharePlugin, onCheckUpdate, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters }: {
+function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, onReview, onSharePlugin, onCheckUpdate, onOpenDowngrade, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters }: {
   t: MarketLocale
   installed: ReturnType<typeof useInstalled>
   needle: string
@@ -1110,6 +1167,7 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
   onSharePlugin?: (plugin: SingleSharePlugin) => void
   onCheckUpdate?: (packageName: string) => void
+  onOpenDowngrade?: (packageName: string, self: boolean) => void
   availableUpdates?: Readonly<Record<string, string>>
   ignoredUpdates?: IgnoredUpdatesMap
   onIgnoreUpdateVersion?: (packageName: string, version: string) => void
@@ -1275,6 +1333,7 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
               onReview={onReview}
               onShare={onSharePlugin}
               onCheckUpdate={onCheckUpdate}
+              onOpenDowngrade={onOpenDowngrade}
               availableVersion={availableUpdates?.[item.packageName]}
               ignoredRule={ignoredUpdates?.[item.packageName]}
               onIgnoreUpdateVersion={onIgnoreUpdateVersion}
@@ -1522,11 +1581,12 @@ function OfficialExperimentalCards({
 }
 
 /** The Plugins page. */
-function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onCloseShare, onSharePlugin, onShareTelemetry, getShareNickname, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
+function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenDowngrade, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onCloseShare, onSharePlugin, onShareTelemetry, getShareNickname, notifications, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
   setDirectItem: (item: MarketPlugin) => void
   installedRevision: number
   appliedUpdateRevision: number
   onCheckUpdate?: (packageName: string) => void
+  onOpenDowngrade?: (packageName: string, self: boolean) => void
   onOpenBatchUpdate?: () => void
   onOpenBatchUninstall?: () => void
   shareOpen?: boolean
@@ -1534,6 +1594,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   onSharePlugin?: (plugin: SingleSharePlugin) => void
   onShareTelemetry?: (event: ShareCardTelemetryPayload) => void
   getShareNickname?: MarketSectionInjected['getShareNickname']
+  notifications?: NotificationCenter
   availableUpdates?: Readonly<Record<string, string>>
   ignoredUpdates?: IgnoredUpdatesMap
   onIgnoreUpdateVersion?: (packageName: string, version: string) => void
@@ -1582,6 +1643,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const [officialFilter, setOfficialFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
   const [selectedCategories, setSelectedCategories] = useState<readonly string[]>([])
   const [compatibleOnly, setCompatibleOnly] = useState(false)
+  const [npmOnly, setNpmOnly] = useState(false)
   const [lastMonthOnly, setLastMonthOnly] = useState(false)
   const [sort, setSort] = useState<MarketSort>('active')
   const [featuredSort, setFeaturedSort] = useState<FeaturedSort>('editorial')
@@ -1767,6 +1829,17 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const featuredSelected = category === FEATURED_CATEGORY && catalog?.featured !== undefined
   const featuredChipPressed = category === FEATURED_CATEGORY && showFeatured
   const allSelected = !installedSelected && !officialSelected && !featuredChipPressed
+  const npmCatalogCount = useMemo(
+    () => (catalog === null ? 0 : catalog.items.filter(isNpmCatalogItem).length),
+    [catalog],
+  )
+  const showNpmOnlyFilter = allSelected && npmCatalogCount > 0
+  const npmFilterActive = showNpmOnlyFilter && npmOnly
+  useEffect(() => {
+    if (npmOnly && catalog !== null && npmCatalogCount === 0) {
+      setNpmOnly(false)
+    }
+  }, [npmOnly, catalog, npmCatalogCount])
   const showLastMonthFilter = allSelected && showLastMonth
   const lastMonthFilterActive = showLastMonthFilter && lastMonthOnly
   const matchesLastMonth = useCallback(
@@ -1794,17 +1867,18 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const compatFilterActive = compatibleOnly && dshVersion !== undefined
   const dynamicCategoryCounts = useMemo(() => {
     const counts = new Map<string, number>()
-    if ((!compatFilterActive && !lastMonthFilterActive) || catalog === null) return counts
+    if ((!compatFilterActive && !npmFilterActive && !lastMonthFilterActive) || catalog === null) return counts
     const source = featuredSelected
       ? (catalog.featured?.entries.map(entry => entry.item) ?? [])
       : catalog.items
     for (const item of source) {
       if (compatFilterActive && !isCompatibleCatalogItem(item, dshVersion)) continue
+      if (npmFilterActive && !isNpmCatalogItem(item)) continue
       if (lastMonthFilterActive && !matchesLastMonth(item)) continue
       counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
     }
     return counts
-  }, [compatFilterActive, lastMonthFilterActive, catalog, featuredSelected, dshVersion, matchesLastMonth])
+  }, [compatFilterActive, npmFilterActive, lastMonthFilterActive, catalog, featuredSelected, dshVersion, matchesLastMonth])
   const shown = useMemo<readonly { item: MarketPlugin; reason?: string }[]>(() => catalog === null || installedSelected || officialSelected
     ? []
     : featuredSelected
@@ -1817,18 +1891,20 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
         marketRows(catalog.items, catalog.featured, needle).filter(item =>
           matches(item, needle, activeCategories, english)
           && (!compatFilterActive || isCompatibleCatalogItem(item, dshVersion))
+          && (!npmFilterActive || isNpmCatalogItem(item))
           && (!lastMonthFilterActive || matchesLastMonth(item))),
         sort,
         catalog.fetchedAt,
-      ).map(item => ({ item })), [catalog, orderedFeatured, installedSelected, officialSelected, featuredSelected, featuredSort, lastMonthFilterActive, matchesLastMonth, needle, english, activeCategories, sort, compatFilterActive, dshVersion])
+      ).map(item => ({ item })), [catalog, orderedFeatured, installedSelected, officialSelected, featuredSelected, featuredSort, npmFilterActive, lastMonthFilterActive, matchesLastMonth, needle, english, activeCategories, sort, compatFilterActive, dshVersion])
   const allMatchCount = useMemo(() => {
     if (catalog === null || installedSelected || officialSelected || shown.length > 0) return 0
     if (!featuredSelected && !lastMonthFilterActive && activeCategories.length === 0) return 0
     return allCatalogMatchCount(catalog.items, catalog.featured, needle, english, {
       compatibleOnly: compatFilterActive,
       dshVersion,
+      npmOnly: !featuredSelected && !lastMonthFilterActive && npmFilterActive,
     })
-  }, [catalog, installedSelected, officialSelected, shown.length, featuredSelected, lastMonthFilterActive, activeCategories.length, needle, english, compatFilterActive, dshVersion])
+  }, [catalog, installedSelected, officialSelected, shown.length, featuredSelected, lastMonthFilterActive, activeCategories.length, needle, english, compatFilterActive, dshVersion, npmFilterActive])
   const paged = pageOf(shown, page)
   useLayoutEffect(() => {
     scrollResultsToTop('instant')
@@ -1836,7 +1912,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   useEffect(() => {
     setPage(0)
     scrollResultsToTop()
-  }, [catalog, category, selectedCategories, compatFilterActive, lastMonthFilterActive, sort, featuredSort, query, english, featuredRandomEnabled])
+  }, [catalog, category, selectedCategories, compatFilterActive, npmFilterActive, lastMonthFilterActive, sort, featuredSort, query, english, featuredRandomEnabled])
 
   const canRefresh = snapshot.settingsReady && (enabled || installedSelected || officialSelected)
   const installedRefreshing = installed.state.status === 'loading'
@@ -1936,12 +2012,14 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     setQuery('')
     setSelectedCategories([])
     setCompatibleOnly(false)
+    setNpmOnly(false)
     setLastMonthOnly(false)
   }
 
   const switchToAll = (focusSearch = false, clearQuery = false): void => {
     if (clearQuery) setQuery('')
     setSelectedCategories([])
+    setNpmOnly(false)
     setLastMonthOnly(false)
     setCategory('')
     if (focusSearch) {
@@ -1956,7 +2034,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     setCategory(FEATURED_CATEGORY)
   }
 
-  const hasFilters = query.trim() !== '' || activeCategories.length > 0 || compatFilterActive || lastMonthFilterActive
+  const hasFilters = query.trim() !== '' || activeCategories.length > 0 || compatFilterActive || npmFilterActive || lastMonthFilterActive
 
   return (
     <div className="dsh_market_page dsh_market_fixedPage">
@@ -2085,7 +2163,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 {t('installed.batchUninstall')}
               </MarketButton>
             )}
-            {!installedSelected && !officialSelected && catalog !== null && (filterCategories.length > 0 || dshVersion !== undefined || showLastMonthFilter) && (
+            {!installedSelected && !officialSelected && catalog !== null && (filterCategories.length > 0 || dshVersion !== undefined || showNpmOnlyFilter || showLastMonthFilter) && (
               <CatalogFilterPopover
                 t={t}
                 selectedCategories={activeCategories}
@@ -2094,12 +2172,16 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                   ? [{ value: '', label: t('filter.allCategories') }, ...filterCategories.map(entry => ({
                     value: entry.key,
                     label: english ? entry.en : entry.zh,
-                    count: (compatFilterActive || lastMonthFilterActive) ? (dynamicCategoryCounts.get(entry.key) ?? 0) : entry.count,
+                    count: (compatFilterActive || npmFilterActive || lastMonthFilterActive) ? (dynamicCategoryCounts.get(entry.key) ?? 0) : entry.count,
                   }))]
                   : []}
                 dshVersion={dshVersion}
                 compatibleOnly={compatibleOnly}
                 onToggleCompatibleOnly={setCompatibleOnly}
+                showNpmOnly={showNpmOnlyFilter}
+                npmCount={npmCatalogCount}
+                npmOnly={npmOnly}
+                onToggleNpmOnly={setNpmOnly}
                 showLastMonth={showLastMonthFilter}
                 lastMonthLabel={lastMonthLabel}
                 lastMonthCount={lastMonthCountForScope}
@@ -2163,6 +2245,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             onReview={reviewInstalledPackage}
             onSharePlugin={onSharePlugin}
             onCheckUpdate={onCheckUpdate}
+            onOpenDowngrade={onOpenDowngrade}
             availableUpdates={availableUpdates}
             ignoredUpdates={ignoredUpdates}
             onIgnoreUpdateVersion={onIgnoreUpdateVersion}
@@ -2426,6 +2509,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
           catalogLoading={enabled && (state.status === 'idle' || state.status === 'loading')}
           english={english}
           t={t}
+          notifications={notifications}
           getShareNickname={getShareNickname}
           onTelemetry={onShareTelemetry}
           onClose={onCloseShare}
@@ -2438,7 +2522,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
 /** The Marketplace section. */
 export function MarketSection({
   useScope, updateSettings, retrySettings, loadCatalog, peekCatalog, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
-  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, pluginUpdater, batchUninstaller, reportShareCard, getShareNickname, mcp, close, t,
+  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, pluginUpdater, pluginDowngrader, batchUninstaller, skillInstaller, notifications, focusTask, subscribeTaskFocus, reportShareCard, reportEcosystemClick, getShareNickname, mcp, close, t,
 }: MarketSectionProps): ReactElement {
   const snapshot = useScope(value => value)
   // The slot props carry a translate function, not a locale tag; the
@@ -2447,12 +2531,23 @@ export function MarketSection({
   const english = t('lang') === 'en'
   const [page, setPage] = useState<Page>('plugins')
   const [overlay, setOverlay] = useState<MarketOverlay>({ kind: 'none' })
+  const [openSkillItem, setOpenSkillItem] = useState<FeaturedSkill | null>(null)
+  const lastDirectItemRef = useRef<MarketPlugin | null>(null)
+  const lastSkillItemRef = useRef<FeaturedSkill | null>(null)
   const directItem = overlay.kind === 'direct-install' ? overlay.item : null
   const updateOpen = overlay.kind === 'update'
+  const downgradeOpen = overlay.kind === 'downgrade'
   const batchUpdateOpen = overlay.kind === 'batch-update'
   const batchUninstallOpen = overlay.kind === 'batch-uninstall'
   const openDirectItem = useCallback((item: MarketPlugin) => {
+    const snap = directInstaller?.getSnapshot()
+    if (snap && ['checking', 'installing', 'cancelling', 'unknown'].includes(snap.phase)) return
+    lastDirectItemRef.current = item
     setOverlay({ kind: 'direct-install', item })
+  }, [directInstaller])
+  const handleSelectSkillItem = useCallback((item: FeaturedSkill | null) => {
+    if (item !== null) lastSkillItemRef.current = item
+    setOpenSkillItem(item)
   }, [])
   const installOfficialBundle = useCallback((bundle: HostBundleInfo, enabled: boolean) => {
     if (!directInstaller || bundle.installTarget === undefined) return
@@ -2465,8 +2560,11 @@ export function MarketSection({
       title,
     })
   }, [directInstaller, english])
+  const directState = useSyncExternalStore(directInstaller?.subscribe ?? (() => () => {}), directInstaller?.getSnapshot ?? (() => null))
   const updateState = useSyncExternalStore(pluginUpdater?.subscribe ?? (() => () => {}), pluginUpdater?.getSnapshot ?? (() => null))
+  const downgradeState = useSyncExternalStore(pluginDowngrader?.subscribe ?? (() => () => {}), pluginDowngrader?.getSnapshot ?? (() => null))
   const batchUninstallState = useSyncExternalStore(batchUninstaller?.subscribe ?? (() => () => {}), batchUninstaller?.getSnapshot ?? (() => null))
+  const skillInstallState = useSyncExternalStore(skillInstaller?.subscribe ?? (() => () => {}), skillInstaller?.getSnapshot ?? (() => null))
   const [installedRevision, setInstalledRevision] = useState(0)
   const [installedPackages, setInstalledPackages] = useState<readonly MarketInstalledPackage[]>([])
   const [ownedIndex, setOwnedIndex] = useState<ReadonlyMap<string, MarketInstalledPackage>>(() => new Map())
@@ -2479,22 +2577,91 @@ export function MarketSection({
     setOverlay(current => (current.kind === 'manual-install' ? { kind: 'none' } : current))
   }, [])
   useEffect(() => { if (updateState?.revision) refreshInstalled() }, [updateState?.revision, refreshInstalled])
+  useEffect(() => { if (downgradeState?.revision) refreshInstalled() }, [downgradeState?.revision, refreshInstalled])
   useEffect(() => { if (batchUninstallState?.revision) refreshInstalled() }, [batchUninstallState?.revision, refreshInstalled])
+
+  const reopenTask = useCallback((target: MarketTaskTarget) => {
+    if (target === 'skill-install') {
+      const skillSnap = skillInstaller?.getSnapshot()
+      const skillItem = skillSnap && skillSnap.phase !== 'idle' ? skillSnap.item : null
+      if (skillItem !== null) {
+        setPage('skills')
+        setOpenSkillItem(skillItem)
+      }
+      return
+    }
+    if (target === 'direct-install') {
+      const snap = directInstaller?.getSnapshot()
+      if (!snap || snap.phase === 'idle' || snap.origin === 'manual') return
+      setPage('plugins')
+      setOverlay({ kind: 'direct-install', item: lastDirectItemRef.current })
+      return
+    }
+    if (target === 'manual-install') {
+      const snap = directInstaller?.getSnapshot()
+      if (!snap || snap.phase === 'idle' || snap.origin !== 'manual') return
+      setPage('plugins')
+      setOverlay({ kind: 'manual-install' })
+      return
+    }
+    if (target === 'update') {
+      const snap = pluginUpdater?.getSnapshot()
+      if (!snap || snap.phase === 'idle') return
+    } else if (target === 'downgrade') {
+      const snap = pluginDowngrader?.getSnapshot()
+      if (!snap || snap.phase === 'idle') return
+    } else if (target === 'batch-update') {
+      const snap = pluginUpdater?.getSnapshot()
+      if (!snap || snap.batch.phase === 'idle') return
+    } else if (target === 'batch-uninstall') {
+      const snap = batchUninstaller?.getSnapshot()
+      if (!snap || snap.phase === 'idle') return
+    }
+    setPage('plugins')
+    setOverlay({ kind: target })
+  }, [skillInstaller, directInstaller, pluginUpdater, pluginDowngrader, batchUninstaller])
+
+  useEffect(() => subscribeTaskFocus?.(reopenTask), [subscribeTaskFocus, reopenTask])
+
+  const notifyBackgrounded = useCallback((taskLabel: string, target: MarketTaskTarget) => {
+    const dedupeKey = target === 'manual-install'
+      ? 'direct-install'
+      : target === 'update'
+        ? 'plugin-update'
+        : target === 'downgrade'
+          ? 'plugin-downgrade'
+          : target
+    notifications?.push({
+      tone: 'info',
+      title: t('toast.backgroundedTitle'),
+      detail: t('toast.backgroundedDetail', { task: taskLabel }),
+      action: { label: t('task.viewProgress'), onClick: () => (focusTask ? focusTask(target) : reopenTask(target)) },
+      dedupeKey,
+    })
+  }, [notifications, t, focusTask, reopenTask])
+  const directBusy = directState !== null && ['checking', 'installing', 'cancelling', 'unknown'].includes(directState.phase)
   const application = updateState?.result?.result.application
   const appliedUpdateRevision = updateState?.phase === 'done' && (application === 'applied' || application === 'restart-required')
     ? updateState.revision : 0
   const checkUpdate = pluginUpdater ? (packageName: string) => {
     const snap = pluginUpdater.getSnapshot()
-    if (snap.phase === 'updating' || snap.batch.phase === 'running' || batchUninstallState?.phase === 'running') return
+    if (directBusy || snap.phase === 'updating' || snap.batch.phase === 'running' || downgradeState?.phase === 'downgrading' || batchUninstallState?.phase === 'running') return
     void pluginUpdater.check(packageName)
     setOverlay({ kind: 'update' })
   } : undefined
+  const openDowngrade = pluginDowngrader ? (packageName: string, self?: boolean) => {
+    const snap = pluginDowngrader.getSnapshot()
+    if (directBusy || snap.phase === 'downgrading' || updateState?.phase === 'updating' || updateState?.batch.phase === 'running' || batchUninstallState?.phase === 'running') return
+    const isSelf = self === true || packageName === PACKAGE_NAME || installedPackages.some(pkg => pkg.packageName === packageName && pkg.self)
+    void pluginDowngrader.open(packageName, { self: isSelf })
+    setOverlay({ kind: 'downgrade' })
+  } : undefined
   const openBatchUpdate = pluginUpdater ? () => {
-    if (pluginUpdater.getSnapshot().phase === 'updating' || batchUninstallState?.phase === 'running') return
+    if (directBusy || pluginUpdater.getSnapshot().phase === 'updating' || downgradeState?.phase === 'downgrading' || batchUninstallState?.phase === 'running') return
     setOverlay({ kind: 'batch-update' })
   } : undefined
   const openBatchUninstall = batchUninstaller ? () => {
-    if (updateState?.phase === 'updating' || updateState?.batch.phase === 'running' || batchUninstaller.getSnapshot().phase === 'running') return
+    if (directBusy || updateState?.phase === 'updating' || updateState?.batch.phase === 'running' || downgradeState?.phase === 'downgrading' || batchUninstaller.getSnapshot().phase === 'running') return
     setOverlay({ kind: 'batch-uninstall' })
   } : undefined
   const probeUpdates = useCallback((packageNames: readonly string[]) => {
@@ -2627,10 +2794,12 @@ export function MarketSection({
   // One review hand-off at a time: two cards clicked back to back must not
   // open two sessions and stage two drafts.
   const aiDraftBusy = Object.values(cards).some(card => card.status === 'busy' || card.status === 'picking')
-  const installBusy = updateState?.phase === 'updating'
+  const directReviewBusy = updateState?.phase === 'updating'
     || updateState?.batch.phase === 'running'
+    || downgradeState?.phase === 'downgrading'
     || batchUninstallState?.phase === 'running'
     || aiDraftBusy
+  const installBusy = directBusy || directReviewBusy
 
   const report = (fullName: string, next: CardState): void => {
     cardsRef.current = { ...cardsRef.current, [fullName]: next }
@@ -2656,6 +2825,12 @@ export function MarketSection({
         : await install(prompt)
       if (outcome.ok) {
         report(cardKey, { status: 'staged' })
+        notifications?.push({
+          tone: 'success',
+          title: t('toast.draftStagedTitle'),
+          detail: t('toast.draftStagedDetail'),
+          dedupeKey: 'ai-draft',
+        })
         close()
         return true
       }
@@ -2815,35 +2990,199 @@ export function MarketSection({
         </div>
       </div>
       <p className="dsh_market_subtitle">{t('intro.slogan')}</p>
-      {updateState && updateState.phase !== 'idle' && !updateOpen && (
-        <button type="button" className="dsh_market_headerAction" onClick={() => setOverlay({ kind: 'update' })}>
-          {t('update.resume')} · {updateState.packageName}
-        </button>
-      )}
-      {updateState && updateState.batch.phase !== 'idle' && !batchUpdateOpen && (
-        <button type="button" className="dsh_market_headerAction" onClick={() => setOverlay({ kind: 'batch-update' })}>
-          {t('batchUpdate.resume')}
-        </button>
-      )}
-      {batchUninstallState && batchUninstallState.phase !== 'idle' && !batchUninstallOpen && (
-        <button type="button" className="dsh_market_headerAction" onClick={() => setOverlay({ kind: 'batch-uninstall' })}>
-          {t('batchUninstall.resume')}
-        </button>
-      )}
-      {directInstaller && <DirectInstallPanel item={directItem} installer={directInstaller} ownedIndex={ownedIndex} dshVersion={snapshot.dshVersion} t={t}
-        onClose={closeInstallPanel} onInstalled={refreshInstalled}
+      {(() => {
+        interface BgChip {
+          readonly key: string
+          readonly label: string
+          readonly tone: 'running' | 'done' | 'warn' | 'error'
+          readonly onOpen: () => void
+          readonly onDismiss?: () => void
+        }
+        const chips: BgChip[] = []
+
+        if (directState && directState.phase !== 'idle') {
+          const isManual = directState.origin === 'manual'
+          const isModalOpen = isManual ? overlay.kind === 'manual-install' : overlay.kind === 'direct-install'
+          const suppressFormInspectError = isManual && !directState.manualTitle && directState.phase === 'failed' && directState.inspectError !== undefined
+          if (!isModalOpen && !suppressFormInspectError) {
+            const name = directState.manualTitle || shortName(directState.spec) || directState.spec || t('direct.title')
+            const runningDirect = ['checking', 'installing', 'cancelling'].includes(directState.phase)
+            if (runningDirect) {
+              const qTotal = directState.queue.length
+              const qDone = directState.queue.filter(e => e.phase !== 'idle').length
+              const label = qTotal > 1
+                ? t('task.bg.directRunningQueue', { name, current: String(Math.max(1, qDone)), total: String(qTotal) })
+                : t('task.bg.directRunning', { name })
+              chips.push({
+                key: 'direct',
+                label,
+                tone: 'running',
+                onOpen: () => reopenTask(isManual ? 'manual-install' : 'direct-install'),
+              })
+            } else {
+              const okDone = directState.phase === 'done' && directState.application !== 'restart-required' && directState.application !== 'cancelled'
+              const tone = okDone ? 'done' : directState.phase === 'failed' ? 'error' : 'warn'
+              const canClear = directState.phase !== 'unknown' || !directState.recovering
+              chips.push({
+                key: 'direct',
+                label: t(okDone ? 'task.bg.directDone' : 'task.bg.directAttention', { name }),
+                tone,
+                onOpen: () => reopenTask(isManual ? 'manual-install' : 'direct-install'),
+                ...(canClear ? { onDismiss: () => directInstaller?.reset() } : {}),
+              })
+            }
+          }
+        }
+
+        if (updateState && updateState.phase !== 'idle' && !updateOpen) {
+          const name = shortName(updateState.packageName) || updateState.packageName
+          const running = updateState.phase === 'updating'
+          const okDone = updateState.phase === 'done'
+            && updateState.result !== undefined
+            && !isBundleInUse(updateState.result)
+            && updateState.result.result.application === 'applied'
+          const tone = running ? 'running' : okDone ? 'done' : (updateState.phase === 'error' || updateState.result?.result.application === 'failed') ? 'error' : 'warn'
+          chips.push({
+            key: 'update',
+            label: t(running ? 'task.bg.updateRunning' : okDone ? 'task.bg.updateDone' : 'task.bg.updateAttention', { name }),
+            tone,
+            onOpen: () => reopenTask('update'),
+            ...(!running ? { onDismiss: () => pluginUpdater?.close() } : {}),
+          })
+        }
+
+        if (downgradeState && downgradeState.phase !== 'idle' && !downgradeOpen) {
+          const name = shortName(downgradeState.packageName) || downgradeState.packageName
+          const running = downgradeState.phase === 'downgrading'
+          const okDone = downgradeState.phase === 'done'
+            && downgradeState.result !== undefined
+            && !isBundleInUse(downgradeState.result)
+            && downgradeState.result.result.application === 'applied'
+          const tone = running ? 'running' : okDone ? 'done' : (downgradeState.phase === 'error' || downgradeState.result?.result.application === 'failed') ? 'error' : 'warn'
+          chips.push({
+            key: 'downgrade',
+            label: t(running ? 'task.bg.downgradeRunning' : okDone ? 'task.bg.downgradeDone' : 'task.bg.downgradeAttention', { name }),
+            tone,
+            onOpen: () => reopenTask('downgrade'),
+            ...(!running ? { onDismiss: () => pluginDowngrader?.close() } : {}),
+          })
+        }
+
+        if (updateState && updateState.batch.phase !== 'idle' && !batchUpdateOpen) {
+          const items = updateState.batch.items
+          const running = updateState.batch.phase === 'running'
+          const doneCount = items.filter(item => item.status !== 'pending' && item.status !== 'running').length
+          const succeeded = items.filter(item => item.status === 'applied' || item.status === 'restart-required').length
+          const failed = items.filter(item => item.status === 'failed' || item.status === 'unknown' || item.status === 'overridden' || item.status === 'cancelled').length
+          const tone = running ? 'running' : (failed > 0 && succeeded === 0) ? 'error' : failed > 0 ? 'warn' : 'done'
+          chips.push({
+            key: 'batch-update',
+            label: running
+              ? t('task.bg.batchUpdateRunning', { done: String(doneCount), total: String(items.length) })
+              : t('task.bg.batchUpdateDone', { succeeded: String(succeeded), total: String(items.length) }),
+            tone,
+            onOpen: () => reopenTask('batch-update'),
+            ...(!running ? { onDismiss: () => pluginUpdater?.resetBatch() } : {}),
+          })
+        }
+
+        if (batchUninstallState && batchUninstallState.phase !== 'idle' && !batchUninstallOpen) {
+          const items = batchUninstallState.items
+          const running = batchUninstallState.phase === 'running'
+          const doneCount = items.filter(item => item.status !== 'pending' && item.status !== 'running').length
+          const succeeded = items.filter(item => isBatchUninstallSuccess(item.status)).length
+          const failed = items.filter(item => item.status === 'failed').length
+          const tone = running ? 'running' : (failed > 0 && succeeded === 0) ? 'error' : failed > 0 ? 'warn' : 'done'
+          chips.push({
+            key: 'batch-uninstall',
+            label: running
+              ? t('task.bg.batchUninstallRunning', { done: String(doneCount), total: String(items.length) })
+              : t('task.bg.batchUninstallDone', { succeeded: String(succeeded), total: String(items.length) }),
+            tone,
+            onOpen: () => reopenTask('batch-uninstall'),
+            ...(!running ? { onDismiss: () => batchUninstaller?.reset() } : {}),
+          })
+        }
+
+        if (skillInstallState && skillInstallState.item !== null && skillInstallState.phase !== 'idle' && openSkillItem?.id !== skillInstallState.item.id) {
+          const name = skillInstallState.item.name
+          const running = skillInstallState.phase === 'installing'
+          const okDone = skillInstallState.phase === 'done'
+          const tone = running ? 'running' : okDone ? 'done' : skillInstallState.phase === 'exists' ? 'warn' : 'error'
+          chips.push({
+            key: 'skill-install',
+            label: t(running ? 'task.bg.skillRunning' : okDone ? 'task.bg.skillDone' : 'task.bg.skillAttention', { name }),
+            tone,
+            onOpen: () => reopenTask('skill-install'),
+            ...(!running ? { onDismiss: () => skillInstaller?.reset() } : {}),
+          })
+        }
+
+        if (chips.length === 0) return null
+        return (
+          <div className="dsh_market_bgTaskBar" role="region" aria-label={t('task.viewProgress')}>
+            {chips.map(chip => (
+              <div key={chip.key} className="dsh_market_bgTaskChipGroup" data-tone={chip.tone}>
+                <button type="button" className="dsh_market_bgTaskChip" onClick={chip.onOpen}>
+                  <span className="dsh_market_bgTaskDot" aria-hidden="true" />
+                  <span>{chip.label}</span>
+                </button>
+                {chip.onDismiss && (
+                  <button
+                    type="button"
+                    className="dsh_market_bgTaskDismiss"
+                    aria-label={t('direct.close')}
+                    onClick={chip.onDismiss}
+                  >
+                    <IconCloseOutlineRegular size={12} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )
+      })()}
+      {directInstaller && <DirectInstallPanel open={overlay.kind === 'direct-install'} item={directItem} installer={directInstaller} ownedIndex={ownedIndex} dshVersion={snapshot.dshVersion} t={t}
+        onClose={closeInstallPanel}
+        onBackground={() => {
+          const label = directItem?.name || directState?.manualTitle || shortName(directState?.spec ?? '') || t('direct.title')
+          setOverlay(current => (current.kind === 'direct-install' ? { kind: 'none' } : current))
+          notifyBackgrounded(label, 'direct-install')
+        }}
+        onInstalled={refreshInstalled}
         onReview={reviewInstalled} onAgentInstall={directItem ? () => agentInstall(directItem) : undefined}
-        reviewBusy={installBusy} reviewAvailable={snapshot.profile !== null}
+        reviewBusy={directReviewBusy} reviewAvailable={snapshot.profile !== null}
         reviewMessage={reviewResult?.status === 'error' || reviewResult?.status === 'needs-workspace' ? reviewResult.message : ''} />}
       {directInstaller && <ManualInstallPanel open={overlay.kind === 'manual-install'} installer={directInstaller} dshVersion={snapshot.dshVersion} t={t}
         onClose={closeManualPanel}
+        onBackground={() => {
+          const label = directState?.manualTitle || shortName(directState?.spec ?? '') || t('manual.title')
+          setOverlay(current => (current.kind === 'manual-install' ? { kind: 'none' } : current))
+          notifyBackgrounded(label, 'manual-install')
+        }}
         onInstalled={handleManualInstalled}
-        onReview={reviewInstalled} reviewBusy={installBusy} reviewAvailable={snapshot.profile !== null}
+        onReview={reviewInstalled} reviewBusy={directReviewBusy} reviewAvailable={snapshot.profile !== null}
         reviewMessage={reviewResult?.status === 'error' || reviewResult?.status === 'needs-workspace' ? reviewResult.message : ''} />}
-      {pluginUpdater && updateState && <PluginUpdatePanel open={updateOpen} state={updateState} updater={pluginUpdater} includePrerelease={snapshot.value.includePrereleaseUpdates} t={t}
-        onClose={() => setOverlay(current => (current.kind === 'update' ? { kind: 'none' } : current))} />}
+      {pluginUpdater && updateState && <PluginUpdatePanel open={updateOpen} state={updateState} updater={pluginUpdater} includePrerelease={snapshot.value.includePrereleaseUpdates}
+        onOpenDowngrade={openDowngrade ? (pkg => openDowngrade(pkg)) : undefined} t={t}
+        onClose={() => setOverlay(current => (current.kind === 'update' ? { kind: 'none' } : current))}
+        onBackground={() => {
+          setOverlay(current => (current.kind === 'update' ? { kind: 'none' } : current))
+          notifyBackgrounded(shortName(updateState.packageName) || updateState.packageName, 'update')
+        }} />}
+      {pluginDowngrader && downgradeState && <PluginDowngradePanel open={downgradeOpen} state={downgradeState} downgrader={pluginDowngrader} includePrerelease={snapshot.value.includePrereleaseUpdates}
+        onCheckUpdate={checkUpdate} t={t}
+        onClose={() => setOverlay(current => (current.kind === 'downgrade' ? { kind: 'none' } : current))}
+        onBackground={() => {
+          setOverlay(current => (current.kind === 'downgrade' ? { kind: 'none' } : current))
+          notifyBackgrounded(shortName(downgradeState.packageName) || downgradeState.packageName, 'downgrade')
+        }} />}
       {pluginUpdater && updateState && <BatchUpdatePanel open={batchUpdateOpen} state={updateState} updater={pluginUpdater} includePrerelease={snapshot.value.includePrereleaseUpdates} busy={installBusy} t={t}
-        onClose={() => setOverlay(current => (current.kind === 'batch-update' ? { kind: 'none' } : current))} />}
+        onClose={() => setOverlay(current => (current.kind === 'batch-update' ? { kind: 'none' } : current))}
+        onBackground={() => {
+          setOverlay(current => (current.kind === 'batch-update' ? { kind: 'none' } : current))
+          notifyBackgrounded(t('batchUpdate.title'), 'batch-update')
+        }} />}
       {batchUninstaller && batchUninstallState && (
         <BatchUninstallPanel
           open={batchUninstallOpen}
@@ -2853,6 +3192,10 @@ export function MarketSection({
           busy={installBusy}
           t={t}
           onClose={() => setOverlay(current => (current.kind === 'batch-uninstall' ? { kind: 'none' } : current))}
+          onBackground={() => {
+            setOverlay(current => (current.kind === 'batch-uninstall' ? { kind: 'none' } : current))
+            notifyBackgrounded(t('batchUninstall.title'), 'batch-uninstall')
+          }}
         />
       )}
       <ShareSinglePluginPanel
@@ -2860,6 +3203,7 @@ export function MarketSection({
         plugin={overlay.kind === 'share-single' ? overlay.plugin : null}
         english={english}
         t={t}
+        notifications={notifications}
         getShareNickname={getShareNickname}
         onTelemetry={reportShareCard}
         onClose={() => setOverlay(current => (current.kind === 'share-single' ? { kind: 'none' } : current))}
@@ -2998,6 +3342,7 @@ export function MarketSection({
           installedRevision={installedRevision}
           appliedUpdateRevision={appliedUpdateRevision}
           onCheckUpdate={checkUpdate}
+          onOpenDowngrade={openDowngrade ? ((pkg, self) => openDowngrade(pkg, self)) : undefined}
           onOpenBatchUpdate={showBatchUpdateEntry ? undefined : openBatchUpdate}
           onOpenBatchUninstall={openBatchUninstall}
           shareOpen={overlay.kind === 'share'}
@@ -3005,11 +3350,21 @@ export function MarketSection({
           onSharePlugin={(plugin) => setOverlay({ kind: 'share-single', plugin })}
           onShareTelemetry={reportShareCard}
           getShareNickname={getShareNickname}
+          notifications={notifications}
           availableUpdates={updateState?.available}
           ignoredUpdates={updateState?.ignored}
-          onIgnoreUpdateVersion={pluginUpdater ? (pkg, ver) => pluginUpdater.ignoreVersion(pkg, ver) : undefined}
-          onIgnoreAllUpdates={pluginUpdater ? pkg => pluginUpdater.ignoreAllUpdates(pkg) : undefined}
-          onUnignoreUpdates={pluginUpdater ? pkg => pluginUpdater.unignore(pkg) : undefined}
+          onIgnoreUpdateVersion={pluginUpdater ? (pkg, ver) => {
+            pluginUpdater.ignoreVersion(pkg, ver)
+            notifications?.push({ tone: 'info', title: t('toast.updateIgnoredTitle'), detail: `${shortName(pkg)} v${ver}`, dedupeKey: `ignore:${pkg}` })
+          } : undefined}
+          onIgnoreAllUpdates={pluginUpdater ? pkg => {
+            pluginUpdater.ignoreAllUpdates(pkg)
+            notifications?.push({ tone: 'info', title: t('toast.updateIgnoredTitle'), detail: shortName(pkg), dedupeKey: `ignore:${pkg}` })
+          } : undefined}
+          onUnignoreUpdates={pluginUpdater ? pkg => {
+            pluginUpdater.unignore(pkg)
+            notifications?.push({ tone: 'info', title: t('toast.updateRestoredTitle'), detail: shortName(pkg), dedupeKey: `ignore:${pkg}` })
+          } : undefined}
           onPackageUninstalled={pluginUpdater ? pkg => pluginUpdater.clearPackageState(pkg) : undefined}
           onInstalledPackagesChange={setInstalledPackages}
           onProbeUpdates={probeUpdates}
@@ -3047,6 +3402,7 @@ export function MarketSection({
             listSkills={listSkills}
             skillsSession={skillsSession}
             installFeaturedSkill={installFeaturedSkill}
+            skillInstaller={skillInstaller}
             deleteInstalledSkill={deleteInstalledSkill}
             pickProjectDir={directoryBrowser ? () => directoryBrowser.pick(tabsId) : undefined}
             canOpenFolder={canOpenFolder}
@@ -3058,6 +3414,13 @@ export function MarketSection({
             aiInstallFeedback={aiSkillFeedbackId !== null && (aiPickCard?.status === 'error' || aiPickCard?.status === 'needs-workspace')
               ? { skillId: aiSkillFeedbackId, status: aiPickCard.status, message: aiPickCard.message }
               : null}
+            openSkillItem={openSkillItem}
+            onOpenSkillItemChange={handleSelectSkillItem}
+            onBackgroundSkillInstall={() => {
+              const name = skillInstaller?.getSnapshot().item?.name ?? lastSkillItemRef.current?.name ?? t('tab.skills')
+              setOpenSkillItem(null)
+              notifyBackgrounded(name, 'skill-install')
+            }}
           />
         </div>
       )}
@@ -3072,6 +3435,7 @@ export function MarketSection({
             t={t}
             controller={mcp}
             pluginVersion={snapshot.version}
+            notifications={notifications}
             onBrowsePlugins={() => { setPage('plugins') }}
             onRegisterRefresh={onRegisterMcpRefresh}
             onRegisterToolbarActions={onRegisterMcpToolbar}
@@ -3092,6 +3456,7 @@ export function MarketSection({
             loadCatalog={loadCatalog}
             peekCatalog={peekCatalog}
             onRegisterRefresh={onRegisterEcosystemRefresh}
+            onEcosystemClick={reportEcosystemClick}
           />
         </div>
       )}
@@ -3107,6 +3472,7 @@ export function MarketSection({
             settings={snapshot.value}
             settingsReady={snapshot.settingsReady}
             telemetrySuppressedByEnv={snapshot.telemetrySuppressedByEnv === true}
+            notifications={notifications}
             updateSettings={updateSettings}
             onTryAssistant={tryAiAssistant}
             tryBusy={installBusy}
@@ -3115,7 +3481,7 @@ export function MarketSection({
           />
         </div>
       )}
-      {directoryBrowser && <DirectoryBrowserPanel controller={directoryBrowser} ownerId={tabsId} t={t} />}
+      {directoryBrowser && <DirectoryBrowserPanel controller={directoryBrowser} ownerId={tabsId} notifications={notifications} t={t} />}
       <BackToTop root={searchDock.root} page={page} label={t('backToTop')} unifiedScroll={searchDock.unifiedScroll} />
     </div>
   )

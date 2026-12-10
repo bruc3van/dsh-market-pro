@@ -94,6 +94,11 @@ export const TYPERT_MANIFEST: TypertContribution = {
             name: 'reportTelemetry',
             signature: 'reportTelemetry(event: TelemetryClientEvent): { ok: boolean }',
           },
+          {
+            kind: 'method',
+            name: 'listRecentNpmVersions',
+            signature: 'listRecentNpmVersions(packageName: string, signal: AbortSignal): Promise<RecentNpmVersionsResult>',
+          },
         ],
         types: [],
       },

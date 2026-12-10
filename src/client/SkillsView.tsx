@@ -3,7 +3,9 @@ import { MarketSelector } from './InstallModeSelector.tsx'
 import { MarketButton } from './MarketButton.tsx'
 import { PluginLogo } from './PluginLogo.tsx'
 import { MarketDescription } from './MarketDescription.tsx'
-import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
+import { useBusyModalGuard } from './modalGuard.ts'
+import type { SkillInstaller } from './skillInstaller.ts'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   DeleteInstalledSkillRequest,
@@ -125,6 +127,7 @@ export function SkillsView({
   listSkills,
   skillsSession,
   installFeaturedSkill,
+  skillInstaller,
   deleteInstalledSkill,
   pickProjectDir,
   canOpenFolder,
@@ -135,11 +138,15 @@ export function SkillsView({
   onAskAiInstall,
   aiInstallBusy = false,
   aiInstallFeedback = null,
+  openSkillItem,
+  onOpenSkillItemChange,
+  onBackgroundSkillInstall,
 }: SkillsActions & {
   t: MarketLocale
   project?: boolean
   pluginVersion?: string
   installFeaturedSkill?: (request: InstallFeaturedSkillRequest, signal?: AbortSignal) => Promise<InstallFeaturedSkillResult>
+  skillInstaller?: SkillInstaller
   pickProjectDir?: () => Promise<string | null>
   onRegisterRefresh?: (action: HeaderRefreshAction | null) => void
   onAskAiInstall?: (
@@ -148,6 +155,9 @@ export function SkillsView({
   ) => Promise<boolean>
   aiInstallBusy?: boolean
   aiInstallFeedback?: SkillAiInstallFeedback | null
+  openSkillItem?: FeaturedSkill | null
+  onOpenSkillItemChange?: (item: FeaturedSkill | null) => void
+  onBackgroundSkillInstall?: () => void
 }): ReactElement {
   const [subTab, setSubTab] = useState<SkillsSubTab>(project ? 'installed' : 'featured')
   const [featuredQuery, setFeaturedQuery] = useState('')
@@ -155,7 +165,18 @@ export function SkillsView({
   const [featuredOrigin, setFeaturedOrigin] = useState<FeaturedSkillOriginFilter>('all')
   const [featuredPage, setFeaturedPage] = useState(0)
   const resultsRef = useRef<HTMLDivElement>(null)
-  const [selectedFeatured, setSelectedFeatured] = useState<FeaturedSkill | null>(null)
+  const [localSelectedFeatured, setLocalSelectedFeatured] = useState<FeaturedSkill | null>(null)
+  const selectedFeatured = openSkillItem !== undefined ? openSkillItem : localSelectedFeatured
+  const setSelectedFeatured = onOpenSkillItemChange ?? setLocalSelectedFeatured
+  const skillInstallState = useSyncExternalStore(
+    skillInstaller?.subscribe ?? (() => () => {}),
+    skillInstaller?.getSnapshot ?? (() => null),
+  )
+  useEffect(() => {
+    if (skillInstallState && skillInstallState.revision > 0) {
+      setRefresh(value => value + 1)
+    }
+  }, [skillInstallState?.revision])
   const [state, setState] = useState<SkillsState>({ status: 'loading' })
   const [refreshedAt, setRefreshedAt] = useState('')
   const [query, setQuery] = useState('')
@@ -592,7 +613,9 @@ export function SkillsView({
           folderAvailable={folderAvailable}
           aiInstallBusy={aiInstallBusy}
           aiInstallFeedback={aiInstallFeedback}
+          skillInstaller={skillInstaller}
           onClose={() => setSelectedFeatured(null)}
+          onBackground={onBackgroundSkillInstall}
           onViewInstalled={viewInstalledSkill}
           onInstalled={retry}
           onOpenFolder={openSkillFolder}
@@ -743,8 +766,13 @@ function SkillDeleteModal({ t, skill, deleting, error, onConfirm, onClose }: {
   onConfirm: () => void
   onClose: () => void
 }): ReactElement {
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(deleting)
   const handleClose = () => {
-    if (!deleting) onClose()
+    if (deleting) {
+      notifyBlockedClose()
+      return
+    }
+    onClose()
   }
   const title = t('skills.deleteModal.title')
   return (
@@ -791,6 +819,12 @@ function SkillDeleteModal({ t, skill, deleting, error, onConfirm, onClose }: {
         {error && (
           <p className="dsh_market_status" data-error="true" role="alert">
             {error}
+          </p>
+        )}
+
+        {guardHintVisible && (
+          <p className="dsh_market_modalGuardHint" role="status">
+            {t('modal.busyGuard')}
           </p>
         )}
 
@@ -887,7 +921,9 @@ function FeaturedSkillModal({
   folderAvailable,
   aiInstallBusy,
   aiInstallFeedback,
+  skillInstaller,
   onClose,
+  onBackground,
   onViewInstalled,
   onInstalled,
   onOpenFolder,
@@ -902,7 +938,9 @@ function FeaturedSkillModal({
   folderAvailable: boolean
   aiInstallBusy: boolean
   aiInstallFeedback: SkillAiInstallFeedback | null
+  skillInstaller?: SkillInstaller
   onClose: () => void
+  onBackground?: () => void
   onViewInstalled: (name: string) => void
   onInstalled: () => void
   onOpenFolder: (path: string) => Promise<void>
@@ -915,40 +953,85 @@ function FeaturedSkillModal({
 }): ReactElement {
   const isZh = t('lang') === 'zh'
   const scopeRadioName = useId()
-  const [scope, setScope] = useState<FeaturedSkillInstallScope>('user-dsh')
-  const [projectDir, setProjectDir] = useState(defaultProjectDir)
+  const sharedState = useSyncExternalStore(
+    skillInstaller?.subscribe ?? (() => () => {}),
+    skillInstaller?.getSnapshot ?? (() => null),
+  )
+  const isSharedForItem = sharedState !== null && sharedState.item?.id === item.id && sharedState.phase !== 'idle'
+  const otherSkillInstalling = sharedState !== null && sharedState.phase === 'installing' && sharedState.item?.id !== item.id
+  const [scope, setScope] = useState<FeaturedSkillInstallScope>(() => (
+    isSharedForItem ? sharedState.scope : 'user-dsh'
+  ))
+  const [projectDir, setProjectDir] = useState(() => (
+    isSharedForItem && sharedState.projectDir !== '' ? sharedState.projectDir : defaultProjectDir
+  ))
   const projectDirDirtyRef = useRef(false)
   const [targetAction, setTargetAction] = useState<'idle' | 'picking' | 'asking'>('idle')
-  const [installState, setInstallState] = useState<DirectSkillInstallState>({ status: 'idle' })
+  const [localInstallState, setLocalInstallState] = useState<DirectSkillInstallState>({ status: 'idle' })
+  const [localValidationError, setLocalValidationError] = useState('')
   const abortRef = useRef<AbortController | null>(null)
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
-      abortRef.current?.abort()
+      // Local fallback only; root-owned skillInstaller intentionally survives modal unmount.
+      if (skillInstaller === undefined) abortRef.current?.abort()
     }
-  }, [])
+  }, [skillInstaller])
   useEffect(() => {
     if (!projectDirDirtyRef.current && projectDir === '' && defaultProjectDir.trim() !== '') {
       setProjectDir(defaultProjectDir)
     }
   }, [defaultProjectDir, projectDir])
 
+  const installState: DirectSkillInstallState = isSharedForItem
+    ? sharedState.phase === 'installing'
+      ? { status: 'installing' }
+      : sharedState.phase === 'done' && sharedState.result !== undefined
+        ? { status: 'done', result: sharedState.result }
+        : sharedState.phase === 'exists'
+          ? { status: 'exists', targetPath: sharedState.targetPath ?? '' }
+          : {
+              status: 'error',
+              message: sharedState.result !== undefined
+                ? skillInstallErrorText(t, sharedState.result)
+                : sharedState.cancelled
+                  ? t('skills.featured.installError.cancelled')
+                  : t('skills.featured.installFailed', { reason: sharedState.message || 'unknown error' }),
+            }
+    : localValidationError !== ''
+      ? { status: 'error', message: localValidationError }
+      : localInstallState
+
   const installing = installState.status === 'installing'
   const asking = targetAction === 'asking'
   const busy = installing || targetAction !== 'idle'
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(busy)
   const installsCompact = formatSkillInstalls(item.installs)
 
   const handleClose = () => {
-    if (busy) return
+    if (busy) {
+      notifyBlockedClose()
+      return
+    }
+    if (isSharedForItem) skillInstaller?.reset()
     onClose()
+  }
+
+  const clearNonRunningResult = () => {
+    setLocalValidationError('')
+    if (isSharedForItem && sharedState.phase !== 'installing') {
+      skillInstaller?.reset()
+    } else {
+      setLocalInstallState(current => (current.status === 'exists' || current.status === 'error' ? { status: 'idle' } : current))
+    }
   }
 
   const changeScope = (next: FeaturedSkillInstallScope) => {
     if (busy) return
     setScope(next)
-    setInstallState(current => (current.status === 'exists' || current.status === 'error' ? { status: 'idle' } : current))
+    clearNonRunningResult()
   }
 
   const pickProjectFolder = async () => {
@@ -959,26 +1042,39 @@ function FeaturedSkillModal({
       if (!mounted.current || picked === null || picked.trim() === '') return
       projectDirDirtyRef.current = true
       setProjectDir(picked.trim())
-      setInstallState(current => (current.status === 'exists' || current.status === 'error' ? { status: 'idle' } : current))
+      clearNonRunningResult()
     } catch (error) {
-      if (mounted.current) setInstallState({
-        status: 'error',
-        message: t('skills.featured.projectDirPickFailed', { reason: error instanceof Error ? error.message : String(error) }),
-      })
+      if (mounted.current) {
+        clearNonRunningResult()
+        setLocalInstallState({
+          status: 'error',
+          message: t('skills.featured.projectDirPickFailed', { reason: error instanceof Error ? error.message : String(error) }),
+        })
+      }
     } finally {
       if (mounted.current) setTargetAction('idle')
     }
   }
 
   const runDirectInstall = async (overwrite: boolean) => {
-    if (!onDirectInstall || busy || abortRef.current !== null) return
+    if (busy || otherSkillInstalling) return
     if (scope === 'project-dsh' && projectDir.trim() === '') {
-      setInstallState({ status: 'error', message: t('skills.featured.projectDirRequired') })
+      setLocalValidationError(t('skills.featured.projectDirRequired'))
       return
     }
+    setLocalValidationError('')
+    if (skillInstaller !== undefined) {
+      void skillInstaller.start(item, {
+        scope,
+        ...(scope === 'project-dsh' ? { projectDir: projectDir.trim() } : {}),
+        ...(overwrite ? { overwrite: true } : {}),
+      })
+      return
+    }
+    if (!onDirectInstall || abortRef.current !== null) return
     const controller = new AbortController()
     abortRef.current = controller
-    setInstallState({ status: 'installing' })
+    setLocalInstallState({ status: 'installing' })
     try {
       const result = await onDirectInstall({
         id: item.id,
@@ -988,16 +1084,16 @@ function FeaturedSkillModal({
       }, controller.signal)
       if (!mounted.current) return
       if (result.ok) {
-        setInstallState({ status: 'done', result })
+        setLocalInstallState({ status: 'done', result })
         onInstalled()
       } else if (result.code === 'already-exists') {
-        setInstallState({ status: 'exists', targetPath: result.targetPath })
+        setLocalInstallState({ status: 'exists', targetPath: result.targetPath })
       } else {
-        setInstallState({ status: 'error', message: skillInstallErrorText(t, result) })
+        setLocalInstallState({ status: 'error', message: skillInstallErrorText(t, result) })
       }
     } catch (error) {
       if (!mounted.current) return
-      setInstallState({
+      setLocalInstallState({
         status: 'error',
         message: controller.signal.aborted
           ? t('skills.featured.installError.cancelled')
@@ -1009,7 +1105,11 @@ function FeaturedSkillModal({
   }
 
   const cancelDirectInstall = () => {
-    abortRef.current?.abort()
+    if (skillInstaller !== undefined) {
+      skillInstaller.cancel()
+    } else {
+      abortRef.current?.abort()
+    }
   }
 
   const askAi = async () => {
@@ -1026,7 +1126,7 @@ function FeaturedSkillModal({
     }
   }
 
-  const canDirectInstall = onDirectInstall !== undefined
+  const canDirectInstall = skillInstaller !== undefined || onDirectInstall !== undefined
   const scopeOptions: readonly {
     readonly value: FeaturedSkillInstallScope
     readonly title: string
@@ -1145,7 +1245,7 @@ function FeaturedSkillModal({
                         onChange={event => {
                           projectDirDirtyRef.current = true
                           setProjectDir(event.target.value)
-                          setInstallState(current => (current.status === 'exists' || current.status === 'error' ? { status: 'idle' } : current))
+                          clearNonRunningResult()
                         }}
                       />
                       {onPickProjectDir && (
@@ -1202,6 +1302,12 @@ function FeaturedSkillModal({
           </>
         )}
 
+        {guardHintVisible && (
+          <p className="dsh_market_modalGuardHint" role="status">
+            {t(installing && onBackground ? 'modal.busyGuardBackground' : 'modal.busyGuard')}
+          </p>
+        )}
+
         <div className="dsh_market_installFooter dsh_market_skillModalFooter">
           {installState.status === 'done' ? (
             <>
@@ -1215,10 +1321,10 @@ function FeaturedSkillModal({
                 </MarketButton>
               ) : <span />}
               <div className="dsh_market_skillModalFooterRight">
-                <MarketButton size="md" intent="secondary" onClick={() => onViewInstalled(item.name)}>
+                <MarketButton size="md" intent="secondary" onClick={() => { if (isSharedForItem) skillInstaller?.reset(); onViewInstalled(item.name) }}>
                   {t('skills.featured.viewInstalled')}
                 </MarketButton>
-                <MarketButton size="md" intent="primary" onClick={onClose}>
+                <MarketButton size="md" intent="primary" onClick={handleClose}>
                   {t('skills.featured.done')}
                 </MarketButton>
               </div>
@@ -1230,6 +1336,11 @@ function FeaturedSkillModal({
                 <MarketButton size="md" intent="secondary" onClick={cancelDirectInstall}>
                   {t('skills.featured.cancel')}
                 </MarketButton>
+                {onBackground && (
+                  <MarketButton size="md" intent="primary" onClick={onBackground}>
+                    {t('task.runInBackground')}
+                  </MarketButton>
+                )}
               </div>
             </>
           ) : (
@@ -1243,14 +1354,14 @@ function FeaturedSkillModal({
                 <MarketButton size="md" intent="secondary" disabled={busy} onClick={handleClose}>{t('skills.featured.close')}</MarketButton>
                 {canDirectInstall ? (
                   installState.status === 'exists' ? (
-                    <MarketButton size="md" intent="primary" disabled={busy} onClick={() => { void runDirectInstall(true) }}>
+                    <MarketButton size="md" intent="primary" disabled={busy || otherSkillInstalling} onClick={() => { void runDirectInstall(true) }}>
                       {t('skills.featured.overwriteInstall')}
                     </MarketButton>
                   ) : (
                     <MarketButton
                       size="md"
                       intent="primary"
-                      disabled={busy || (scope === 'project-dsh' && projectDir.trim() === '')}
+                      disabled={busy || otherSkillInstalling || (scope === 'project-dsh' && projectDir.trim() === '')}
                       onClick={() => { void runDirectInstall(false) }}
                     >
                       {t('skills.featured.installNow')}

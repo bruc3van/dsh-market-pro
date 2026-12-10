@@ -3,6 +3,8 @@ import { IconCloseOutlineRegular, Modal, Switch } from '@deepseek-ai/dsh-client-
 import type { TelemetryShareCardMode } from '../contract.ts'
 import type { MarketLocale } from './copy.ts'
 import { MarketButton } from './MarketButton.tsx'
+import { useBusyModalGuard } from './modalGuard.ts'
+import type { NotificationCenter } from './notifications.ts'
 import {
   createShareTelemetrySession,
   formatLocalDateText,
@@ -52,6 +54,7 @@ export function ShareCardDialog({
   resolveExportAssets,
   english,
   t,
+  notifications,
   getShareNickname,
   onTelemetry,
   onClose,
@@ -73,6 +76,7 @@ export function ShareCardDialog({
   resolveExportAssets: () => Promise<Omit<ShareCardAssets, 'artwork'>>
   english: boolean
   t: MarketLocale
+  notifications?: NotificationCenter
   getShareNickname?: () => string | undefined
   onTelemetry?: (event: ShareCardTelemetryPayload) => void
   onClose: () => void
@@ -87,6 +91,7 @@ export function ShareCardDialog({
   const [theme, setTheme] = useState<ShareCardTheme>(readStoredShareTheme)
   const [includePrompt, setIncludePrompt] = useState(true)
   const [busy, setBusy] = useState(false)
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(busy)
   const [feedback, setFeedback] = useState<ShareFeedback>({ kind: 'none' })
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
@@ -210,12 +215,15 @@ export function ShareCardDialog({
       await navigator.clipboard.writeText(prompt)
       attempt?.finish(true)
       setFeedback({ kind: 'ok', text: t('share.textCopied') })
+      notifications?.push({ tone: 'success', title: t('toast.copiedTitle'), detail: t('share.textCopied'), dedupeKey: 'share-copy' })
     } catch (error) {
       attempt?.finish(false)
+      const reason = error instanceof Error ? error.message : String(error)
       setFeedback({
         kind: 'error',
-        text: t('share.exportFailed', { reason: error instanceof Error ? error.message : String(error) }),
+        text: t('share.exportFailed', { reason }),
       })
+      notifications?.push({ tone: 'error', title: t('toast.copyFailedTitle'), detail: reason, dedupeKey: 'share-copy' })
     }
   }
 
@@ -226,6 +234,7 @@ export function ShareCardDialog({
     if (typeof ClipboardItem === 'undefined' || typeof navigator?.clipboard?.write !== 'function') {
       telemetrySessionRef.current?.recordShare('copy_image', activeTheme, false, activeMode)
       setFeedback({ kind: 'warn', text: t('share.copyUnsupported') })
+      notifications?.push({ tone: 'warning', title: t('toast.copyFailedTitle'), detail: t('share.copyUnsupported'), dedupeKey: 'share-copy' })
       return
     }
     const attempt = telemetrySessionRef.current?.beginShare('copy_image', activeTheme, activeMode)
@@ -238,15 +247,18 @@ export function ShareCardDialog({
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })])
       attempt?.finish(true)
       setFeedback({ kind: 'ok', text: t('share.imageCopied') })
+      notifications?.push({ tone: 'success', title: t('toast.copiedTitle'), detail: t('share.imageCopied'), dedupeKey: 'share-copy' })
     } catch {
       try {
         const blob = await blobPromise
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         attempt?.finish(true)
         setFeedback({ kind: 'ok', text: t('share.imageCopied') })
+        notifications?.push({ tone: 'success', title: t('toast.copiedTitle'), detail: t('share.imageCopied'), dedupeKey: 'share-copy' })
       } catch {
         attempt?.finish(false)
         setFeedback({ kind: 'warn', text: t('share.copyUnsupported') })
+        notifications?.push({ tone: 'warning', title: t('toast.copyFailedTitle'), detail: t('share.copyUnsupported'), dedupeKey: 'share-copy' })
       }
     } finally {
       setBusy(false)
@@ -254,9 +266,16 @@ export function ShareCardDialog({
   }
 
   const actionsDisabled = loading || doc === null
+  const handleClose = () => {
+    if (busy) {
+      notifyBlockedClose()
+      return
+    }
+    onClose()
+  }
 
   return (
-    <Modal open={open} headless title={modalTitle} onClose={onClose} className="dsh_market_modal dsh_market_modalShare">
+    <Modal open={open} headless title={modalTitle} onClose={handleClose} className="dsh_market_modal dsh_market_modalShare">
       <div className="dsh_market_directPanel dsh_market_shareDialog">
         <div className="dsh_market_directHead">
           <div className="dsh_market_installHeading">
@@ -268,7 +287,8 @@ export function ShareCardDialog({
             type="button"
             className="dsh_market_directClose"
             aria-label={t('direct.close')}
-            onClick={onClose}
+            disabled={busy}
+            onClick={handleClose}
           >
             <IconCloseOutlineRegular size={16} />
           </button>
@@ -325,6 +345,12 @@ export function ShareCardDialog({
             {!loading && doc !== null && <canvas ref={canvasRef} className="dsh_market_shareCanvas" />}
           </div>
         </div>
+
+        {guardHintVisible && (
+          <p className="dsh_market_modalGuardHint" role="status">
+            {t('modal.busyGuard')}
+          </p>
+        )}
 
         <div className="dsh_market_shareFooter">
           {feedback.kind !== 'none' && (

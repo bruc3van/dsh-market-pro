@@ -13,6 +13,7 @@ import {
 } from './batchUninstall.ts'
 import type { MarketLocale } from './copy.ts'
 import { MarketButton } from './MarketButton.tsx'
+import { useBusyModalGuard } from './modalGuard.ts'
 import { shortName } from './owned.ts'
 
 function itemTone(status: BatchUninstallItemStatus): 'ok' | 'warn' | 'error' | 'active' | 'muted' {
@@ -48,7 +49,7 @@ function useItemElapsedSeconds(active: boolean, resetKey: number): number {
 }
 
 /** Three-stage sequential batch uninstaller: confirm selection -> run sequentially -> summary. */
-export function BatchUninstallPanel({ open, state, uninstaller, packages, busy = false, t, onClose }: {
+export function BatchUninstallPanel({ open, state, uninstaller, packages, busy = false, t, onClose, onBackground }: {
   open: boolean
   state: BatchUninstallState
   uninstaller: BatchUninstaller
@@ -56,6 +57,7 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
   busy?: boolean
   t: MarketLocale
   onClose: () => void
+  onBackground?: () => void
 }): ReactElement {
   const candidates = useMemo<readonly BatchUninstallTarget[]>(
     () => orderBatchUninstallTargets(
@@ -100,15 +102,20 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
     && selectableForSelectAll.every(name => selectedSet.has(name))
 
   const running = state.phase === 'running'
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(running)
   const elapsed = useItemElapsedSeconds(running, state.currentIndex)
 
   const close = () => {
     if (running) {
-      onClose()
+      notifyBlockedClose()
       return
     }
     uninstaller.reset()
     onClose()
+  }
+
+  const runInBackground = () => {
+    (onBackground ?? onClose)()
   }
 
   const toggle = (packageName: string) => {
@@ -164,7 +171,7 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
             <span>{t('installed.chip')}</span>
             <h3>{title}</h3>
           </div>
-          <button type="button" className="dsh_market_directClose" aria-label={t('direct.close')} onClick={close}>
+          <button type="button" className="dsh_market_directClose" disabled={running} aria-label={t('direct.close')} onClick={close}>
             <IconCloseOutlineRegular size={16} />
           </button>
         </div>
@@ -286,6 +293,11 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
               </ul>
             </>
           )}
+          {guardHintVisible && (
+            <p className="dsh_market_modalGuardHint" role="status">
+              {t('modal.busyGuardBackground')}
+            </p>
+          )}
         </div>
 
         <div className="dsh_market_updateActions">
@@ -298,14 +310,19 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
             </>
           )}
           {state.phase === 'running' && (
-            <MarketButton
-              size="md"
-              intent="secondary"
-              disabled={state.stopRequested}
-              onClick={() => uninstaller.requestStop()}
-            >
-              {state.stopRequested ? t('batchUninstall.stopping') : t('batchUninstall.stopAfter')}
-            </MarketButton>
+            <>
+              <MarketButton
+                size="md"
+                intent="secondary"
+                disabled={state.stopRequested}
+                onClick={() => uninstaller.requestStop()}
+              >
+                {state.stopRequested ? t('batchUninstall.stopping') : t('batchUninstall.stopAfter')}
+              </MarketButton>
+              <MarketButton size="md" intent="primary" onClick={runInBackground}>
+                {t('task.runInBackground')}
+              </MarketButton>
+            </>
           )}
           {state.phase === 'done' && (
             <>

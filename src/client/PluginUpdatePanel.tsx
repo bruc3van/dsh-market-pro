@@ -1,4 +1,5 @@
 import { MarketButton } from './MarketButton.tsx'
+import { useBusyModalGuard } from './modalGuard.ts'
 import { useId } from 'react'
 import { IconCloseOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { formatUpdateChoiceBlocked } from './compatCopy.ts'
@@ -8,12 +9,20 @@ import { normalizeIgnoredVersion } from './updateIgnore.ts'
 import { pickDefaultUpdateChoice } from '../updateCandidate.ts'
 
 /** Checking is read-only; only the version confirmation invokes updateBundle. */
-export function PluginUpdatePanel({ open, state, updater, includePrerelease = false, t, onClose }: {
-  open: boolean; state: UpdateState; updater: PluginUpdater; includePrerelease?: boolean; t: MarketLocale; onClose: () => void
+export function PluginUpdatePanel({ open, state, updater, includePrerelease = false, onOpenDowngrade, t, onClose, onBackground }: {
+  open: boolean; state: UpdateState; updater: PluginUpdater; includePrerelease?: boolean; onOpenDowngrade?: (packageName: string) => void; t: MarketLocale; onClose: () => void; onBackground?: () => void
 }) {
   const id = useId()
   const updating = state.phase === 'updating'
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(updating)
   const close = () => { if (!updating) { updater.close(); onClose() } }
+  const handleModalClose = () => {
+    if (updating) {
+      notifyBlockedClose()
+      return
+    }
+    close()
+  }
   const selected = state.choices.find(version => version.version === state.selected)
   const recommended = pickDefaultUpdateChoice(state.choices, includePrerelease)?.version
   const result = state.result
@@ -24,7 +33,7 @@ export function PluginUpdatePanel({ open, state, updater, includePrerelease = fa
   const versionAlreadyIgnored = ignoredRule?.mode === 'all'
     || (ignoredRule?.mode === 'version' && targetVersionClean !== '' && ignoredRule.version === targetVersionClean)
   const showIgnoreActions = !updating && state.phase !== 'checking' && state.phase !== 'done' && state.packageName !== ''
-  return <Modal open={open} headless title={`${t('update.title')} · ${state.packageName}`} className="dsh_market_modal" onClose={close}>
+  return <Modal open={open} headless title={`${t('update.title')} · ${state.packageName}`} className="dsh_market_modal" onClose={handleModalClose}>
   <div className="dsh_market_directPanel dsh_market_updateDialog">
     <div className="dsh_market_directHead">
       <div className="dsh_market_installHeading"><span>{t('update.title')}</span><h3>{state.packageName}</h3></div>
@@ -94,6 +103,11 @@ export function PluginUpdatePanel({ open, state, updater, includePrerelease = fa
         </details>
       </>}
       {state.warnings.length > 0 && <p role="alert">{t('update.partial')} {state.warnings.join('\n')}</p>}
+      {guardHintVisible && (
+        <p className="dsh_market_modalGuardHint" role="status">
+          {t(onBackground ? 'modal.busyGuardBackground' : 'modal.busyGuard')}
+        </p>
+      )}
     </div>
     <div className="dsh_market_updateActions">
       {showIgnoreActions && (
@@ -112,7 +126,19 @@ export function PluginUpdatePanel({ open, state, updater, includePrerelease = fa
       )}
       <div className="dsh_market_updatePrimaryActions">
         <MarketButton size="md" intent="secondary" disabled={updating} onClick={close}>{t('direct.close')}</MarketButton>
-        {!updating && state.phase !== 'checking' && <MarketButton size="md" intent="secondary" onClick={() => { void updater.check(state.packageName) }}>{t('update.recheck')}</MarketButton>}
+        {updating && onBackground && (
+          <MarketButton size="md" intent="primary" onClick={onBackground}>{t('task.runInBackground')}</MarketButton>
+        )}
+        {!updating && state.phase === 'ready' && state.kind === 'registry' && onOpenDowngrade && (
+          <MarketButton size="md" intent="quiet" onClick={() => {
+            const target = state.packageName
+            close()
+            onOpenDowngrade(target)
+          }}>
+            {t('downgrade.openFromUpdate')}
+          </MarketButton>
+        )}
+        {!updating && state.phase !== 'checking' && state.packageName !== '' && <MarketButton size="md" intent="secondary" onClick={() => { void updater.check(state.packageName) }}>{t('update.recheck')}</MarketButton>}
         {state.phase === 'ready' && state.selected && <MarketButton size="md" intent="primary" onClick={() => { void updater.confirm() }}>{t('update.action')}</MarketButton>}
       </div>
     </div>

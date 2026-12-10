@@ -651,8 +651,8 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
       const storedRefs: string[] = []
       const original = edit?.name
       const report = (outcome: McpSaveOutcome): McpSaveOutcome => {
+        hosts.onSaveOutcome?.({ draft, original, ok: outcome.ok, message: outcome.ok ? '' : outcome.message })
         if (original === undefined) {
-          hosts.onSaveOutcome?.({ draft, original, ok: outcome.ok, message: outcome.ok ? '' : outcome.message })
           if (!outcome.ok) {
             hosts.onInstallOutcome?.({ draft, ok: false, stage: 'install', message: outcome.message })
           } else if (!draft.enabled || hosts.manager() === undefined) {

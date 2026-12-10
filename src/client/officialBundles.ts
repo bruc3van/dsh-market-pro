@@ -263,8 +263,14 @@ function changeFailureText(result: HostBundleChangeResult): string {
  * bundles directly via `remote.pluginManager`, staying in lockstep with DSH's
  * built-in Plugins view through `plugin-manager/changed`.
  */
+export type OfficialBundleActionOutcome =
+  | { readonly action: 'enable' | 'disable'; readonly packageName: string; readonly status: 'applied' | 'restart-required' | 'overridden' | 'error'; readonly message?: string }
+  | { readonly action: 'uninstall'; readonly packageName: string; readonly status: 'removed' | 'restart-required' | 'error'; readonly message?: string }
+  | { readonly action: 'update'; readonly packageName: string; readonly status: 'restart-required' | 'overridden' | 'error'; readonly message?: string }
+
 export function createOfficialBundlesController(options: {
   readonly host: () => OfficialBundleHost | undefined
+  readonly onSettled?: (outcome: OfficialBundleActionOutcome) => void
 }): OfficialBundlesController {
   let state: OfficialBundlesState = INITIAL_STATE
   let inFlight: Promise<void> | undefined
@@ -363,24 +369,34 @@ export function createOfficialBundlesController(options: {
         const api = options.host()
         if (api === undefined) {
           publish({ notice: { kind: 'error', packageName: bundle.name, message: 'pluginManager is unavailable' } })
+          options.onSettled?.({ action: enabled ? 'enable' : 'disable', packageName: bundle.name, status: 'error', message: 'pluginManager is unavailable' })
           return
         }
         try {
           const reply = await api.setBundleEnabled(bundle.name, enabled)
           if (!reply.ok) {
             publish({ notice: { kind: 'error', packageName: bundle.name, message: reply.error.message } })
+            options.onSettled?.({ action: enabled ? 'enable' : 'disable', packageName: bundle.name, status: 'error', message: reply.error.message })
             return
           }
           const outcome = reply.value
-          if (outcome.application === 'restart-required') {
+          if (outcome.application === 'applied') {
+            options.onSettled?.({ action: enabled ? 'enable' : 'disable', packageName: bundle.name, status: 'applied' })
+          } else if (outcome.application === 'restart-required') {
             publish({ notice: { kind: 'restart', packageName: bundle.name, message: '' } })
+            options.onSettled?.({ action: enabled ? 'enable' : 'disable', packageName: bundle.name, status: 'restart-required' })
           } else if (outcome.application === 'overridden') {
             publish({ notice: { kind: 'overridden', packageName: bundle.name, message: '' } })
+            options.onSettled?.({ action: enabled ? 'enable' : 'disable', packageName: bundle.name, status: 'overridden' })
           } else if (outcome.application === 'failed') {
-            publish({ notice: { kind: 'error', packageName: bundle.name, message: changeFailureText(outcome), ...(outcome.error !== undefined ? { error: outcome.error } : {}) } })
+            const msg = changeFailureText(outcome)
+            publish({ notice: { kind: 'error', packageName: bundle.name, message: msg, ...(outcome.error !== undefined ? { error: outcome.error } : {}) } })
+            options.onSettled?.({ action: enabled ? 'enable' : 'disable', packageName: bundle.name, status: 'error', message: msg })
           }
         } catch (error) {
-          publish({ notice: { kind: 'error', packageName: bundle.name, message: errorMessage(error) } })
+          const msg = errorMessage(error)
+          publish({ notice: { kind: 'error', packageName: bundle.name, message: msg } })
+          options.onSettled?.({ action: enabled ? 'enable' : 'disable', packageName: bundle.name, status: 'error', message: msg })
         }
       })
     },
@@ -396,20 +412,25 @@ export function createOfficialBundlesController(options: {
         const api = options.host()
         if (api === undefined || typeof api.removeBundle !== 'function') {
           publish({ notice: { kind: 'error', packageName: bundle.name, message: 'removeBundle is unavailable' } })
+          options.onSettled?.({ action: 'update', packageName: bundle.name, status: 'error', message: 'removeBundle is unavailable' })
           return
         }
         try {
           const removed = await api.removeBundle(bundle.name)
           if (!removed.ok) {
             publish({ notice: { kind: 'error', packageName: bundle.name, message: removed.error.message } })
+            options.onSettled?.({ action: 'update', packageName: bundle.name, status: 'error', message: removed.error.message })
             return
           }
           if (removed.value.application === 'failed' && removed.value.error?.code !== 'stop-profile') {
-            publish({ notice: { kind: 'error', packageName: bundle.name, message: changeFailureText(removed.value), ...(removed.value.error !== undefined ? { error: removed.value.error } : {}) } })
+            const msg = changeFailureText(removed.value)
+            publish({ notice: { kind: 'error', packageName: bundle.name, message: msg, ...(removed.value.error !== undefined ? { error: removed.value.error } : {}) } })
+            options.onSettled?.({ action: 'update', packageName: bundle.name, status: 'error', message: msg })
             return
           }
           if (removed.value.application === 'overridden') {
             publish({ notice: { kind: 'overridden', packageName: bundle.name, message: '' } })
+            options.onSettled?.({ action: 'update', packageName: bundle.name, status: 'overridden' })
             return
           }
           if (removed.value.application === 'cancelled') {
@@ -417,10 +438,13 @@ export function createOfficialBundlesController(options: {
           }
           if (removed.value.application === 'restart-required') {
             publish({ notice: { kind: 'restart', packageName: bundle.name, message: '' } })
+            options.onSettled?.({ action: 'update', packageName: bundle.name, status: 'restart-required' })
           }
           onInstallOnDemand?.(bundle, bundle.enabled)
         } catch (error) {
-          publish({ notice: { kind: 'error', packageName: bundle.name, message: errorMessage(error) } })
+          const msg = errorMessage(error)
+          publish({ notice: { kind: 'error', packageName: bundle.name, message: msg } })
+          options.onSettled?.({ action: 'update', packageName: bundle.name, status: 'error', message: msg })
         }
       })
     },
@@ -436,23 +460,31 @@ export function createOfficialBundlesController(options: {
         const api = options.host()
         if (api === undefined || typeof api.removeBundle !== 'function') {
           publish({ notice: { kind: 'error', packageName, message: 'removeBundle is unavailable' } })
+          options.onSettled?.({ action: 'uninstall', packageName, status: 'error', message: 'removeBundle is unavailable' })
           return
         }
         try {
           const removed = await api.removeBundle(packageName)
           if (!removed.ok) {
             publish({ notice: { kind: 'error', packageName, message: removed.error.message } })
+            options.onSettled?.({ action: 'uninstall', packageName, status: 'error', message: removed.error.message })
             return
           }
           if (removed.value.application === 'failed') {
-            publish({ notice: { kind: 'error', packageName, message: changeFailureText(removed.value), ...(removed.value.error !== undefined ? { error: removed.value.error } : {}) } })
+            const msg = changeFailureText(removed.value)
+            publish({ notice: { kind: 'error', packageName, message: msg, ...(removed.value.error !== undefined ? { error: removed.value.error } : {}) } })
+            options.onSettled?.({ action: 'uninstall', packageName, status: 'error', message: msg })
           } else if (removed.value.application === 'restart-required') {
             publish({ notice: { kind: 'restart', packageName, message: '' } })
+            options.onSettled?.({ action: 'uninstall', packageName, status: 'restart-required' })
           } else if (removed.value.application === 'applied') {
             publish({ notice: { kind: 'removed', packageName, message: '' } })
+            options.onSettled?.({ action: 'uninstall', packageName, status: 'removed' })
           }
         } catch (error) {
-          publish({ notice: { kind: 'error', packageName, message: errorMessage(error) } })
+          const msg = errorMessage(error)
+          publish({ notice: { kind: 'error', packageName, message: msg } })
+          options.onSettled?.({ action: 'uninstall', packageName, status: 'error', message: msg })
         }
       }, 'uninstall')
     },

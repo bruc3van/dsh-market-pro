@@ -22,6 +22,8 @@ import type { McpToolGroup, McpUnmanagedServer } from '../contract.ts'
 import { isMcpStarting } from '../mcpShapes.ts'
 import type { MarketLocale } from './copy.ts'
 import type { HeaderRefreshAction } from './MarketSection.tsx'
+import { useBusyModalGuard } from './modalGuard.ts'
+import type { NotificationCenter } from './notifications.ts'
 import { buildRefreshTooltip } from './refreshTooltip.ts'
 import { staticKey, type McpAdoptNote, type McpController, type McpProbeState, type McpSnapshot } from './mcpController.ts'
 import {
@@ -349,10 +351,11 @@ type EditorStatus =
   | { readonly status: 'confirm-discard'; readonly previous: EditorIdleSubmitState }
 
 /** The MCP page. */
-export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegisterRefresh, onRegisterToolbarActions }: {
+export function McpView({ t, controller, pluginVersion, notifications, onBrowsePlugins, onRegisterRefresh, onRegisterToolbarActions }: {
   t: MarketLocale
   controller: McpController
   pluginVersion?: string
+  notifications?: NotificationCenter
   onBrowsePlugins?: () => void
   onRegisterRefresh?: (action: HeaderRefreshAction | null) => void
   onRegisterToolbarActions?: (actions: McpToolbarActions | null) => void
@@ -749,7 +752,7 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
                 <ul className="dsh_market_cards dsh_market_cardsUniform">
                   {rows.map(row => (
                     <McpCard key={row.name} t={t} row={row} customDescription={descriptions[row.name] ?? ''} snapshot={snapshot} controller={controller} writable={writable}
-                      tools={toolsOf.get(row.name)} onEdit={() => openEditModal(row)}
+                      tools={toolsOf.get(row.name)} notifications={notifications} onEdit={() => openEditModal(row)}
                       onProbe={() => openProbe(row.name)} />
                   ))}
                 </ul>
@@ -764,7 +767,7 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
                   <ul className="dsh_market_cards dsh_market_cardsUniform">
                     {statics.map(server => (
                       <StaticCard key={server.entryId} t={t} server={server} tools={ownsTools(server) ? toolsOf.get(server.serverName) : undefined}
-                        conflict={managedNames.has(server.serverName)} snapshot={snapshot} controller={controller} writable={writable} />
+                        conflict={managedNames.has(server.serverName)} snapshot={snapshot} controller={controller} writable={writable} notifications={notifications} />
                     ))}
                   </ul>
                 </section>
@@ -799,6 +802,7 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
           snapshot={snapshot}
           controller={controller}
           toolsOf={toolsOf}
+          notifications={notifications}
           onClose={() => setModal({ kind: 'closed' })}
           onAdded={(name, mode) => {
             setModal({ kind: 'closed' })
@@ -815,7 +819,7 @@ export function McpView({ t, controller, pluginVersion, onBrowsePlugins, onRegis
         />
       )}
       {modal.kind === 'editor' && (
-        <McpEditor t={t} row={modal.row} revision={modal.revision} initialDraft={modal.initialDraft} snapshot={snapshot} controller={controller} onClose={() => setModal({ kind: 'closed' })} />
+        <McpEditor t={t} row={modal.row} revision={modal.revision} initialDraft={modal.initialDraft} snapshot={snapshot} controller={controller} notifications={notifications} onClose={() => setModal({ kind: 'closed' })} />
       )}
       {modal.kind === 'probe' && (
         <ProbeDialog
@@ -908,12 +912,13 @@ function FeaturedMcpCard({ t, item, match, liveStatus, writable, onAdd, onViewCo
   )
 }
 
-function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, onClose, onAdded, onViewConfigured, onEditSaved, onOpenAdvanced }: {
+function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, notifications, onClose, onAdded, onViewConfigured, onEditSaved, onOpenAdvanced }: {
   t: MarketLocale
   item: FeaturedMcpServer
   snapshot: McpSnapshot
   controller: McpController
   toolsOf: ReadonlyMap<string, McpToolGroup>
+  notifications?: NotificationCenter
   onClose: () => void
   onAdded: (name: string, mode: 'done' | 'background') => void
   onViewConfigured: (name: string) => void
@@ -945,6 +950,7 @@ function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, onClose, onA
   const saving = submitState.status === 'saving'
   const installing = tracker.phase.status === 'installing'
   const inProgress = saving || installing
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(inProgress)
   const postSave = tracker.phase.status !== 'none'
   const { savedName, liveRow, canRetry } = tracker
   const liveTools = savedName === '' ? undefined : toolsOf.get(savedName)
@@ -970,6 +976,7 @@ function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, onClose, onA
       await navigator.clipboard.writeText(preview)
       if (!mounted.current) return
       setCopied(true)
+      notifications?.push({ tone: 'success', title: t('toast.copiedTitle'), detail: item.title, dedupeKey: 'clipboard' })
       setTimeout(() => { if (mounted.current) setCopied(false) }, 1_800)
     } catch {
       // Clipboard API may be unavailable in restricted contexts.
@@ -1007,12 +1014,25 @@ function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, onClose, onA
   const retryConnect = () => tracker.retry({ isStdio: item.transport === 'stdio', budgetMs: installBudgetMs })
 
   const handleClose = () => {
-    if (inProgress) return
+    if (inProgress) {
+      notifyBlockedClose()
+      return
+    }
     if (tracker.phase.status === 'connected' || tracker.phase.status === 'saved-disabled' || tracker.phase.status === 'waiting') {
       onAdded(tracker.phase.serverName, 'done')
       return
     }
     onClose()
+  }
+
+  const sendToBackground = () => {
+    notifications?.push({
+      tone: 'info',
+      title: t('toast.mcpBackgroundTitle'),
+      detail: savedName,
+      dedupeKey: `mcp:${savedName}`,
+    })
+    onAdded(savedName, 'background')
   }
 
   const modalTitle = installing
@@ -1038,6 +1058,11 @@ function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, onClose, onA
           ? (
             <>
               <McpInstallStatusPanel t={t} phase={tracker.phase} liveStatus={liveRow?.status} elapsedSec={tracker.elapsedSec} />
+              {guardHintVisible && (
+                <p className="dsh_market_modalGuardHint" role="status">
+                  {t(installing ? 'modal.busyGuardBackground' : 'modal.busyGuard')}
+                </p>
+              )}
               <div className="dsh_market_installFooter dsh_market_mcpModalFooter">
                 {tracker.phase.status === 'installing'
                   ? (
@@ -1050,10 +1075,10 @@ function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, onClose, onA
                           )
                         : <span />}
                       <div className="dsh_market_mcpModalFooterRight">
-                        <MarketButton size="md" intent="secondary" onClick={() => onViewConfigured(savedName)}>
+                        <MarketButton size="md" intent="secondary" onClick={() => { sendToBackground(); onViewConfigured(savedName) }}>
                           {t('mcp.featured.viewConfigured')}
                         </MarketButton>
-                        <MarketButton size="md" intent="primary" onClick={() => onAdded(savedName, 'background')}>
+                        <MarketButton size="md" intent="primary" onClick={sendToBackground}>
                           {t('mcp.featured.background')}
                         </MarketButton>
                       </div>
@@ -1207,6 +1232,11 @@ function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, onClose, onA
               </label>
               {!enabled && <small className="dsh_market_meta">{t('mcp.field.enabledHint')}</small>}
               {submitState.status === 'error' && <p className="dsh_market_cardError" role="alert">{submitState.message}</p>}
+              {guardHintVisible && (
+                <p className="dsh_market_modalGuardHint" role="status">
+                  {t('modal.busyGuard')}
+                </p>
+              )}
               <div className="dsh_market_installFooter dsh_market_mcpModalFooter">
                 <MarketButton size="md" intent="secondary" disabled={saving} onClick={() => onOpenAdvanced(buildDraft())}>
                   {t('mcp.featured.advancedEdit')}
@@ -1310,6 +1340,7 @@ function ProbeDialog({ t, name, row, probe, busy, writable, legacy, onRetry, onE
   onClose: () => void
 }): ReactElement {
   const running = probe === undefined || probe.status === 'running'
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(running)
   const [elapsedSec, setElapsedSec] = useState(0)
   useEffect(() => {
     if (!running) return
@@ -1334,7 +1365,19 @@ function ProbeDialog({ t, name, row, probe, busy, writable, legacy, onRetry, onE
   const modalTitle = t('mcp.probe.modalTitle', { name })
 
   return (
-    <Modal open headless title={modalTitle} className="dsh_market_modal" onClose={onClose}>
+    <Modal
+      open
+      headless
+      title={modalTitle}
+      className="dsh_market_modal"
+      onClose={() => {
+        if (running) {
+          notifyBlockedClose()
+          return
+        }
+        onClose()
+      }}
+    >
       <div className="dsh_market_directPanel dsh_market_mcpEditor">
         <div className="dsh_market_directHead">
           <div className="dsh_market_installHeading">
@@ -1415,6 +1458,12 @@ function ProbeDialog({ t, name, row, probe, busy, writable, legacy, onRetry, onE
             </div>
           )}
         </div>
+
+        {guardHintVisible && (
+          <p className="dsh_market_modalGuardHint" role="status">
+            {t('modal.busyGuard')}
+          </p>
+        )}
 
         <div className="dsh_market_installFooter dsh_market_mcpModalFooter">
           {failed && editable
@@ -1501,8 +1550,8 @@ function sourceLabel(t: MarketLocale, source: string | undefined): string {
   return source ?? ''
 }
 
-function Credentials({ t, row, snapshot, controller }: {
-  t: MarketLocale; row: McpRow; snapshot: McpSnapshot; controller: McpController
+function Credentials({ t, row, snapshot, controller, notifications, onBusyChange }: {
+  t: MarketLocale; row: McpRow; snapshot: McpSnapshot; controller: McpController; notifications?: NotificationCenter; onBusyChange?: (busy: boolean) => void
 }): ReactElement | null {
   const [flow, setFlow] = useState<CredentialFlowState>({ status: 'idle' })
   const mounted = useRef(true)
@@ -1510,9 +1559,14 @@ function Credentials({ t, row, snapshot, controller }: {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+  const credBusy = flow.status === 'saving' || flow.status === 'clearing'
+  useEffect(() => {
+    onBusyChange?.(credBusy)
+    return () => { onBusyChange?.(false) }
+  }, [credBusy, onBusyChange])
   if (row.refs.length === 0) return null
   const canClear = controller.supports('unsetCredential')
-  const busy = flow.status === 'saving' || flow.status === 'clearing'
+  const busy = credBusy
   const editingRef = flow.status === 'editing' || flow.status === 'saving' ? flow.ref : null
   const clearingRef = flow.status === 'confirming-clear' || flow.status === 'clearing' ? flow.ref : null
   const error = 'error' in flow && flow.error !== undefined ? flow.error : ''
@@ -1522,7 +1576,13 @@ function Credentials({ t, row, snapshot, controller }: {
     setFlow({ status: 'clearing', ref })
     const failure = await controller.clearCredential(ref)
     if (!mounted.current) return
-    setFlow(failure === '' ? { status: 'idle' } : { status: 'idle', error: t('mcp.cred.clearFailed', { reason: reasonText(t, failure) }) })
+    if (failure === '') {
+      setFlow({ status: 'idle' })
+      notifications?.push({ tone: 'success', title: t('toast.mcpCredentialClearedTitle'), detail: ref, dedupeKey: `cred:${ref}` })
+    } else {
+      setFlow({ status: 'idle', error: t('mcp.cred.clearFailed', { reason: reasonText(t, failure) }) })
+      notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: `${ref}: ${reasonText(t, failure)}`, dedupeKey: `cred:${ref}` })
+    }
   }
   const save = async (ref: string, value: string) => {
     if (value === '' || busy) return
@@ -1531,8 +1591,10 @@ function Credentials({ t, row, snapshot, controller }: {
     if (!mounted.current) return
     if (failure === '') {
       setFlow({ status: 'idle' })
+      notifications?.push({ tone: 'success', title: t('toast.mcpCredentialSavedTitle'), detail: ref, dedupeKey: `cred:${ref}` })
     } else {
       setFlow({ status: 'editing', ref, value, error: t('mcp.cred.failed', { reason: reasonText(t, failure) }) })
+      notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: `${ref}: ${reasonText(t, failure)}`, dedupeKey: `cred:${ref}` })
     }
   }
   return (
@@ -1649,11 +1711,19 @@ function featuredDescription(t: MarketLocale, featured: FeaturedMcpServer | unde
 }
 
 /** Credentials for a row whose editor is not offered (read-only page or a row Settings does not carry). */
-function CredentialsButton({ t, row, snapshot, controller }: {
-  t: MarketLocale; row: McpRow; snapshot: McpSnapshot; controller: McpController
+function CredentialsButton({ t, row, snapshot, controller, notifications }: {
+  t: MarketLocale; row: McpRow; snapshot: McpSnapshot; controller: McpController; notifications?: NotificationCenter
 }): ReactElement {
   const [open, setOpen] = useState(false)
-  const close = () => setOpen(false)
+  const [credBusy, setCredBusy] = useState(false)
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(credBusy)
+  const close = () => {
+    if (credBusy) {
+      notifyBlockedClose()
+      return
+    }
+    setOpen(false)
+  }
   return (
     <>
       <MarketButton intent="secondary" aria-haspopup="dialog" onClick={() => setOpen(true)}>{t('mcp.cred.manage')}</MarketButton>
@@ -1664,11 +1734,16 @@ function CredentialsButton({ t, row, snapshot, controller }: {
               <div className="dsh_market_installHeading">
                 <h3>{t('mcp.cred.title', { name: row.name })}</h3>
               </div>
-              <button type="button" className="dsh_market_directClose" aria-label={t('mcp.editor.close')} onClick={close}>
+              <button type="button" className="dsh_market_directClose" disabled={credBusy} aria-label={t('mcp.editor.close')} onClick={close}>
                 <IconCloseOutlineRegular size={16} />
               </button>
             </div>
-            <Credentials t={t} row={row} snapshot={snapshot} controller={controller} />
+            <Credentials t={t} row={row} snapshot={snapshot} controller={controller} notifications={notifications} onBusyChange={setCredBusy} />
+            {guardHintVisible && (
+              <p className="dsh_market_modalGuardHint" role="status">
+                {t('modal.busyGuard')}
+              </p>
+            )}
           </div>
         </Modal>
       )}
@@ -1676,9 +1751,9 @@ function CredentialsButton({ t, row, snapshot, controller }: {
   )
 }
 
-function McpCard({ t, row, customDescription, snapshot, controller, writable, tools, onEdit, onProbe }: {
+function McpCard({ t, row, customDescription, snapshot, controller, writable, tools, notifications, onEdit, onProbe }: {
   t: MarketLocale; row: McpRow; customDescription: string; snapshot: McpSnapshot; controller: McpController; writable: boolean
-  tools: McpToolGroup | undefined; onEdit: () => void; onProbe: () => void
+  tools: McpToolGroup | undefined; notifications?: NotificationCenter; onEdit: () => void; onProbe: () => void
 }): ReactElement {
   const [confirming, setConfirming] = useState(false)
   const busy = snapshot.busy[row.name]
@@ -1747,10 +1822,22 @@ function McpCard({ t, row, customDescription, snapshot, controller, writable, to
               </span>
               <MarketButton intent="danger" disabled={busy !== undefined}
                 onClick={() => {
+                  const wasOverridden = row.source === 'overridden'
                   void controller.remove(row.name).then(() => {
+                    const err = controller.getSnapshot().errors[row.name]
+                    if (err !== undefined) {
+                      notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: `${row.name}: ${reasonText(t, err)}`, dedupeKey: `mcp:${row.name}` })
+                      return
+                    }
                     if (row.source === 'user' && !controller.getSnapshot().rows.some(item => item.name === row.name)) {
                       deleteMcpDescription(row.name)
                     }
+                    notifications?.push({
+                      tone: 'success',
+                      title: t(wasOverridden ? 'toast.mcpRestoredTitle' : 'toast.mcpRemovedTitle'),
+                      detail: row.name,
+                      dedupeKey: `mcp:${row.name}`,
+                    })
                     setConfirming(false)
                   })
                 }}>
@@ -1771,15 +1858,39 @@ function McpCard({ t, row, customDescription, snapshot, controller, writable, to
               )}
               {canRestart(row) && (
                 <MarketButton intent="secondary" disabled={busy !== undefined}
-                  onClick={() => { void controller.restart(row.name) }}>
+                  onClick={() => {
+                    void controller.restart(row.name).then(() => {
+                      const err = controller.getSnapshot().errors[row.name]
+                      if (err !== undefined) {
+                        notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: `${row.name}: ${reasonText(t, err)}`, dedupeKey: `mcp:${row.name}` })
+                      } else {
+                        notifications?.push({ tone: 'success', title: t('toast.mcpRestartedTitle'), detail: row.name, dedupeKey: `mcp:${row.name}` })
+                      }
+                    })
+                  }}>
                   {busy === 'restart' ? t('mcp.restarting') : t('mcp.restart')}
                 </MarketButton>
               )}
-              {!editable && row.refs.length > 0 && <CredentialsButton t={t} row={row} snapshot={snapshot} controller={controller} />}
+              {!editable && row.refs.length > 0 && <CredentialsButton t={t} row={row} snapshot={snapshot} controller={controller} notifications={notifications} />}
               {editable && (
                 <>
                   <MarketButton intent="secondary" disabled={busy !== undefined}
-                    onClick={() => { void controller.setEnabled(row.name, !enabled) }}>
+                    onClick={() => {
+                      const nextEnabled = !enabled
+                      void controller.setEnabled(row.name, nextEnabled).then(() => {
+                        const err = controller.getSnapshot().errors[row.name]
+                        if (err !== undefined) {
+                          notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: `${row.name}: ${reasonText(t, err)}`, dedupeKey: `mcp:${row.name}` })
+                        } else {
+                          notifications?.push({
+                            tone: 'success',
+                            title: t(nextEnabled ? 'toast.mcpEnabledTitle' : 'toast.mcpDisabledTitle'),
+                            detail: row.name,
+                            dedupeKey: `mcp:${row.name}`,
+                          })
+                        }
+                      })
+                    }}>
                     {busy === 'enable' ? t('mcp.enabling') : busy === 'disable' ? t('mcp.disabling')
                       : enabled ? t('mcp.disable') : t('mcp.enable')}
                   </MarketButton>
@@ -1798,9 +1909,9 @@ function McpCard({ t, row, customDescription, snapshot, controller, writable, to
   )
 }
 
-function StaticCard({ t, server, tools, conflict, snapshot, controller, writable }: {
+function StaticCard({ t, server, tools, conflict, snapshot, controller, writable, notifications }: {
   t: MarketLocale; server: McpUnmanagedServer; tools: McpToolGroup | undefined; conflict: boolean
-  snapshot: McpSnapshot; controller: McpController; writable: boolean
+  snapshot: McpSnapshot; controller: McpController; writable: boolean; notifications?: NotificationCenter
 }): ReactElement {
   const [confirmingAdopt, setConfirmingAdopt] = useState(false)
   const key = staticKey(server.loaderId)
@@ -1883,7 +1994,23 @@ function StaticCard({ t, server, tools, conflict, snapshot, controller, writable
               <>
                 <span className="dsh_market_cardNotice" aria-live="polite">{t('mcp.adopt.confirm')}</span>
                 <MarketButton intent="secondary" disabled={busy !== undefined}
-                  onClick={() => { void controller.adopt(server.loaderId).then(() => setConfirmingAdopt(false)) }}>
+                  onClick={() => {
+                    void controller.adopt(server.loaderId).then(() => {
+                      const snap = controller.getSnapshot()
+                      const err = snap.errors[key]
+                      const note = snap.adopted[server.serverName]
+                      if (err !== undefined) {
+                        notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: `${server.serverName}: ${reasonText(t, err)}`, dedupeKey: `mcp-static:${server.loaderId}` })
+                      } else if (note?.state === 'disable-failed' || note?.state === 'enable-failed') {
+                        notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: `${server.serverName}: ${reasonText(t, note.error ?? '')}`, dedupeKey: `mcp-static:${server.loaderId}` })
+                      } else if (note?.state === 'restart') {
+                        notifications?.push({ tone: 'warning', title: t('toast.pluginRestartTitle'), detail: server.serverName, dedupeKey: `mcp-static:${server.loaderId}` })
+                      } else {
+                        notifications?.push({ tone: 'success', title: t('toast.mcpAdoptedTitle'), detail: server.serverName, dedupeKey: `mcp-static:${server.loaderId}` })
+                      }
+                      setConfirmingAdopt(false)
+                    })
+                  }}>
                   {busy === 'adopt' ? t('mcp.adopting') : t('mcp.confirm')}
                 </MarketButton>
                 <MarketButton intent="secondary" disabled={busy !== undefined} onClick={() => setConfirmingAdopt(false)}>
@@ -1902,7 +2029,25 @@ function StaticCard({ t, server, tools, conflict, snapshot, controller, writable
                 {toggleVisible && (
                   <MarketButton intent="secondary" disabled={busy !== undefined || blocked}
                     title={blocked ? t('mcp.reason.nameConflict') : undefined}
-                    onClick={() => { void controller.setStaticEnabled(server.loaderId, !server.enabled) }}>
+                    onClick={() => {
+                      const nextEnabled = !server.enabled
+                      void controller.setStaticEnabled(server.loaderId, nextEnabled).then(() => {
+                        const snap = controller.getSnapshot()
+                        const err = snap.errors[key]
+                        if (err !== undefined) {
+                          notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: `${server.serverName || server.entryId}: ${reasonText(t, err)}`, dedupeKey: `mcp-static:${server.loaderId}` })
+                        } else if (snap.notices[key] === 'restart-required') {
+                          notifications?.push({ tone: 'warning', title: t('toast.pluginRestartTitle'), detail: server.serverName || server.entryId, dedupeKey: `mcp-static:${server.loaderId}` })
+                        } else {
+                          notifications?.push({
+                            tone: 'success',
+                            title: t(nextEnabled ? 'toast.mcpEnabledTitle' : 'toast.mcpDisabledTitle'),
+                            detail: server.serverName || server.entryId,
+                            dedupeKey: `mcp-static:${server.loaderId}`,
+                          })
+                        }
+                      })
+                    }}>
                     {busy === 'enable' ? t('mcp.enabling') : busy === 'disable' ? t('mcp.disabling')
                       : server.enabled ? t('mcp.disable') : t('mcp.enable')}
                   </MarketButton>
@@ -1969,8 +2114,8 @@ function fieldLabel(draft: McpDraft, where: string): string {
   return where === 'url' ? 'URL_TOKEN' : where.slice(where.indexOf('.') + 1)
 }
 
-function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClose }: {
-  t: MarketLocale; row: McpRow | null; revision?: number; initialDraft?: McpDraft; snapshot: McpSnapshot; controller: McpController; onClose: () => void
+function McpEditor({ t, row, revision, initialDraft, snapshot, controller, notifications, onClose }: {
+  t: MarketLocale; row: McpRow | null; revision?: number; initialDraft?: McpDraft; snapshot: McpSnapshot; controller: McpController; notifications?: NotificationCenter; onClose: () => void
 }): ReactElement {
   const [baseline, setBaseline] = useState<McpDraft>(() =>
     row?.entry !== undefined ? draftFromEntry(row.name, row.entry, getMcpDescription(row.name)) : (initialDraft ?? emptyDraft()))
@@ -1999,6 +2144,9 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
   const [advanced, setAdvanced] = useState(() => hasCustomMcpTiming(draft))
   const submitState: EditorSubmitState = editorStatus.status === 'confirm-discard' ? editorStatus.previous : editorStatus
   const saving = submitState.status === 'saving'
+  const installing = tracker.phase.status === 'installing'
+  const [credBusy, setCredBusy] = useState(false)
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(saving || installing || credBusy)
   const confirmDiscard = editorStatus.status === 'confirm-discard'
   const conflict = submitState.status === 'conflict'
   const liveRow = row === null ? undefined : snapshot.rows.find(item => item.name === row.name)
@@ -2055,7 +2203,10 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
     set({ args: text.split('\n').filter(item => item !== '') })
   }
   const requestClose = () => {
-    if (saving || tracker.phase.status === 'installing') return
+    if (saving || tracker.phase.status === 'installing' || credBusy) {
+      notifyBlockedClose()
+      return
+    }
     if (tracker.phase.status !== 'none') {
       onClose()
       return
@@ -2147,6 +2298,7 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
     // Editing only the local description does not need a Settings write or server restart.
     if (row !== null && !isDraftDirty({ ...draft, description: baseline.description }, baseline)) {
       saveMcpDescription(row.name, draft.description, row.name)
+      notifications?.push({ tone: 'success', title: t('toast.mcpSavedTitle'), detail: row.name, dedupeKey: `mcp:${row.name}` })
       onClose()
       return
     }
@@ -2215,7 +2367,7 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
           <h3>{modalTitle}</h3>
           {tracker.phase.status !== 'none' && <small>{tracker.phase.serverName}</small>}
         </div>
-        <button type="button" className="dsh_market_directClose" aria-label={t('mcp.editor.close')} disabled={saving || tracker.phase.status === 'installing'} onClick={requestClose}>
+        <button type="button" className="dsh_market_directClose" aria-label={t('mcp.editor.close')} disabled={saving || tracker.phase.status === 'installing' || credBusy} onClick={requestClose}>
           <IconCloseOutlineRegular size={16} />
         </button>
       </div>
@@ -2223,6 +2375,11 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
         ? (
           <>
             <McpInstallStatusPanel t={t} phase={tracker.phase} liveStatus={tracker.liveRow?.status} elapsedSec={tracker.elapsedSec} />
+            {guardHintVisible && (
+              <p className="dsh_market_modalGuardHint" role="status">
+                {t(installing ? 'modal.busyGuardBackground' : 'modal.busyGuard')}
+              </p>
+            )}
             <div className="dsh_market_installFooter dsh_market_mcpModalFooter">
               {tracker.phase.status === 'installing'
                 ? (
@@ -2235,7 +2392,16 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
                         )
                       : <span />}
                     <div className="dsh_market_mcpModalFooterRight">
-                      <MarketButton size="md" intent="primary" onClick={onClose}>
+                      <MarketButton size="md" intent="primary" onClick={() => {
+                        const serverName = tracker.phase.status !== 'none' ? tracker.phase.serverName : draft.name.trim()
+                        notifications?.push({
+                          tone: 'info',
+                          title: t('toast.mcpBackgroundTitle'),
+                          detail: serverName,
+                          dedupeKey: `mcp:${serverName}`,
+                        })
+                        onClose()
+                      }}>
                         {t('mcp.featured.background')}
                       </MarketButton>
                     </div>
@@ -2274,7 +2440,7 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
           <>
       {liveRow !== undefined && liveRow.refs.length > 0 && (
         <section className="dsh_market_mcpEditorCreds" aria-label={t('mcp.editor.credentials')}>
-          <Credentials t={t} row={liveRow} snapshot={snapshot} controller={controller} />
+          <Credentials t={t} row={liveRow} snapshot={snapshot} controller={controller} notifications={notifications} onBusyChange={setCredBusy} />
           <small className="dsh_market_meta">{t('mcp.editor.credentialsHint')}</small>
         </section>
       )}
@@ -2469,6 +2635,11 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, onClo
           <MarketButton intent="secondary" className="dsh_market_mcpReload" disabled={saving} onClick={reloadLatest}>
             {t('mcp.editor.reload')}
           </MarketButton>
+        )}
+        {guardHintVisible && (
+          <p className="dsh_market_modalGuardHint" role="status">
+            {t('modal.busyGuard')}
+          </p>
         )}
         <div className="dsh_market_installFooter" ref={footerRef}>
           {confirmDiscard
