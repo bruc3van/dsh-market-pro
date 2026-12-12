@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -620,4 +620,200 @@ test('extractSubdirFromTgzResponse masks special permission bits, skips non-exec
   assert.equal(extracted.executeBits.get('scripts/owner-only.sh'), 0o100)
   assert.equal(extracted.executeBits.has('scripts/downgraded.sh'), false)
   assert.equal(extracted.files.get('scripts/downgraded.sh')?.toString('utf8'), 'v2\n')
+})
+
+test('resolveSkillInstallTarget uses dshHome/skills for user-dsh when provided and keeps staging outside skills root, supports custom deletion, and cleans empty temp root', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-dshhome-'))
+  try {
+    const home = join(sandbox, 'user-home')
+    const isolatedDshHome = join(sandbox, 'desktop', 'dsh')
+    const item = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+    const target = resolveSkillInstallTarget(item, 'user-dsh', undefined, home, isolatedDshHome)
+    assert.equal(target.ok, true)
+    if (target.ok) assert.equal(target.targetPath, join(isolatedDshHome, 'skills', 'find-skills'))
+
+    const archive = makeTgz([
+      { path: 'skills-main/skills/find-skills/SKILL.md', content: '# isolated\n' },
+    ])
+    const installed = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh' },
+      new AbortController().signal,
+      { home, dshHome: isolatedDshHome, fetchImpl: async () => tgzResponse(archive) },
+    )
+    assert.equal(installed.ok, true, installed.error)
+    assert.equal(installed.targetPath, join(isolatedDshHome, 'skills', 'find-skills'))
+    assert.deepEqual(await readdir(join(isolatedDshHome, 'skills')), ['find-skills'])
+    assert.equal(await readFile(join(installed.targetPath, 'SKILL.md'), 'utf8'), '# isolated\n')
+    const dshHomeEntries = await readdir(isolatedDshHome)
+    assert.equal(dshHomeEntries.includes('.dsh-skill-tmp'), false)
+
+    const customRoot = join(isolatedDshHome, 'skills')
+    assert.equal(isDeletableSkillPath(installed.targetPath), false)
+    assert.equal(isDeletableSkillPath(installed.targetPath, [customRoot]), true)
+    assert.equal(isDeletableSkillPath(customRoot, [customRoot]), false)
+    assert.equal(isDeletableSkillPath(join(sandbox, 'outside', 'find-skills'), [customRoot]), false)
+
+    const deniedWithoutDshHome = await deleteInstalledSkillOnHost({
+      name: 'find-skills',
+      sourcePath: installed.targetPath,
+    })
+    assert.equal(deniedWithoutDshHome.ok, false)
+    assert.equal(deniedWithoutDshHome.code, 'not-deletable')
+
+    const deleted = await deleteInstalledSkillOnHost(
+      { name: 'find-skills', sourcePath: installed.targetPath },
+      { dshHome: isolatedDshHome },
+    )
+    assert.equal(deleted.ok, true, deleted.error)
+    assert.deepEqual(await readdir(customRoot), [])
+  } finally {
+    await rm(sandbox, { recursive: true, force: true })
+  }
+})
+
+test('installFeaturedSkillOnHost recovers from transient EPERM rename locks, falls back to copy on persistent rename EPERM, and overwrites read-only files', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-eperm-'))
+  try {
+    const home = join(sandbox, 'home')
+    const dshHome = join(sandbox, 'dsh')
+    const item = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+    const archiveV1 = makeTgz([
+      { path: 'skills-main/skills/find-skills/SKILL.md', content: '# v1\n' },
+      { path: 'skills-main/skills/find-skills/old.txt', content: 'obsolete\n' },
+    ])
+    const archiveV2 = makeTgz([
+      { path: 'skills-main/skills/find-skills/SKILL.md', content: '# v2\n' },
+    ])
+
+    let transientFailures = 0
+    const transientRename: typeof rename = async (from, to) => {
+      if (transientFailures < 2) {
+        transientFailures += 1
+        throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+      }
+      await rename(from, to)
+    }
+
+    const first = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh' },
+      new AbortController().signal,
+      { home, dshHome, retryDelayMs: 5, renameImpl: transientRename, fetchImpl: async () => tgzResponse(archiveV1) },
+    )
+    assert.equal(first.ok, true, first.error)
+    assert.equal(transientFailures, 2)
+    assert.equal(await readFile(join(first.targetPath, 'SKILL.md'), 'utf8'), '# v1\n')
+
+    if (process.platform !== 'win32') {
+      await chmod(join(first.targetPath, 'SKILL.md'), 0o444)
+      await chmod(join(first.targetPath, 'old.txt'), 0o444)
+    }
+    const alwaysEpermRename: typeof rename = async () => {
+      throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+    }
+    const replaced = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh', overwrite: true },
+      new AbortController().signal,
+      { home, dshHome, retryDelayMs: 2, renameImpl: alwaysEpermRename, fetchImpl: async () => tgzResponse(archiveV2) },
+    )
+    assert.equal(replaced.ok, true, replaced.error)
+    assert.equal(await readFile(join(replaced.targetPath, 'SKILL.md'), 'utf8'), '# v2\n')
+    const entriesAfter = await readdir(replaced.targetPath)
+    assert.equal(entriesAfter.includes('old.txt'), false)
+  } finally {
+    await rm(sandbox, { recursive: true, force: true })
+  }
+})
+
+test('copy fallback respects overwrite:false on concurrent EPERM, avoids symlink traversal, cleans backup after fallback, and aborts rename retries on signal', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-fallback-guards-'))
+  try {
+    const home = join(sandbox, 'home')
+    const dshHome = join(sandbox, 'dsh')
+    const item = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+    const archive = makeTgz([
+      { path: 'skills-main/skills/find-skills/SKILL.md', content: '# safe\n' },
+    ])
+    const skillsRoot = join(dshHome, 'skills')
+    const targetPath = join(skillsRoot, 'find-skills')
+    await mkdir(targetPath, { recursive: true })
+    await writeFile(join(targetPath, 'SKILL.md'), '# existing\n', 'utf8')
+
+    // Case 1: rename EPERM when target is created concurrently after existsNow === false with overwrite: false
+    let existsCalls = 0
+    const concurrentRaceRename: typeof rename = async () => {
+      existsCalls += 1
+      await mkdir(targetPath, { recursive: true })
+      await writeFile(join(targetPath, 'SKILL.md'), '# race-winner\n', 'utf8')
+      throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+    }
+    await rm(targetPath, { recursive: true, force: true })
+    const raceResult = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh', overwrite: false },
+      new AbortController().signal,
+      {
+        home,
+        dshHome,
+        retryDelayMs: 2,
+        renameImpl: concurrentRaceRename,
+        fetchImpl: async () => tgzResponse(archive),
+      },
+    )
+    assert.equal(raceResult.ok, false)
+    assert.equal(raceResult.code, 'already-exists')
+    assert.ok(existsCalls >= 1)
+    assert.equal(await readFile(join(targetPath, 'SKILL.md'), 'utf8'), '# race-winner\n')
+
+    // Case 2: symlink target during overwrite + persistent rename EPERM must not touch external files
+    const externalDir = join(sandbox, 'external-secret')
+    await mkdir(externalDir, { recursive: true })
+    await writeFile(join(externalDir, 'keep.txt'), 'do-not-delete\n', 'utf8')
+    await rm(targetPath, { recursive: true, force: true })
+    await symlink(externalDir, targetPath)
+
+    const alwaysEpermRename: typeof rename = async () => {
+      throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+    }
+    const symlinkOverwrite = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh', overwrite: true },
+      new AbortController().signal,
+      { home, dshHome, retryDelayMs: 2, renameImpl: alwaysEpermRename, fetchImpl: async () => tgzResponse(archive) },
+    )
+    assert.equal(symlinkOverwrite.ok, true, symlinkOverwrite.error)
+    assert.equal(await readFile(join(externalDir, 'keep.txt'), 'utf8'), 'do-not-delete\n')
+    assert.equal(await readFile(join(targetPath, 'SKILL.md'), 'utf8'), '# safe\n')
+
+    // Case 3: move-to-backup succeeds, second rename + restore both fail, copy fallback succeeds and cleans backup
+    let phase = 0
+    const partialFailRename: typeof rename = async (from, to) => {
+      phase += 1
+      if (phase === 1) {
+        await rename(from, to)
+        return
+      }
+      throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+    }
+    const recoveredFromBackupFail = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh', overwrite: true },
+      new AbortController().signal,
+      { home, dshHome, retryDelayMs: 2, renameImpl: partialFailRename, fetchImpl: async () => tgzResponse(archive) },
+    )
+    assert.equal(recoveredFromBackupFail.ok, true, recoveredFromBackupFail.error)
+    assert.equal((await readdir(dshHome)).includes('.dsh-skill-tmp'), false)
+
+    // Case 4: AbortSignal cancels renameWithRetry sleep immediately
+    const controller = new AbortController()
+    const slowAbortRename: typeof rename = async () => {
+      setTimeout(() => controller.abort(new Error('user aborted')), 15)
+      throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+    }
+    const aborted = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh', overwrite: true },
+      controller.signal,
+      { home, dshHome, retryDelayMs: 200, renameImpl: slowAbortRename, fetchImpl: async () => tgzResponse(archive) },
+    )
+    assert.equal(aborted.ok, false)
+    assert.equal(aborted.code, 'cancelled')
+  } finally {
+    await rm(sandbox, { recursive: true, force: true })
+  }
 })

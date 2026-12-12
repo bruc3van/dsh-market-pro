@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  classifyDirectFailureHint,
   createDirectInstaller,
   installRegistryLabel,
   isManualInstallInputValid,
@@ -10,6 +11,7 @@ import {
   shouldRefreshInstalledAfterDirect,
   type InstallHost,
 } from '../src/client/directInstall.ts'
+import { installChoices } from '../src/client/installTargets.ts'
 import { ownedIndexOf } from '../src/client/owned.ts'
 import { parseInstallInfo, isInstallSpec } from '../src/installInfo.ts'
 import { deriveMarket } from '../src/catalog.ts'
@@ -587,4 +589,128 @@ test('failed inspect RPC forwards error.code into onOutcome telemetry hints', as
   assert.equal(outcomes.length, 1)
   assert.equal(outcomes[0]?.inspectProblem, 'unknown')
   assert.equal(outcomes[0]?.errorCode, 'incompatible-version')
+})
+
+test('installChoices prioritizes npm specs ahead of git/tarball specs while preserving relative order', () => {
+  const ordered = installChoices([
+    { install: 'https://github.com/demo/plugin#main', profile: 'web', note: '' },
+    { install: '@scope/demo-plugin@1.0.0', profile: 'web', note: '' },
+    { install: 'https://gitee.com/demo/plugin.git', profile: 'web', note: '' },
+    { install: 'demo-plugin', profile: 'web', note: '' },
+    { install: '@scope/demo-plugin@1.0.0', profile: 'web', note: 'dup' },
+  ])
+  assert.deepEqual(
+    ordered.map(entry => entry.install),
+    [
+      '@scope/demo-plugin@1.0.0',
+      'demo-plugin',
+      'https://github.com/demo/plugin#main',
+      'https://gitee.com/demo/plugin.git',
+    ],
+  )
+})
+
+test('catalog start and retry accept explicit registry overrides and classifyDirectFailureHint distinguishes failure modes', async () => {
+  const inspectedRegistries: Array<string | null | undefined> = []
+  const installer = createDirectInstaller(() => host({
+    inspect: async (_spec, options) => {
+      inspectedRegistries.push(options.registry)
+      if (options.registry === 'https://registry.npmjs.org/') {
+        return { ok: true, value: { status: 'refused', problem: 'network', reason: 'ETIMEDOUT' } }
+      }
+      return { ok: true, value: { status: 'accepted', kind: 'registry', bundle: true, registry: options.registry ?? null } }
+    },
+    installBundle: async (_spec, options) => ({
+      ok: true,
+      value: options?.registry === 'https://registry.npmmirror.com/'
+        ? { application: 'applied' }
+        : { application: 'failed', error: { code: 'network' } },
+    }),
+  }))
+
+  await installer.start('demo-pkg', { registry: 'https://registry.npmjs.org/' })
+  assert.equal(installer.getSnapshot().phase, 'failed')
+  assert.equal(classifyDirectFailureHint(installer.getSnapshot()), 'npm-network')
+
+  await installer.retry({ registry: 'https://registry.npmmirror.com/' })
+  assert.equal(installer.getSnapshot().phase, 'done')
+  assert.deepEqual(inspectedRegistries, ['https://registry.npmjs.org/', 'https://registry.npmmirror.com/'])
+
+  assert.equal(
+    classifyDirectFailureHint({
+      phase: 'failed',
+      spec: 'https://github.com/demo/repo',
+      message: 'spawn git ENOENT',
+      pendingBuilds: [],
+    }),
+    'git-missing',
+  )
+  assert.equal(
+    classifyDirectFailureHint({
+      phase: 'failed',
+      spec: 'https://github.com/demo/repo',
+      message: 'ERR_PNPM_GIT_RESOLVE_FAILED',
+      pendingBuilds: [],
+    }),
+    'git-network',
+  )
+  assert.equal(
+    classifyDirectFailureHint({
+      phase: 'failed',
+      spec: 'demo-pkg',
+      message: 'UND_ERR_SOCKET',
+      pendingBuilds: [],
+    }),
+    'npm-network',
+  )
+  assert.equal(
+    classifyDirectFailureHint({
+      phase: 'failed',
+      spec: 'demo-pkg',
+      message: 'ERR_PNPM_GIT_RESOLVE_FAILED',
+      pendingBuilds: [],
+    }),
+    'git-network',
+  )
+  assert.equal(
+    classifyDirectFailureHint({
+      phase: 'failed',
+      spec: 'demo-pkg',
+      message: 'Command failed with ENOENT: pnpm add https://github.com/a/b.git',
+      pendingBuilds: [],
+    }),
+    undefined,
+  )
+  assert.equal(
+    classifyDirectFailureHint({
+      phase: 'failed',
+      spec: 'https://github.com/demo/repo',
+      message: 'Command failed with ENOENT: "C:\\Program Files\\Git\\cmd\\git.exe" ls-remote',
+      pendingBuilds: [],
+    }),
+    'git-missing',
+  )
+  assert.equal(
+    classifyDirectFailureHint({
+      phase: 'failed',
+      spec: 'demo-pkg',
+      errorCode: 'lock-timeout',
+      message: 'lock-timeout waiting for install lock',
+      pendingBuilds: [],
+    }),
+    undefined,
+  )
+
+  const defaultSourceInstaller = createDirectInstaller(() => host({
+    inspect: async () => ({
+      ok: true,
+      value: { status: 'accepted', kind: 'registry', bundle: true, registry: 'https://registry.npmmirror.com/' },
+    }),
+    installBundle: async () => ({
+      ok: true,
+      value: { application: 'failed', error: { code: 'network' } },
+    }),
+  }))
+  await defaultSourceInstaller.start('demo-pkg')
+  assert.equal(defaultSourceInstaller.getSnapshot().registry, 'https://registry.npmmirror.com/')
 })

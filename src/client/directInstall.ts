@@ -1,6 +1,6 @@
 import { createInstallRequestId } from './installRequestId.ts'
 import { evaluateTargetsCompatibility, type IncompatibleRequirementItem } from '../compatibility.ts'
-import { isInstallSpec, type InstallInfo } from '../installInfo.ts'
+import { isInstallSpec, packageNameFromInstallSpec, type InstallInfo } from '../installInfo.ts'
 import type { MarketIncompatiblePlugin, MarketInstalledPackage } from '../contract.ts'
 import { excerptForTelemetry } from '../telemetryError.ts'
 import { ownedByTarget } from './owned.ts'
@@ -124,6 +124,46 @@ interface RunOptions {
 
 const DEFAULT_RUN_OPTIONS: RunOptions = { origin: 'catalog', enabled: true }
 
+export type DirectFailureHint = 'git-missing' | 'git-network' | 'npm-network'
+
+const DIRECT_GIT_COMMAND_ENOENT_PATTERN = /\bcommand failed with enoent:\s*(?:["'](?:[^"'\n]*[/\\])?git(?:\.exe)?["']|(?:[^\s"'\n]*[/\\])?git(?:\.exe)?)(?:\s|$)/i
+
+export function classifyDirectFailureHint(
+  state: Pick<DirectState, 'phase' | 'spec' | 'message' | 'errorCode' | 'inspectError' | 'pendingBuilds'>,
+): DirectFailureHint | undefined {
+  if (
+    state.phase !== 'failed'
+    || state.pendingBuilds.length > 0
+    || state.errorCode === 'incompatible-version'
+    || state.errorCode === 'lock-timeout'
+    || state.errorCode === 'busy'
+  ) {
+    return undefined
+  }
+  const text = `${state.inspectError?.reason ?? ''}\n${state.message}`.toLowerCase()
+  if (
+    /\bspawn\s+(?:[^\s]*[/\\])?git(?:\.exe)?\s+enoent\b/.test(text)
+    || DIRECT_GIT_COMMAND_ENOENT_PATTERN.test(text)
+    || /['"]?git(?:\.exe)?['"]?\s+(?:is not recognized\b|不是内部或外部命令)/.test(text)
+  ) {
+    return 'git-missing'
+  }
+  const isGitNetworkFailure = /\berr_pnpm_git_[a-z0-9_]+\b/.test(text)
+    || /\bfatal:\s*unable to access\b/.test(text)
+  const isNetworkLike = state.inspectError?.problem === 'network'
+    || isGitNetworkFailure
+    || /\b(?:etimedout|esockettimedout|econnrefused|econnreset|enotfound|eai_again|enetunreach|ehostunreach|und_err_[a-z0-9_]+|err_pnpm_meta_fetch_fail|err_pnpm_fetch_timeout)\b/.test(text)
+    || /(?:timed?\s*out|(?:fetch|connect(?:ion)?|request|socket|read|headers?|body|idle)\s+timeout)/.test(text)
+    || text.includes('unable to access')
+    || text.includes('could not resolve host')
+    || text.includes('socket hang up')
+  if (!isNetworkLike) return undefined
+  if (isGitNetworkFailure) return 'git-network'
+  const trimmedSpec = state.spec.trim()
+  if (packageNameFromInstallSpec(trimmedSpec) !== '') return 'npm-network'
+  if (/^(?:git\+|github:)|(?:github\.com|gitee\.com)/i.test(trimmedSpec)) return 'git-network'
+  return undefined
+}
 /** Basic sanity check for user-entered package names, Git URLs, tarballs, or local directories. */
 export function isManualInstallInputValid(raw: string): boolean {
   const trimmed = raw.trim()
@@ -318,7 +358,7 @@ export function createDirectInstaller(
       }
       const specKind = inspection.value.kind
       requestId = createInstallRequestId() as RequestId
-      set({ phase: 'installing', inspectError: undefined })
+      set({ phase: 'installing', registry: inspection.value.registry, inspectError: undefined })
       try {
         const result = await api.installBundle(spec, {
           requestId,
@@ -352,13 +392,17 @@ export function createDirectInstaller(
   return {
     getSnapshot: () => state,
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
-    async start(input: string | string[]) {
+    async start(input: string | string[], options?: { readonly registry?: string | null }) {
       if (busy()) return
       const specs = [...new Set(typeof input === 'string' ? [input] : input)]
       if (!specs.length || specs.some(spec => !isInstallSpec(spec))) return
       cancellation = { status: 'none' }
       const queue = specs.map(spec => ({ spec, phase: 'idle' as const, message: '' }))
-      await run(specs[0]!, [], queue, { origin: 'catalog', enabled: true })
+      await run(specs[0]!, [], queue, {
+        origin: 'catalog',
+        enabled: true,
+        ...(options?.registry !== undefined ? { registry: options.registry } : {}),
+      })
     },
     async startManual(rawSpec: string, options: ManualInstallOptions = {}) {
       if (busy()) return
@@ -391,8 +435,13 @@ export function createDirectInstaller(
     // The Host writes each approval into allowBuilds and refuses a name that is
     // no longer pending ('stale-approval'): a retry carries no approvals, and an
     // approval names only what the failed run left pending.
-    async retry() {
-      if (state.phase === 'failed' && !state.pendingBuilds.length) await run(state.spec, [], undefined, runOptions)
+    async retry(overrides?: { readonly registry?: string | null }) {
+      if (state.phase === 'failed' && !state.pendingBuilds.length) {
+        const nextOptions = overrides?.registry !== undefined
+          ? { ...runOptions, registry: overrides.registry }
+          : runOptions
+        await run(state.spec, [], undefined, nextOptions)
+      }
     },
     reset() {
       if (!busy()) {

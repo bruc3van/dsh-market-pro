@@ -11,7 +11,7 @@
  * - `project-dsh`: `<projectDir>/.dsh/skills/<name>` (project-scoped)
  */
 import { randomBytes } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type {
@@ -159,6 +159,7 @@ export function resolveSkillInstallTarget(
   scope: FeaturedSkillInstallScope,
   projectDir: string | undefined,
   home: string = homedir(),
+  dshHome?: string,
 ): SkillTargetResolution {
   if (!SAFE_SKILL_DIR_NAME.test(item.name)) {
     return { ok: false, code: 'invalid-skill', error: `invalid skill directory name "${item.name}"` }
@@ -166,7 +167,8 @@ export function resolveSkillInstallTarget(
   let rootDir: string
   let normalizedProjectDir: string | undefined
   if (scope === 'user-dsh') {
-    rootDir = join(home, '.dsh', 'skills')
+    const cleanDshHome = dshHome?.trim() ?? ''
+    rootDir = cleanDshHome !== '' ? join(resolve(cleanDshHome), 'skills') : join(home, '.dsh', 'skills')
   } else if (scope === 'user-agents') {
     rootDir = join(home, '.agents', 'skills')
   } else {
@@ -190,6 +192,238 @@ export function resolveSkillInstallTarget(
   }
 }
 
+const DEFAULT_FS_RETRY_DELAYS_MS = [100, 200, 400, 600, 800, 1000] as const
+
+function isTransientLockError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null | undefined)?.code
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
+}
+
+function errorCodeOf(error: unknown): string {
+  const code = (error as { code?: unknown } | null | undefined)?.code
+  return typeof code === 'string' ? code : ''
+}
+
+function fsRetryDelays(retryDelayMs?: number): readonly number[] {
+  if (retryDelayMs === undefined) return DEFAULT_FS_RETRY_DELAYS_MS
+  return DEFAULT_FS_RETRY_DELAYS_MS.map((_, i) => retryDelayMs * (i + 1))
+}
+
+function customSkillRoots(dshHome?: string): readonly string[] {
+  const cleanDshHome = dshHome?.trim() ?? ''
+  return cleanDshHome !== '' ? [join(resolve(cleanDshHome), 'skills')] : []
+}
+
+function abortErrorOf(signal: AbortSignal): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error('installation cancelled')
+}
+
+async function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw abortErrorOf(signal)
+  await new Promise<void>((resolveDelay, rejectDelay) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolveDelay()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      rejectDelay(abortErrorOf(signal!))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function makeWritableRecursive(target: string): Promise<void> {
+  try {
+    const info = await lstat(target)
+    if (info.isSymbolicLink()) return
+    await chmod(target, info.isDirectory() ? (info.mode | 0o700) : (info.mode | 0o200)).catch(() => undefined)
+    if (!info.isDirectory()) return
+    const entries = await readdir(target)
+    for (const entry of entries) {
+      await makeWritableRecursive(join(target, entry))
+    }
+  } catch {
+    // Best-effort permission relaxation before cleanup or overwrite.
+  }
+}
+
+async function renameWithRetry(
+  from: string,
+  to: string,
+  options: { readonly retryDelayMs?: number; readonly renameFn?: typeof rename; readonly signal?: AbortSignal } = {},
+): Promise<void> {
+  const fn = options.renameFn ?? rename
+  const delays = fsRetryDelays(options.retryDelayMs)
+  let lastError: unknown
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    if (options.signal?.aborted) throw abortErrorOf(options.signal)
+    try {
+      await fn(from, to)
+      return
+    } catch (error) {
+      lastError = error
+      if (options.signal?.aborted) throw abortErrorOf(options.signal)
+      if (!isTransientLockError(error) || attempt === delays.length) throw error
+      if (attempt === 0) await makeWritableRecursive(from)
+      await delayWithSignal(delays[attempt]!, options.signal)
+    }
+  }
+  throw lastError
+}
+
+async function rmWithRetry(
+  target: string,
+  options: { readonly recursive?: boolean; readonly force?: boolean; readonly retryDelayMs?: number } = {},
+): Promise<void> {
+  const delays = fsRetryDelays(options.retryDelayMs)
+  let lastError: unknown
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    try {
+      await rm(target, { recursive: options.recursive ?? false, force: options.force ?? false })
+      return
+    } catch (error) {
+      lastError = error
+      if (!isTransientLockError(error) || attempt === delays.length) throw error
+      if (attempt === 0) await makeWritableRecursive(target)
+      await new Promise(resolveDelay => setTimeout(resolveDelay, delays[attempt]!))
+    }
+  }
+  throw lastError
+}
+
+async function removeIfSymlinkOrConflict(
+  target: string,
+  expectDir: boolean,
+  retryDelayMs?: number,
+): Promise<void> {
+  try {
+    const info = await lstat(target)
+    const conflicts = info.isSymbolicLink() || (expectDir ? !info.isDirectory() : info.isDirectory())
+    if (conflicts) {
+      await makeWritableRecursive(target)
+      await rmWithRetry(target, { recursive: info.isDirectory() && !info.isSymbolicLink(), force: true, retryDelayMs })
+    }
+  } catch (error) {
+    if (errorCodeOf(error) !== 'ENOENT') throw error
+  }
+}
+
+async function ensureSafeParentDirs(
+  destDir: string,
+  relFilePath: string,
+  retryDelayMs?: number,
+): Promise<void> {
+  const parts = relFilePath.split('/').slice(0, -1)
+  let current = destDir
+  for (const part of parts) {
+    current = join(current, part)
+    await removeIfSymlinkOrConflict(current, true, retryDelayMs)
+    await mkdir(current, { recursive: true })
+  }
+}
+
+async function writeSkillTreeFiles(
+  destDir: string,
+  files: ReadonlyMap<string, Buffer>,
+  executeBits: ReadonlyMap<string, number> | undefined,
+  provenance: string,
+  sanitizeExisting = false,
+  retryDelayMs?: number,
+): Promise<void> {
+  for (const [relPath, content] of files) {
+    const destFile = resolve(destDir, relPath)
+    const relCheck = relative(destDir, destFile)
+    if (relCheck === '' || relCheck.startsWith('..') || isAbsolute(relCheck)) {
+      throw new Error(`unsafe extracted file path "${relPath}"`)
+    }
+    if (sanitizeExisting) {
+      await ensureSafeParentDirs(destDir, relPath, retryDelayMs)
+      await removeIfSymlinkOrConflict(destFile, false, retryDelayMs)
+    } else {
+      await mkdir(dirname(destFile), { recursive: true })
+    }
+    await makeWritableRecursive(destFile)
+    await writeFile(destFile, content, { mode: 0o666 | (executeBits?.get(relPath) ?? 0) })
+  }
+  const provenancePath = join(destDir, SKILL_PROVENANCE_FILE)
+  if (sanitizeExisting) {
+    await removeIfSymlinkOrConflict(provenancePath, false, retryDelayMs)
+  }
+  await makeWritableRecursive(provenancePath)
+  await writeFile(provenancePath, provenance, 'utf8')
+}
+
+async function pruneExtraneousFiles(destDir: string, expectedRelPaths: ReadonlySet<string>, retryDelayMs?: number): Promise<void> {
+  const walk = async (dir: string, relPrefix: string): Promise<boolean> => {
+    const entries = await readdir(dir, { withFileTypes: true })
+    let hasKept = false
+    for (const entry of entries) {
+      const fullPath = join(dir, entry.name)
+      const relPath = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`
+      if (entry.isDirectory()) {
+        const subKept = await walk(fullPath, relPath)
+        if (!subKept) {
+          await rmWithRetry(fullPath, { recursive: true, force: true, retryDelayMs }).catch(() => undefined)
+        } else {
+          hasKept = true
+        }
+      } else if (!expectedRelPaths.has(relPath)) {
+        await makeWritableRecursive(fullPath)
+        await rmWithRetry(fullPath, { force: true, retryDelayMs })
+      } else {
+        hasKept = true
+      }
+    }
+    return hasKept
+  }
+  await walk(destDir, '')
+}
+
+async function copyStageIntoTarget(
+  targetPath: string,
+  files: ReadonlyMap<string, Buffer>,
+  executeBits: ReadonlyMap<string, number> | undefined,
+  provenance: string,
+  options: {
+    readonly overwrite: boolean
+    readonly existedBefore: boolean
+    readonly retryDelayMs?: number
+    readonly signal?: AbortSignal
+  },
+): Promise<void> {
+  if (options.signal?.aborted) throw abortErrorOf(options.signal)
+  let existedAsRealDir = false
+  try {
+    const info = await lstat(targetPath)
+    if (!options.overwrite) {
+      throw Object.assign(new Error(`skill directory already exists at ${targetPath}`), { code: 'EEXIST' })
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      await rmWithRetry(targetPath, { force: false, retryDelayMs: options.retryDelayMs })
+    } else {
+      existedAsRealDir = true
+    }
+  } catch (error) {
+    if (errorCodeOf(error) !== 'ENOENT') throw error
+  }
+
+  await mkdir(targetPath, { recursive: true })
+  await makeWritableRecursive(targetPath)
+  try {
+    await writeSkillTreeFiles(targetPath, files, executeBits, provenance, existedAsRealDir, options.retryDelayMs)
+    if (existedAsRealDir) {
+      const expected = new Set<string>([...files.keys(), SKILL_PROVENANCE_FILE])
+      await pruneExtraneousFiles(targetPath, expected, options.retryDelayMs)
+    }
+  } catch (error) {
+    if (!existedAsRealDir && !options.existedBefore) {
+      await rmWithRetry(targetPath, { recursive: true, force: true, retryDelayMs: options.retryDelayMs }).catch(() => undefined)
+    }
+    throw error
+  }
+}
+
 async function pathExists(path: string): Promise<boolean> {
   try {
     await lstat(path)
@@ -202,6 +436,7 @@ async function pathExists(path: string): Promise<boolean> {
 
 export interface InstallFeaturedSkillOptions {
   readonly home?: string
+  readonly dshHome?: string
   readonly fetchImpl?: typeof fetch
   readonly archiveUrls?: (source: string, commit: string) => readonly string[]
   readonly timeoutMs?: number
@@ -210,6 +445,8 @@ export interface InstallFeaturedSkillOptions {
   readonly jsDelivrFallback?: boolean
   readonly jsDelivrDataApiBase?: string
   readonly jsDelivrFileHosts?: readonly string[]
+  readonly retryDelayMs?: number
+  readonly renameImpl?: typeof rename
 }
 
 async function readResponseWithLimit(response: Response, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
@@ -496,7 +733,7 @@ export async function installFeaturedSkillOnHost(
     return failResult(item.id, item.name, request.scope, '', 'cancelled', 'installation cancelled')
   }
 
-  const resolved = resolveSkillInstallTarget(item, request.scope, request.projectDir, options.home)
+  const resolved = resolveSkillInstallTarget(item, request.scope, request.projectDir, options.home, options.dshHome)
   if (!resolved.ok) {
     return failResult(item.id, item.name, request.scope, '', resolved.code, resolved.error)
   }
@@ -616,19 +853,29 @@ export async function installFeaturedSkillOnHost(
 
   const hasScripts = [...files.keys()].some(rel => SCRIPT_PATH_PATTERN.test(rel) || SCRIPT_EXT_PATTERN.test(rel))
 
-  const stageDir = join(rootDir, `.dsh-skill-stage-${randomBytes(6).toString('hex')}`)
+  // Stage outside `skills/` (same parent volume) so directory scanners never lock the staging folder.
+  const stagingRoot = join(dirname(rootDir), '.dsh-skill-tmp')
+  const stageDir = join(stagingRoot, `.dsh-skill-stage-${randomBytes(6).toString('hex')}`)
   let backupDir: string | undefined
+  let committed = false
+  let movedToBackup = false
+  let restoredFromBackup = false
+  let writeStage: 'mkdir' | 'write' | 'rename' | 'copy' = 'mkdir'
+  const wrapFsError = (stage: 'mkdir' | 'write' | 'rename' | 'copy', error: unknown): string => {
+    const label = stage === 'mkdir'
+      ? 'skill mkdir failed'
+      : stage === 'write'
+        ? 'skill write failed'
+        : stage === 'rename'
+          ? 'skill rename failed'
+          : 'skill copy fallback failed'
+    return `${label}: ${describeErrorWithCode(error)}`
+  }
   try {
+    writeStage = 'mkdir'
+    await mkdir(rootDir, { recursive: true })
     await mkdir(stageDir, { recursive: true })
-    for (const [relPath, content] of files) {
-      const destFile = resolve(stageDir, relPath)
-      const relCheck = relative(stageDir, destFile)
-      if (relCheck === '' || relCheck.startsWith('..') || isAbsolute(relCheck)) {
-        throw new Error(`unsafe extracted file path "${relPath}"`)
-      }
-      await mkdir(dirname(destFile), { recursive: true })
-      await writeFile(destFile, content, { mode: 0o666 | (executeBits?.get(relPath) ?? 0) })
-    }
+    writeStage = 'write'
     const provenance = `${JSON.stringify({
       schemaVersion: 1,
       featuredId: item.id,
@@ -636,31 +883,75 @@ export async function installFeaturedSkillOnHost(
       path: item.path,
       commit: item.commit,
     }, null, 2)}\n`
-    await writeFile(join(stageDir, SKILL_PROVENANCE_FILE), provenance, 'utf8')
+    await writeSkillTreeFiles(stageDir, files, executeBits, provenance)
     if (signal.aborted) {
       return failResult(item.id, item.name, request.scope, targetPath, 'cancelled', 'installation cancelled')
     }
 
     const existsNow = await pathExists(targetPath)
+    if (existsNow && request.overwrite !== true) {
+      return failResult(item.id, item.name, request.scope, targetPath, 'already-exists', `skill directory already exists at ${targetPath}`)
+    }
+    writeStage = 'rename'
     if (existsNow) {
-      if (request.overwrite !== true) {
-        return failResult(item.id, item.name, request.scope, targetPath, 'already-exists', `skill directory already exists at ${targetPath}`)
-      }
-      backupDir = join(rootDir, `.dsh-skill-bak-${randomBytes(6).toString('hex')}`)
-      await rename(targetPath, backupDir)
+      const currentBackupDir = join(stagingRoot, `.dsh-skill-bak-${randomBytes(6).toString('hex')}`)
+      backupDir = currentBackupDir
       try {
-        await rename(stageDir, targetPath)
-      } catch (swapError) {
-        await rename(backupDir, targetPath).catch(() => undefined)
+        await renameWithRetry(targetPath, currentBackupDir, {
+          retryDelayMs: options.retryDelayMs,
+          renameFn: options.renameImpl,
+          signal,
+        })
+        movedToBackup = true
+        await renameWithRetry(stageDir, targetPath, {
+          retryDelayMs: options.retryDelayMs,
+          renameFn: options.renameImpl,
+          signal,
+        })
+        await rmWithRetry(currentBackupDir, { recursive: true, force: true, retryDelayMs: options.retryDelayMs }).catch(() => undefined)
         backupDir = undefined
-        throw swapError
+      } catch (swapError) {
+        if (movedToBackup) {
+          try {
+            await renameWithRetry(currentBackupDir, targetPath, {
+              retryDelayMs: options.retryDelayMs,
+              renameFn: options.renameImpl,
+            })
+            restoredFromBackup = true
+            backupDir = undefined
+          } catch {
+            // Keep backupDir intact so cleanup does not discard unrecovered backup data on failure.
+          }
+        }
+        if (signal.aborted || !isTransientLockError(swapError)) throw swapError
+        writeStage = 'copy'
+        await copyStageIntoTarget(targetPath, files, executeBits, provenance, {
+          overwrite: true,
+          existedBefore: !movedToBackup || restoredFromBackup,
+          retryDelayMs: options.retryDelayMs,
+          signal,
+        })
       }
-      await rm(backupDir, { recursive: true, force: true }).catch(() => undefined)
-      backupDir = undefined
     } else {
-      await rename(stageDir, targetPath)
+      try {
+        await renameWithRetry(stageDir, targetPath, {
+          retryDelayMs: options.retryDelayMs,
+          renameFn: options.renameImpl,
+          signal,
+        })
+      } catch (moveError) {
+        if (signal.aborted || !isTransientLockError(moveError)) throw moveError
+        writeStage = 'copy'
+        await copyStageIntoTarget(targetPath, files, executeBits, provenance, {
+          overwrite: request.overwrite === true,
+          existedBefore: false,
+          retryDelayMs: options.retryDelayMs,
+          signal,
+        })
+      }
     }
 
+    committed = true
     return {
       ok: true,
       id: item.id,
@@ -675,7 +966,7 @@ export async function installFeaturedSkillOnHost(
     if (signal.aborted) {
       return failResult(item.id, item.name, request.scope, targetPath, 'cancelled', 'installation cancelled')
     }
-    const code = (error as { code?: unknown } | null | undefined)?.code
+    const code = errorCodeOf(error)
     if ((code === 'EEXIST' || code === 'ENOTEMPTY') && request.overwrite !== true) {
       return failResult(item.id, item.name, request.scope, targetPath, 'already-exists', `skill directory already exists at ${targetPath}`)
     }
@@ -685,17 +976,24 @@ export async function installFeaturedSkillOnHost(
       request.scope,
       targetPath,
       'write-failed',
-      describeErrorWithCode(error),
+      wrapFsError(writeStage, error),
     )
   } finally {
-    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined)
-    if (backupDir !== undefined) {
-      await rm(backupDir, { recursive: true, force: true }).catch(() => undefined)
+    await rmWithRetry(stageDir, { recursive: true, force: true, retryDelayMs: options.retryDelayMs }).catch(() => undefined)
+    if (backupDir !== undefined && (committed || !movedToBackup || restoredFromBackup)) {
+      await rmWithRetry(backupDir, { recursive: true, force: true, retryDelayMs: options.retryDelayMs }).catch(() => undefined)
     }
+    await rmdir(stagingRoot).catch(() => undefined)
   }
 }
 
-function findSkillsRootDir(targetPath: string): string | null {
+function findSkillsRootDir(targetPath: string, extraSkillRoots: readonly string[] = []): string | null {
+  for (const extraRoot of extraSkillRoots) {
+    const rel = relative(extraRoot, targetPath)
+    if (rel !== '' && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel)) {
+      return extraRoot
+    }
+  }
   let cursor = dirname(targetPath)
   while (true) {
     const parent = dirname(cursor)
@@ -709,21 +1007,27 @@ function findSkillsRootDir(targetPath: string): string | null {
   }
 }
 
+export interface DeleteInstalledSkillOptions {
+  readonly dshHome?: string
+}
+
 /**
  * Safely delete one locally installed Agent Skill directory from disk.
  *
- * Refuses anything outside a recognized `.dsh/skills/` or `.agents/skills/`
- * directory (including symlinked skills roots or symlinked intermediate parent
- * directories), refuses `node_modules` / `.asar` / bundled paths, removes
- * direct symlinks without following them, and verifies real directories contain
- * a root `SKILL.md` before deleting.
+ * Refuses anything outside a recognized `.dsh/skills/`, `.agents/skills/`, or
+ * configured `<dshHome>/skills/` directory (including symlinked skills roots or
+ * symlinked intermediate parent directories), refuses `node_modules` / `.asar` /
+ * bundled paths, removes direct symlinks without following them, and verifies
+ * real directories contain a root `SKILL.md` before deleting.
  */
 export async function deleteInstalledSkillOnHost(
   request: DeleteInstalledSkillRequest,
+  options: DeleteInstalledSkillOptions = {},
 ): Promise<DeleteInstalledSkillResult> {
   const name = request.name.trim()
   const rawPath = request.sourcePath.trim()
-  if (name === '' || !isDeletableSkillPath(rawPath)) {
+  const extraRoots = customSkillRoots(options.dshHome)
+  if (name === '' || !isDeletableSkillPath(rawPath, extraRoots)) {
     return {
       ok: false,
       name,
@@ -733,8 +1037,8 @@ export async function deleteInstalledSkillOnHost(
     }
   }
   const targetPath = resolve(rawPath)
-  const skillsRoot = findSkillsRootDir(targetPath)
-  if (!isDeletableSkillPath(targetPath) || skillsRoot === null) {
+  const skillsRoot = findSkillsRootDir(targetPath, extraRoots)
+  if (!isDeletableSkillPath(targetPath, extraRoots) || skillsRoot === null) {
     return {
       ok: false,
       name,
@@ -762,7 +1066,8 @@ export async function deleteInstalledSkillOnHost(
       || relParent.startsWith('..\\')
       || isAbsolute(relParent)
     const realTarget = join(realParent, basename(targetPath))
-    if (escapesRoot || !isDeletableSkillPath(realTarget)) {
+    const realCheckRoots = extraRoots.length > 0 ? [...extraRoots, realSkillsRoot] : undefined
+    if (escapesRoot || !isDeletableSkillPath(realTarget, realCheckRoots)) {
       return {
         ok: false,
         name,
@@ -796,7 +1101,7 @@ export async function deleteInstalledSkillOnHost(
         error: 'target directory does not contain SKILL.md and will not be deleted',
       }
     }
-    await rm(realTarget, { recursive: true, force: false })
+    await rmWithRetry(realTarget, { recursive: true, force: false })
     return { ok: true, name, targetPath, error: '' }
   } catch (error) {
     const code = (error as { code?: unknown } | null | undefined)?.code

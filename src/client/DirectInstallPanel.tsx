@@ -16,10 +16,18 @@ import { installChoices, installLabel } from './installTargets.ts'
 import { useBusyModalGuard } from './modalGuard.ts'
 import { ownedByTarget } from './owned.ts'
 import {
+  classifyDirectFailureHint,
   reconcileSelectedTargets,
   shouldRefreshInstalledAfterDirect,
   type DirectInstaller,
 } from './directInstall.ts'
+import {
+  NPMMIRROR_REGISTRY,
+  OFFICIAL_NPM_REGISTRY,
+  isNpmmirrorRegistryUrl,
+  readStoredRegistry,
+  writeStoredRegistry,
+} from './registryMemory.ts'
 import { installedReviewTargets, type ReviewTarget } from './reviewPrompt.ts'
 import { PluginLogo } from './PluginLogo.tsx'
 
@@ -109,10 +117,30 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
   const showDetails = detailTargets.length > 0 || Boolean(info?.requirements.length || info?.note || manual)
   const needsApproval = showResult && state.phase === 'failed' && state.pendingBuilds.length > 0
   const isIncompatFailure = showResult && state.phase === 'failed' && state.errorCode === 'incompatible-version'
+  const failureHint = showResult ? classifyDirectFailureHint(state) : undefined
+  const inspectedRegistries = state.inspectError?.registries?.filter(
+    (entry): entry is string => typeof entry === 'string' && entry.trim() !== '',
+  )
+  const effectiveFailedRegistry = state.registry !== undefined && state.registry !== null && state.registry.trim() !== ''
+    ? state.registry
+    : (inspectedRegistries?.length === 1 ? inspectedRegistries[0] : state.registry)
+  const alternateRegistry = failureHint === 'npm-network'
+    ? (isNpmmirrorRegistryUrl(effectiveFailedRegistry) ? OFFICIAL_NPM_REGISTRY : NPMMIRROR_REGISTRY)
+    : undefined
   const finished = showResult && state.phase === 'done'
   const canDismiss = !busy || (state.phase === 'unknown' && !state.recovering)
   const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(!canDismiss || reviewBusy)
-  const start = () => { if (chosen.length) { setSubmitted(true); void installer.start(chosen.map(target => target.install)) } }
+  const start = () => {
+    if (!chosen.length) return
+    setSubmitted(true)
+    const remembered = readStoredRegistry()
+    const registryOption = remembered?.kind === 'offered' && remembered.registry === null
+      ? { registry: null }
+      : typeof remembered?.registry === 'string' && remembered.registry.trim() !== ''
+        ? { registry: remembered.registry.trim() }
+        : undefined
+    void installer.start(chosen.map(target => target.install), registryOption)
+  }
   const reviewTargets = showResult && !busy ? installedReviewTargets(state) : []
   const reviewButton = reviewTargets.length > 0 ? <MarketButton
     size="md"
@@ -176,6 +204,7 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
         message={state.message}
         queueLength={state.queue.length}
         dshVersion={dshVersion}
+        failureHint={failureHint}
         t={t}
       />
     )}
@@ -265,6 +294,27 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
           )}
           <MarketButton size="md" intent="secondary" onClick={dismiss}>{t(showResult ? 'direct.close' : 'direct.dismiss')}</MarketButton>
           {reviewButton}
+          {alternateRegistry !== undefined && (
+            <MarketButton
+              size="md"
+              intent="secondary"
+              onClick={() => {
+                const targetRegistry = alternateRegistry
+                void installer.retry({ registry: targetRegistry }).then(() => {
+                  const latest = installer.getSnapshot()
+                  if (
+                    latest.origin !== 'manual'
+                    && latest.phase === 'done'
+                    && (latest.application === 'applied' || latest.application === 'restart-required')
+                  ) {
+                    writeStoredRegistry({ kind: 'offered', registry: targetRegistry })
+                  }
+                })
+              }}
+            >
+              {t(isNpmmirrorRegistryUrl(alternateRegistry) ? 'direct.retryNpmmirror' : 'direct.retryOfficial')}
+            </MarketButton>
+          )}
           {!isIncompatFailure && (
             <MarketButton size="md" intent="primary" disabled={!chosen.length && !showResult} onClick={showResult && state.phase === 'failed' ? () => { void installer.retry() } : start}>{showResult && state.phase === 'failed' ? t('direct.retry') : `${t('direct.confirm')}${chosen.length > 1 ? ` (${chosen.length})` : ''}`}</MarketButton>
           )}

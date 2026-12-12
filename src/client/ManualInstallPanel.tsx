@@ -17,42 +17,13 @@ import {
 } from './directInstall.ts'
 import { installedReviewTargets, type ReviewTarget } from './reviewPrompt.ts'
 
-const REGISTRY_MEMORY_KEY = 'dsh-market-pro:install-registry:v1'
+import {
+  readStoredRegistry,
+  writeStoredRegistry,
+} from './registryMemory.ts'
+
 const PNPM_DEFAULT_VALUE = '__pnpm_default__'
 const CUSTOM_REGISTRY_VALUE = '__custom__'
-
-interface StoredRegistryChoice {
-  readonly kind: 'offered' | 'custom'
-  readonly registry: string | null
-}
-
-function readStoredRegistry(): StoredRegistryChoice | null {
-  try {
-    const raw = window.localStorage.getItem(REGISTRY_MEMORY_KEY)
-    if (!raw) return null
-    const parsed: unknown = JSON.parse(raw)
-    if (parsed === null || typeof parsed !== 'object') return null
-    const kind = (parsed as { kind?: unknown }).kind
-    const registry = (parsed as { registry?: unknown }).registry
-    if (kind === 'custom' && typeof registry === 'string') {
-      return { kind: 'custom', registry }
-    }
-    if (kind === 'offered' && (registry === null || typeof registry === 'string')) {
-      return { kind: 'offered', registry }
-    }
-  } catch {
-    /* ignore storage errors */
-  }
-  return null
-}
-
-function writeStoredRegistry(choice: StoredRegistryChoice): void {
-  try {
-    window.localStorage.setItem(REGISTRY_MEMORY_KEY, JSON.stringify(choice))
-  } catch {
-    /* ignore storage errors */
-  }
-}
 
 function encodeRegistryOption(registry: string | null): string {
   return registry === null ? PNPM_DEFAULT_VALUE : `url:${registry}`

@@ -18,10 +18,11 @@
  * different and wrong statement.
  */
 import { homedir } from 'node:os'
-import { posix, win32 } from 'node:path'
+import { join, posix, resolve, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { MarketSkill, MarketSkillsResult } from './contract.ts'
 import { readAgentsSkillLock, readInstalledSkillFeaturedId, type AgentsSkillLockEntry } from './skillInstall.ts'
+import { isDeletableSkillPath } from './skillsFeatured.ts'
 
 /** The registry face this module needs — structural, so the plugin body owns the import. */
 interface SkillRegistryFace {
@@ -50,7 +51,16 @@ function text(value: unknown, limit: number): string {
 }
 
 /** Show conventional skill roots; abbreviate verified workspace/home ancestors. */
-export function skillDirectory(directory: string, cwd?: string, home = homedir()): string {
+export function skillDirectory(directory: string, cwd?: string, home = homedir(), dshHome?: string): string {
+  const cleanDshHome = dshHome?.trim() ?? ''
+  if (cleanDshHome !== '') {
+    const customSkillsRoot = join(resolve(cleanDshHome), 'skills')
+    const customPaths = win32.isAbsolute(customSkillsRoot) && !posix.isAbsolute(customSkillsRoot) ? win32 : posix
+    const relCustom = customPaths.relative(customSkillsRoot, directory)
+    if (relCustom !== '' && relCustom !== '..' && !relCustom.startsWith(`..${customPaths.sep}`) && !customPaths.isAbsolute(relCustom)) {
+      directory = customSkillsRoot
+    }
+  }
   const root = directory.match(/^(.*?[\\/](?:\.agents|\.dsh)[\\/]skills)(?:[\\/]|$)/)
   directory = root?.[1] ?? directory
   const paths = win32.isAbsolute(directory) && !posix.isAbsolute(directory) ? win32 : posix
@@ -183,6 +193,7 @@ export async function readSkills(
   ctx: Context,
   sessionId: string,
   signal: AbortSignal,
+  options: { readonly dshHome?: string } = {},
 ): Promise<MarketSkillsResult> {
   let resolved: SkillViewResolution
   try {
@@ -201,6 +212,8 @@ export async function readSkills(
       agentsLockPromise ??= readAgentsSkillLock()
       return agentsLockPromise
     }
+    const cleanDshHome = options.dshHome?.trim() ?? ''
+    const extraSkillRoots = cleanDshHome !== '' ? [join(resolve(cleanDshHome), 'skills')] : undefined
     const skills: MarketSkill[] = await Promise.all(observation.skills.map(async (entry): Promise<MarketSkill> => {
       const name = text(entry.name, 120)
       const dirPath = entry.resourceBase?.kind === 'directory' && validPath(entry.resourceBase.path)
@@ -214,6 +227,9 @@ export async function readSkills(
               ? { agentsLock: await getAgentsLock() }
               : { agentsLock: new Map() }),
           })
+      const deletable = dirPath === undefined
+        ? undefined
+        : entry.source !== 'bundled' && isDeletableSkillPath(dirPath, extraSkillRoots)
       return {
         name,
         description: text(entry.description, 400),
@@ -223,11 +239,12 @@ export async function readSkills(
         ...(validPath(entry.path) ? { instructionPath: entry.path } : {}),
         ...(entry.resourceBase?.kind === 'directory'
           ? {
-              sourceDirectory: skillDirectory(entry.resourceBase.path, cwd),
+              sourceDirectory: skillDirectory(entry.resourceBase.path, cwd, undefined, cleanDshHome || undefined),
               ...(dirPath !== undefined ? { sourcePath: dirPath } : {}),
             }
           : {}),
         ...(featuredId === undefined ? {} : { featuredId }),
+        ...(deletable === undefined ? {} : { deletable }),
         modelInvocable: entry.invocation.modelInvocable,
         userInvocable: entry.invocation.userInvocable,
       }

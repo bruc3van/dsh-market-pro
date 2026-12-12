@@ -94,6 +94,7 @@ function skillRowKey(skill: MarketSkill): string {
 
 function canDeleteInstalledSkill(skill: MarketSkill): boolean {
   if (originOf(skill) === 'bundled') return false
+  if (skill.deletable !== undefined) return skill.deletable
   return isDeletableSkillPath(skill.sourcePath)
 }
 
@@ -909,6 +910,11 @@ function skillInstallErrorText(t: MarketLocale, result: InstallFeaturedSkillResu
     case 'download-failed': return t('skills.featured.installError.downloadFailed', { reason: result.error })
     case 'invalid-skill': return t('skills.featured.installError.invalidSkill')
     case 'cancelled': return t('skills.featured.installError.cancelled')
+    case 'write-failed':
+      if (/\b(?:EPERM|EACCES)\b/i.test(result.error)) {
+        return t('skills.featured.installError.permission', { reason: result.error })
+      }
+      return t('skills.featured.installFailed', { reason: result.error || 'unknown error' })
     default: return t('skills.featured.installFailed', { reason: result.error || 'unknown error' })
   }
 }

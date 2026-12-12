@@ -235,12 +235,28 @@ export function featuredForSkill(
   return key === '' ? undefined : featuredSkillById.get(key)
 }
 
+function normalizeExtraSkillRoot(root: string): string | null {
+  const trimmed = root.trim()
+  if (trimmed === '' || trimmed.length > 4096 || /[\u0000-\u001f]/.test(trimmed)) return null
+  const normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/, '')
+  const isAbs = normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)
+  if (!isAbs) return null
+  const segments = normalized.split('/').filter(Boolean)
+  if (segments.length === 0 || segments.some(seg => seg === '.' || seg === '..')) return null
+  const lower = segments.map(seg => seg.toLowerCase())
+  if (lower.includes('node_modules') || lower.some(seg => seg.endsWith('.asar'))) return null
+  return normalized
+}
+
 /**
  * Pure check whether an installed skill directory path sits strictly inside a
- * user/project `.dsh/skills/` or `.agents/skills/` root and is safe to offer
- * for deletion (never bundled, never `node_modules`, never the skills root).
+ * user/project `.dsh/skills/`, `.agents/skills/`, or verified extra root and
+ * is safe to offer for deletion (never bundled, never `node_modules`, never the skills root).
  */
-export function isDeletableSkillPath(sourcePath: string | undefined): boolean {
+export function isDeletableSkillPath(
+  sourcePath: string | undefined,
+  extraSkillRoots?: readonly string[],
+): boolean {
   if (typeof sourcePath !== 'string') return false
   const trimmed = sourcePath.trim()
   if (trimmed === '' || trimmed.length > 4096 || /[\u0000-\u001f]/.test(trimmed)) return false
@@ -248,10 +264,24 @@ export function isDeletableSkillPath(sourcePath: string | undefined): boolean {
   const isAbs = normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)
   if (!isAbs) return false
   const segments = normalized.split('/').filter(Boolean)
-  if (segments.length < 3) return false
+  if (segments.length < 2) return false
   if (segments.some(seg => seg === '.' || seg === '..')) return false
   const lower = segments.map(seg => seg.toLowerCase())
   if (lower.includes('node_modules') || lower.some(seg => seg.endsWith('.asar'))) return false
+  if (extraSkillRoots !== undefined) {
+    for (const root of extraSkillRoots) {
+      const normalizedRoot = normalizeExtraSkillRoot(root)
+      if (normalizedRoot === null) continue
+      const prefix = `${normalizedRoot}/`
+      const matches = /^[A-Za-z]:\//.test(normalizedRoot)
+        ? normalized.toLowerCase().startsWith(prefix.toLowerCase())
+        : normalized.startsWith(prefix)
+      if (matches && normalized.length > prefix.length) {
+        return true
+      }
+    }
+  }
+  if (segments.length < 3) return false
   for (let i = 0; i < lower.length - 2; i += 1) {
     if ((lower[i] === '.dsh' || lower[i] === '.agents') && lower[i + 1] === 'skills') {
       return i + 2 < lower.length

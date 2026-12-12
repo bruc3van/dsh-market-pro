@@ -205,6 +205,15 @@ test('classifyInstallError maps arbitrary error strings and structured hints to 
   assert.equal(classifyInstallError('拒绝访问。'), 'permission')
   assert.equal(classifyInstallError('opaque git error', { stage: 'install', specKind: 'git', exitCode: 128 }), 'git_failed')
   assert.equal(classifyInstallError('failed', { inspectProblem: 'unknown', errorCode: 'incompatible-version' }), 'compat')
+  assert.equal(classifyInstallError('Command failed with ENOENT: pnpm view demo --json', { stage: 'inspect', inspectProblem: 'unknown' }), 'pnpm_missing')
+  assert.equal(classifyInstallError('spawn /opt/bin/pnpm.cmd ENOENT', { stage: 'inspect' }), 'pnpm_missing')
+  assert.equal(classifyInstallError('Command failed with ENOENT: git ls-remote', { stage: 'install' }), 'git_failed')
+  assert.equal(classifyInstallError('UND_ERR_CONNECT_TIMEOUT', { stage: 'install', packageKind: 'network' }), 'timeout')
+  assert.equal(classifyInstallError('ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL', { stage: 'install', packageKind: 'network' }), 'build_failed')
+  assert.equal(classifyInstallError('ERR_PNPM_GIT_RESOLVE_FAILED', { stage: 'install', packageKind: 'network' }), 'git_failed')
+  assert.equal(classifyInstallError('ERR_PNPM_GIT_RESOLVE_FAILED', { stage: 'install', errorCode: 'network', packageKind: 'network' }), 'git_failed')
+  assert.equal(classifyInstallError('Command failed with ENOENT: pnpm add https://github.com/a/b.git', { stage: 'install' }), 'pnpm_missing')
+  assert.equal(classifyInstallError('Command failed with ENOENT: git clone https://github.com/a/pnpm-plugin', { stage: 'install' }), 'git_failed')
 })
 
 test('extractInstallErrorDetail returns strictly whitelisted <stage>:<machineCode> without leaking sensitive text', () => {
@@ -293,6 +302,14 @@ test('extractInstallErrorDetail returns strictly whitelisted <stage>:<machineCod
   assert.equal(extractInstallErrorDetail('net::ERR_CONNECTION_RESET while loading', { stage: 'connect' }), 'connect:NET_ERR_CONNECTION_RESET')
   assert.equal(extractInstallErrorDetail("'uvx' 不是内部或外部命令，也不是可运行的程序或批处理文件。", { stage: 'connect' }), 'connect:SPAWN_UVX_ENOENT')
   assert.equal(extractInstallErrorDetail("'pnpm' 不是内部或外部命令，也不是可运行的程序或批处理文件。", { stage: 'install' }), 'install:PNPM_ENOENT')
+  assert.equal(extractInstallErrorDetail('Command failed with ENOENT: pnpm view demo --json', { stage: 'inspect' }), 'inspect:PNPM_ENOENT')
+  assert.equal(extractInstallErrorDetail('Command failed with ENOENT: pnpm add https://github.com/a/b.git', { stage: 'install' }), 'install:PNPM_ENOENT')
+  assert.equal(extractInstallErrorDetail('Command failed with ENOENT: git clone https://github.com/a/pnpm-plugin', { stage: 'install' }), 'install:GIT_ENOENT')
+  assert.equal(extractInstallErrorDetail('dsh: connection to github.com timed out after 5000ms', { stage: 'install', packageKind: 'timeout', timedOut: true }), 'install:GITHUB_CHECK_TIMEOUT')
+  assert.equal(extractInstallErrorDetail('dsh: pnpm printed nothing for 600000ms and was terminated', { stage: 'install', packageKind: 'timeout', timedOut: true }), 'install:PNPM_IDLE_TIMEOUT')
+  assert.equal(extractInstallErrorDetail('fatal: unable to access https://github.com/a/b', { stage: 'install', packageKind: 'network' }), 'install:GIT_NETWORK_FAIL')
+  assert.equal(extractInstallErrorDetail('skill rename failed: EPERM: operation not permitted', { skillErrorCode: 'write-failed', stage: 'install' }), 'install:SKILL_RENAME_EPERM')
+  assert.equal(extractInstallErrorDetail('skill write failed: EPERM: operation not permitted', { skillErrorCode: 'write-failed', stage: 'install' }), 'install:SKILL_WRITE_EPERM')
 })
 
 test('createTelemetryReporter sends at most one daily ping, respects toggle, and reports sanitized feedback', async () => {

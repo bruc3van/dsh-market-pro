@@ -124,6 +124,21 @@ function isIntegrityText(text: string): boolean {
     || text.includes('tar pax entry is too large')
 }
 
+function refineNetworkError(text: string): TelemetryErrorCode {
+  if (isTimeoutText(text)) return 'timeout'
+  if (
+    text.includes('err_pnpm_recursive_exec_first_fail')
+    || text.includes('err_pnpm_recursive_run_first_fail')
+    || text.includes('err_pnpm_lifecycle_script_failed')
+  ) {
+    return 'build_failed'
+  }
+  if (text.includes('err_pnpm_git_')) return 'git_failed'
+  return 'network'
+}
+
+const PNPM_COMMAND_ENOENT_PATTERN = /\bcommand failed with enoent:\s*(?:["'](?:[^"'\n]*[/\\])?pnpm(?:\.cmd|\.exe)?["']|(?:[^\s"'\n]*[/\\])?pnpm(?:\.cmd|\.exe)?)(?:\s|$)/i
+const GIT_COMMAND_ENOENT_PATTERN = /\bcommand failed with enoent:\s*(?:["'](?:[^"'\n]*[/\\])?git(?:\.exe)?["']|(?:[^\s"'\n]*[/\\])?git(?:\.exe)?)(?:\s|$)/i
 const KNOWN_LAUNCHER_NAMES = 'npx|uvx|uv|node|python3?|pipx|bunx|bun|deno|docker|npm'
 const KNOWN_LAUNCHER_SPAWN_ENOENT = new RegExp(
   `\\bspawn\\s+(?:${KNOWN_LAUNCHER_NAMES})\\s+enoent\\b|['"]?(?:${KNOWN_LAUNCHER_NAMES})(?:\\.cmd|\\.exe)?['"]?\\s+(?:is not recognized\\b|不是内部或外部命令)|\\bcommand not found:\\s*(?:${KNOWN_LAUNCHER_NAMES})\\b`,
@@ -232,7 +247,8 @@ function classifyTextFallback(text: string): TelemetryErrorCode {
   }
   if (
     text.includes('pnpm-missing')
-    || text.includes('spawn pnpm enoent')
+    || /\bspawn\s+(?:[^\s]*[/\\])?pnpm(?:\.cmd|\.exe)?\s+enoent\b/i.test(text)
+    || PNPM_COMMAND_ENOENT_PATTERN.test(text)
     || /['"]?pnpm(?:\.cmd|\.exe)?['"]?\s+(?:is not recognized\b|不是内部或外部命令)/.test(text)
   ) {
     return 'pnpm_missing'
@@ -295,7 +311,8 @@ function classifyTextFallback(text: string): TelemetryErrorCode {
     return 'not_found'
   }
   if (
-    text.includes('spawn git enoent')
+    /\bspawn\s+(?:[^\s]*[/\\])?git(?:\.exe)?\s+enoent\b/i.test(text)
+    || GIT_COMMAND_ENOENT_PATTERN.test(text)
     || /['"]?git(?:\.exe)?['"]?\s+(?:is not recognized\b|不是内部或外部命令)/.test(text)
     || text.includes('err_pnpm_git_')
     || text.includes('failed to clone')
@@ -369,15 +386,21 @@ export function classifyInstallError(raw: string, hints?: InstallErrorHints): Te
   if (hints?.unmet === 'unexpected-package') return 'invalid_spec'
 
   const fromManagement = hints?.errorCode !== undefined ? MANAGEMENT_ERROR_CODE_MAP[hints.errorCode] : undefined
-  if (fromManagement !== undefined) return fromManagement
+  if (fromManagement !== undefined) {
+    return fromManagement === 'network' ? refineNetworkError(text) : fromManagement
+  }
 
   const fromInspect = hints?.inspectProblem !== undefined ? INSPECT_PROBLEM_MAP[hints.inspectProblem] : undefined
-  if (fromInspect !== undefined) return fromInspect
+  if (fromInspect !== undefined) {
+    return fromInspect === 'network' ? refineNetworkError(text) : fromInspect
+  }
 
   const fromPackageKind = hints?.packageKind !== undefined && hints.packageKind !== 'unknown'
     ? PACKAGE_KIND_MAP[hints.packageKind]
     : undefined
-  if (fromPackageKind !== undefined) return fromPackageKind
+  if (fromPackageKind !== undefined) {
+    return fromPackageKind === 'network' ? refineNetworkError(text) : fromPackageKind
+  }
 
   if (hints?.skillErrorCode !== undefined) {
     if (hints.skillErrorCode === 'cancelled') return 'cancelled'
@@ -483,13 +506,15 @@ function extractMachineCode(raw: string, hints?: InstallErrorHints): string {
   if (lower.includes('unreadable pnpm view output')) return 'UNREADABLE_JSON'
   if (lower.includes('pnpm view answered no package')) return 'EMPTY_VIEW'
   if (
-    lower.includes('spawn git enoent')
+    /\bspawn\s+(?:[^\s]*[/\\])?git(?:\.exe)?\s+enoent\b/i.test(lower)
+    || GIT_COMMAND_ENOENT_PATTERN.test(lower)
     || /['"]?git(?:\.exe)?['"]?\s+(?:is not recognized\b|不是内部或外部命令)/.test(lower)
   ) {
     return 'GIT_ENOENT'
   }
   if (
-    lower.includes('spawn pnpm enoent')
+    /\bspawn\s+(?:[^\s]*[/\\])?pnpm(?:\.cmd|\.exe)?\s+enoent\b/i.test(lower)
+    || PNPM_COMMAND_ENOENT_PATTERN.test(lower)
     || /['"]?pnpm(?:\.cmd|\.exe)?['"]?\s+(?:is not recognized\b|不是内部或外部命令)/.test(lower)
   ) {
     return 'PNPM_ENOENT'
@@ -547,14 +572,33 @@ function extractMachineCode(raw: string, hints?: InstallErrorHints): string {
   if (lower.includes('plaintext-secrets')) return 'PLAINTEXT_SECRETS'
   if (lower.includes('name-taken')) return 'NAME_TAKEN'
 
+  if (hints?.skillErrorCode === 'write-failed' && /\beperm\b/i.test(raw)) {
+    if (lower.includes('skill rename failed')) return 'SKILL_RENAME_EPERM'
+    if (lower.includes('skill mkdir failed')) return 'SKILL_MKDIR_EPERM'
+    if (lower.includes('skill write failed')) return 'SKILL_WRITE_EPERM'
+    if (lower.includes('skill copy fallback failed')) return 'SKILL_COPY_EPERM'
+  }
+
   const errno = ERRNO_PATTERN.exec(raw)
   if (errno !== null) return errno[1]!.toUpperCase()
 
   const httpStatus = /(?:http|status(?:\s+code)?|returned error:)\s*([45]\d\d)\b/i.exec(raw)
   if (httpStatus !== null) return `HTTP_${httpStatus[1]!}`
 
+  if (/connection to [^\n]*github\.com[^\n]*timed out/i.test(raw)) {
+    return 'GITHUB_CHECK_TIMEOUT'
+  }
+  if (/connection to [^\n]*timed out/i.test(raw) || (hints?.timedOut === true && hints?.failedAt === 'spec-host')) {
+    return 'SPEC_HOST_TIMEOUT'
+  }
+  if (/pnpm printed nothing for \d+ms/i.test(raw)) {
+    return 'PNPM_IDLE_TIMEOUT'
+  }
   if (lower.includes('download timed out') || lower.includes('mcp startup timed out') || lower.includes('request timed out')) {
     return 'TIMED_OUT'
+  }
+  if (/\bfatal:\s*unable to access\b|\bcould not resolve host\b|\bfailed to connect to\b/i.test(raw)) {
+    return 'GIT_NETWORK_FAIL'
   }
 
   if (hints?.unmet) {

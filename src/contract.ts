@@ -199,6 +199,8 @@ export interface MarketSkill {
   readonly sourcePath?: string
   /** Verified curated catalog id (`owner/repo/skillId`) when provenance matches a featured skill. */
   readonly featuredId?: string
+  /** Host-evaluated deletability when the skill lives inside an allowed skills root (including custom `dshHome`). */
+  readonly deletable?: boolean
   /** Whether the model may invoke it on its own. */
   readonly modelInvocable: boolean
   /** Whether the user may invoke it with `/name`. */
@@ -704,6 +706,7 @@ export const marketSkillSchema = z.object({
   sourceDirectory: z.string().optional(),
   sourcePath: z.string().min(1).max(4096).optional(),
   featuredId: z.string().min(1).max(160).optional(),
+  deletable: z.boolean().optional(),
   modelInvocable: z.boolean(),
   userInvocable: z.boolean(),
 }).readonly()

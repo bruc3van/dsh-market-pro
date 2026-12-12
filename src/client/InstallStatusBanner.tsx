@@ -1,7 +1,7 @@
 import { classifyIncompatibleItems, type IncompatibleRequirementItem } from '../compatibility.ts'
 import type { MarketLocale } from './copy.ts'
 import { formatHostErrorText, formatInstallIncompatHeading } from './compatCopy.ts'
-import type { DirectState } from './directInstall.ts'
+import type { DirectFailureHint, DirectState } from './directInstall.ts'
 
 /** Shared post-install status, build-approval, incompatibility, and diagnostic banner. */
 export function InstallStatusBanner({
@@ -15,6 +15,7 @@ export function InstallStatusBanner({
   queueLength = 0,
   dshVersion,
   diagnosticDefaultOpen,
+  failureHint,
   t,
 }: {
   readonly id?: string
@@ -27,6 +28,7 @@ export function InstallStatusBanner({
   readonly queueLength?: number
   readonly dshVersion?: string
   readonly diagnosticDefaultOpen?: boolean
+  readonly failureHint?: DirectFailureHint
   readonly t: MarketLocale
 }) {
   const needsApproval = phase === 'failed' && pendingBuilds.length > 0
@@ -50,6 +52,15 @@ export function InstallStatusBanner({
       </strong>
       {isIncompatFailure && (
         <p>{formatHostErrorText({ code: 'incompatible-version', incompatible }, t, 'install', { fallbackRuntimeVersion: dshVersion })}</p>
+      )}
+      {phase === 'failed' && failureHint === 'git-missing' && (
+        <p>{t('direct.hint.gitMissing')}</p>
+      )}
+      {phase === 'failed' && failureHint === 'git-network' && (
+        <p>{t('direct.hint.gitNetwork')}</p>
+      )}
+      {phase === 'failed' && failureHint === 'npm-network' && (
+        <p>{t('direct.hint.npmNetwork')}</p>
       )}
       {needsApproval && (
         <>

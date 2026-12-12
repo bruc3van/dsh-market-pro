@@ -441,6 +441,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   }
   const aiSkillsTool = registerMarketAiSkillsTool(ctx, {
     profile: profile.name,
+    ...(profile.home ? { dshHome: profile.home } : {}),
     readSettings,
     onInstallOutcome: result => reportSkillOutcome('ai', result),
   })
@@ -460,7 +461,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     catalog,
     readSettings,
     writeSettings,
-    (sessionId, signal) => readSkills(ctx, sessionId, signal),
+    (sessionId, signal) => readSkills(ctx, sessionId, signal, profile.home ? { dshHome: profile.home } : {}),
     { profile: profile.name, version: selfVersion, ...(dshVersion !== '' ? { dshVersion } : {}), telemetrySuppressedByEnv },
     installed,
     readMcp,
@@ -468,11 +469,11 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     loaderId => adoptMcp(ctx, ctx.loader.entries() as Iterable<McpLoaderEntry>, loaderId),
     event => telemetry.handleClientEvent(event),
     async (request, signal) => {
-      const result = await installFeaturedSkillOnHost(request, signal)
+      const result = await installFeaturedSkillOnHost(request, signal, profile.home ? { dshHome: profile.home } : {})
       reportSkillOutcome('featured', result)
       return result
     },
-    request => deleteInstalledSkillOnHost(request),
+    request => deleteInstalledSkillOnHost(request, profile.home ? { dshHome: profile.home } : {}),
     (packageName, signal) => listRecentNpmVersionsOnHost({
       packageName,
       profile: profile.name,
