@@ -2,15 +2,16 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { boot, initProfile, readProfilePatches } from '@deepseek-ai/dsh-app-boot'
+import { boot, getDshRuntimeVersion, initProfile, readProfilePatches } from '@deepseek-ai/dsh-app-boot'
 import { Context } from '@deepseek-ai/cordis'
 import { apply as installRegistry } from '@deepseek-ai/dsh-typert-registry/client'
 import { apply as installGateway } from '@deepseek-ai/dsh-api-gateway/client'
 import pluginManagerRemote from '@deepseek-ai/dsh-plugin-manager/remote'
+import { createPluginUpdater } from '../src/client/pluginUpdates.ts'
 import { getPluginManager } from '../src/client/pluginManager.ts'
 import PluginManager from '@deepseek-ai/dsh-plugin-manager'
 import { createPluginDowngrader, type DowngradeHost } from '../src/client/pluginDowngrade.ts'
@@ -197,6 +198,36 @@ test('downgrade recovery reconciles lost replies with the running DSH manager an
     assert.equal(oldClient.getSnapshot().installed, '1.0.0')
     assert.equal(oldClient.getSnapshot().pending, undefined)
     assert.equal((await inventory())?.version, '1.0.0')
+
+    if (getDshRuntimeVersion() === '0.3.0-rc.1') {
+      const version = '2.1.0'
+      const meta = { name, version, scripts: { install: 'node build.cjs' }, dsh: { bundle: { patch: 'cordis.patch.yml' } } }
+      await writeFile(join(pkg, 'build.cjs'), 'require("node:fs").writeFileSync("built.txt", "approved")')
+      await writeFile(join(pkg, 'package.json'), JSON.stringify(meta))
+      const archive = execFileSync('tar', ['-czf', '-', 'package'], { cwd: home })
+      const path = `/${name}/-/${name}-${version}.tgz`
+      archives.set(path, archive)
+      versions[version] = { ...meta, dist: { tarball: registry + path, shasum: createHash('sha1').update(archive).digest('hex') } }
+      const updater = createPluginUpdater(() => ({
+        listBundles: remote.listBundles,
+        listVersions: async (target, options) => ok(await manager.listVersions(target, options)),
+        installBundle: async (spec, options) => ok(await manager.installBundle(spec, options)),
+        updateBundle: async (target, next, options) => ok(await manager.updateBundle(target, next, options)),
+      }), () => undefined, getDshRuntimeVersion)
+      await updater.startBatch([{ packageName: name, installed: '1.0.0', version, kind: 'registry', source: { registry } }])
+      const failed = updater.getSnapshot().batch.items[0]!
+      assert.equal(failed.status, 'failed', JSON.stringify(failed))
+      assert.ok(updater.pendingBuilds(failed.result).length, JSON.stringify(failed))
+      assert.equal((await inventory())?.source, name + '@1.0.0')
+      const built = join(dir, 'node_modules', name, 'built.txt')
+      await assert.rejects(readFile(built), { code: 'ENOENT' })
+      await updater.startBatch([], '', failed)
+      assert.equal(updater.getSnapshot().batch.items[0]?.status, 'restart-required', JSON.stringify(updater.getSnapshot().batch.items))
+      assert.equal((await inventory())?.enabled, false)
+      assert.equal((await inventory())?.source, name + '@' + version)
+      assert.equal((await inventory())?.version, version, JSON.stringify(updater.getSnapshot().batch.items))
+      assert.equal(await readFile(built, 'utf8'), 'approved')
+    }
   } finally {
     await ctx.fiber.dispose()
   }

@@ -26,6 +26,7 @@ export function PluginUpdatePanel({ open, state, updater, includePrerelease = fa
   const selected = state.choices.find(version => version.version === state.selected)
   const recommended = pickDefaultUpdateChoice(state.choices, includePrerelease)?.version
   const result = state.result
+  const pending = result ? updater.pendingBuilds(result) : []
   const restore = result?.restore
   const ignoredRule = state.packageName ? state.ignored[state.packageName] : undefined
   const ignoreTarget = state.phase === 'ready' ? (state.selected || recommended || '') : ''
@@ -98,6 +99,10 @@ export function PluginUpdatePanel({ open, state, updater, includePrerelease = fa
           {t(state.selectionRestore === 'restored' ? 'update.selectionRestored' : 'update.selectionRestoreFailed')}
         </p>}
         {restore && <p>{t(restore.application === 'applied' ? 'update.restored' : restore.application === 'restart-required' ? 'update.restoreRestart' : 'update.restoreFailed')}</p>}
+        {pending.length > 0 && <>
+          <p role="alert">{t('update.buildWarning', { names: pending.join(', ') })}</p>
+          <MarketButton intent="primary" onClick={() => { void updater.confirm(result) }}>{t('update.approveBuilds')}</MarketButton>
+        </>}
         <details className="dsh_market_installDetails"><summary>{t('direct.diagnostic')}</summary>
           <pre className="dsh_market_directMessage">{JSON.stringify(result, null, 2).slice(-12000)}</pre>
         </details>

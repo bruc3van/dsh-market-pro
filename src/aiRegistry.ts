@@ -6,6 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 
 /** Structural subset of DSH's `ToolsService` used at runtime. */
 export interface ToolsRegistryFace {
+  getAll?: unknown
   register(definition: Record<string, unknown>, options?: { when?: () => boolean }): () => void
 }
 
@@ -46,9 +47,7 @@ export function registerDynamicAiTool(ctx: Context, options: DynamicAiToolOption
     if (state.status === 'registered') return
     const { registry } = state
     try {
-      const dispose = registry.register(options.createDefinition(), {
-        when: options.isEnabled,
-      })
+      const dispose = registry.register(options.createDefinition(), typeof registry.getAll === 'function' ? undefined : { when: options.isEnabled })
       state = { status: 'registered', registry, dispose }
     } catch (error) {
       console.warn(`[dsh-market-pro] could not register ${options.logLabel}:`, error)

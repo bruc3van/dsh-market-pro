@@ -191,6 +191,7 @@ export interface MarketSkill {
   /** Instruction file reported by the provider, when it has a file preview. */
   readonly instructionPath?: string
   /** Actual resource directory, relative to the workspace or home when possible. */
+  readonly host?: string
   readonly sourceDirectory?: string
   /**
    * The same directory as an absolute Host path, for the folder action. The
@@ -213,6 +214,7 @@ export const sessionIdSchema = z.string().min(1)
 /** A skills read: the answer, or the reason there is none. */
 export interface MarketSkillsResult {
   readonly skills: readonly MarketSkill[]
+  readonly host?: string
   readonly cwd?: string
   readonly preset?: string
   /** False when a provider failed or reported incomplete discovery. */
@@ -704,6 +706,7 @@ export const marketSkillSchema = z.object({
   provider: z.string(),
   source: z.string().optional(),
   instructionPath: z.string().min(1).max(4096).optional(),
+  host: z.string().optional(),
   sourceDirectory: z.string().optional(),
   sourcePath: z.string().min(1).max(4096).optional(),
   featuredId: z.string().min(1).max(160).optional(),
@@ -715,6 +718,7 @@ export const marketSkillSchema = z.object({
 /** Strict wire codec for one skills read. */
 export const marketSkillsResultSchema = z.object({
   skills: z.array(marketSkillSchema).readonly(),
+  host: z.string().optional(),
   cwd: z.string().optional(),
   preset: z.string().optional(),
   complete: z.boolean(),
@@ -1080,6 +1084,15 @@ export interface McpHostContext {
   /** The `dsh-mcp-manager` Loader entry id — its Settings namespace — or null when the runtime has none. */
   readonly managerEntry: string | null
   readonly managerActive: boolean
+  readonly serverRows?: readonly {
+    readonly id: string
+    readonly name: string
+    readonly enabled: boolean
+    readonly transport: string
+    readonly command: string
+    readonly args: readonly string[]
+    readonly url: string
+  }[]
   readonly unmanaged: readonly McpUnmanagedServer[]
   readonly tools: readonly McpToolGroup[]
   /** Why the tool view could not be read, when it could not. */
@@ -1095,6 +1108,10 @@ const fiberPhaseSchema = z.union([
 export const mcpHostContextSchema = z.object({
   managerEntry: z.union([z.string(), z.null()]),
   managerActive: z.boolean(),
+  serverRows: z.array(z.object({
+    id: z.string(), name: z.string(), enabled: z.boolean(), transport: z.string(),
+    command: z.string(), args: z.array(z.string()).readonly(), url: z.string(),
+  })).readonly().optional(),
   unmanaged: z.array(z.object({
     entryId: z.string(),
     loaderId: z.string(),
@@ -1352,7 +1369,12 @@ export const SAFE_MARKET_INVOCATIONS: readonly InvocationDescriptor[] = [
     namespace: 'dshMarketPro',
     method: 'inspectMcp',
     invocation: { kind: 'direct' },
-    parameters: [],
+    parameters: [{
+      name: 'sessionId',
+      wire: 'sessionId',
+      source: 'json',
+      codec: { mode: 'strict', typeSymbol: 'dsh-market-pro#McpSessionId', create: () => sessionIdSchema.nullable() },
+    }],
     result: {
       mode: 'strict',
       typeSymbol: 'dsh-market-pro#McpHostContext',

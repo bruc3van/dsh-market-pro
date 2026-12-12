@@ -1505,6 +1505,12 @@ function OfficialExperimentalCards({
                     })}
                   </p>
                 )}
+                {!!bundle.error?.platforms?.length && <p className="dsh_market_cardNotice">
+                  {t('official.platforms', { names: bundle.error.platforms.join(', ') })}
+                </p>}
+                {!!bundle.overrides?.length && <p className="dsh_market_cardNotice">
+                  {t('official.overrides', { names: bundle.overrides.join(', ') })}
+                </p>}
                 {bundle.readOnlyReason !== undefined && bundle.error === undefined && (
                   <p className="dsh_market_cardNotice">{t('official.readOnly')}</p>
                 )}

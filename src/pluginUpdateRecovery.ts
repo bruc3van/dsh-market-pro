@@ -1,11 +1,22 @@
+import { compareSemverStrings } from './compatibility.ts'
+
 interface UpdateResult {
   readonly step: string
   readonly result: {
     readonly application: string
+    readonly pendingBuilds?: readonly string[]
     readonly error?: { readonly code?: string }
     readonly restartReason?: string
   }
-  readonly restore?: { readonly restartReason?: string }
+  readonly restore?: { readonly application?: string; readonly restartReason?: string }
+}
+
+export function pendingUpdateBuilds(update: UpdateResult | undefined, dshVersion?: string): string[] {
+  if (dshVersion && (compareSemverStrings(dshVersion, '0.2.3-alpha.3') ?? -1) < 0) return []
+  if (update?.step !== 'install' || blocksHotUpdates(update)) return []
+  if (update.result.application !== 'failed' && update.result.application !== 'cancelled') return []
+  if (update.restore && !selectionWasRestored(update.restore.application ?? '')) return []
+  return [...new Set(update.result.pendingBuilds ?? [])]
 }
 
 /** Whether the Host persisted the restored selection, live or for next boot. */

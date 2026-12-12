@@ -16,7 +16,7 @@ const result = await build({
   bundle: true, write: false, platform: 'node', format: 'esm', alias: primitivesStub,
   loader: { '.webp': 'dataurl' },
 })
-const { registerMarketNavigation, MarketMain, registerMarketSidebar, MarketSidebar, registerMarketPluginTab, MarketPluginTab, MARKET_TAB_ID } = await import(
+const { registerMarketNavigation, MarketMain, registerMarketSidebar, MarketSidebar, registerMarketPluginTab, MarketPluginTab, MarketDetailActions, MARKET_TAB_ID } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
 )
 const backToTopBundle = await build({
@@ -29,8 +29,7 @@ const { resolveBackToTopScroller, scrollResultsContainerToTop } = await import(
 
 test('official Plugins tab waits for declaration and keeps review separate from owner installation', async () => {
   const ctx = new Context()
-  let register: (() => () => void) | undefined
-  let entry: any
+  const slots = new Map<string, { register: () => () => void; entry?: { options: any; component: unknown } }>()
   let selected: string | null = 'plugins'
   const review = async () => ({ ok: true })
   const face = { install: review, directInstaller: { shared: true } }
@@ -38,26 +37,36 @@ test('official Plugins tab waits for declaration and keeps review separate from 
   ctx.provide('layout', { selectPanel: (id: string | null) => { selected = id } })
   ctx.provide('slots', {
     inject: (name: string, callback: () => () => void) => {
-      assert.equal(name, 'plugins.tab')
-      register = callback
+      assert.ok(name === 'plugins.tab' || name === 'plugins.detail.actions')
       let dispose: (() => void) | undefined
-      register = () => { dispose = callback(); return dispose }
-      return () => { dispose?.(); register = undefined }
+      const slot = {
+        register: () => { dispose = callback(); return dispose },
+      }
+      slots.set(name, slot)
+      return () => { dispose?.(); slots.delete(name) }
     },
     register: (options: any, component: unknown) => {
-      entry = { options, component }
-      return () => { entry = undefined }
+      const slot = slots.get(options.name)
+      assert.ok(slot)
+      slot.entry = { options, component }
+      return () => { if (slot) slot.entry = undefined }
     },
   })
   const feature = ctx.plugin((scope: Context) => registerMarketPluginTab(scope, () => face))
   await feature.await()
   await setImmediate()
-  assert.equal(entry, undefined, 'old hosts without plugins.tab keep running')
-  register!()
-  assert.equal(entry.options.id, MARKET_TAB_ID)
-  assert.equal(entry.options.label(), '插件市场Pro')
-  assert.equal(entry.component, MarketPluginTab)
-  const injected = entry.options.inject()
+  const tabSlot = slots.get('plugins.tab')!
+  const detailSlot = slots.get('plugins.detail.actions')!
+  assert.equal(tabSlot.entry, undefined, 'old hosts without plugins.tab keep running')
+  assert.equal(detailSlot.entry, undefined)
+  detailSlot.register()
+  assert.equal(detailSlot.entry?.options.id, MARKET_TAB_ID)
+  assert.equal(detailSlot.entry?.component, MarketDetailActions)
+  tabSlot.register()
+  assert.equal(tabSlot.entry?.options.id, MARKET_TAB_ID)
+  assert.equal(tabSlot.entry?.options.label(), '插件市场Pro')
+  assert.equal(tabSlot.entry?.component, MarketPluginTab)
+  const injected = tabSlot.entry.options.inject()
   assert.equal(injected.install, undefined, 'do not collide with the owner install prop')
   const page = MarketPluginTab({ ...injected,
     install: () => { throw new Error('not a review') },
@@ -71,8 +80,7 @@ test('official Plugins tab waits for declaration and keeps review separate from 
   tabMarket.props.close()
   assert.equal(selected, null)
   await feature.dispose()
-  assert.equal(entry, undefined)
-  assert.equal(register, undefined)
+  assert.equal(slots.size, 0)
 })
 
 test('left navigation pairs its destination, returns to conversation, and cleans up on service loss', async () => {

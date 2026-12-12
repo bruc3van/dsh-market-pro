@@ -385,7 +385,7 @@ export function McpView({ t, controller, pluginVersion, notifications, onBrowseP
     matchesMcpSearch(texts, query, tools?.tools.map(tool => tool.name))
   const rows = snapshot.rows.filter((row) => {
     if (!matchesFilter(row, filter)) return false
-    const featured = featuredForServer(row.entry, row.source === 'registered' ? row.name : '')
+    const featured = featuredForServer(row.entry, (row.source === 'registered' || row.source === 'connector') ? row.name : '')
     const featuredTexts = featuredMcpSearchTexts(featured, featured ? t(`mcp.featured.category.${featured.category}`) : '')
     return search([row.name, targetOf(row.entry), descriptions[row.name] ?? '', ...featuredTexts], toolsOf.get(row.name))
   })
@@ -751,7 +751,7 @@ export function McpView({ t, controller, pluginVersion, notifications, onBrowseP
               {rows.length > 0 && (
                 <ul className="dsh_market_cards dsh_market_cardsUniform">
                   {rows.map(row => (
-                    <McpCard key={row.name} t={t} row={row} customDescription={descriptions[row.name] ?? ''} snapshot={snapshot} controller={controller} writable={writable}
+                    <McpCard key={row.serverRowId ?? row.name} t={t} row={row} customDescription={descriptions[row.name] ?? ''} snapshot={snapshot} controller={controller} writable={writable}
                       tools={toolsOf.get(row.name)} notifications={notifications} onEdit={() => openEditModal(row)}
                       onProbe={() => openProbe(row.name)} />
                   ))}
@@ -1768,11 +1768,11 @@ function McpCard({ t, row, customDescription, snapshot, controller, writable, to
   useEffect(() => {
     if ((!writable || !configured || !removable) && confirming) setConfirming(false)
   }, [writable, configured, removable, confirming])
-  const featured = featuredForServer(row.entry, row.source === 'registered' ? row.name : '')
+  const featured = featuredForServer(row.entry, (row.source === 'registered' || row.source === 'connector') ? row.name : '')
   const transport = row.entry === undefined ? '' : transportLabel(t, transportOf(row.entry))
   // The launch target, environment and credentials live in the editor; the
   // card says what the server is and whether it needs attention.
-  const sourceHint = row.source === 'registered' ? t('mcp.registeredHint') : row.source === 'retained' ? t('mcp.retainedHint') : ''
+  const sourceHint = row.source === 'connector' ? t('mcp.connectorHint') : row.source === 'registered' ? t('mcp.registeredHint') : row.source === 'retained' ? t('mcp.retainedHint') : ''
   const description = customDescription
     || featuredDescription(t, featured)
     || sourceHint
@@ -2169,9 +2169,9 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, notif
   const commandChanged = draft.transport === 'stdio' && (row === null || line !== commandLine(baseline.command, baseline.args)
     || baseline.transport !== 'stdio')
   const risks = draft.transport === 'stdio' ? commandRisks(draft.command, draft.args) : []
-  const plaintext = draftPlaintext(draft)
-  const previous = row !== null && draft.name.trim() === row.name ? serversOf(snapshot.settings?.user)[row.name] : undefined
-  const requiresCredentials = newDraftPlaintext(draft, previous).length > 0
+  const plaintext = draftPlaintext(draft).filter(where => !(where === 'url' && draft.authorization !== undefined))
+  const previous = row === null ? undefined : serversOf(snapshot.settings?.user)[row.name]
+  const requiresCredentials = newDraftPlaintext(draft, previous, row !== null && draft.name.trim() !== row.name).length > 0
   const refsTaken = new Set([...draft.pending.map(secret => secret.ref), ...Object.keys(snapshot.credentials)])
   const trusted = trustedLine === line
   const needsTrust = commandChanged && draft.command.trim() !== ''
@@ -2509,7 +2509,7 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, notif
             {(['stdio', 'streamable-http'] as const).map(transport => (
               <button key={transport} type="button" className="dsh_market_scopeButton" role="radio"
                 aria-checked={draft.transport === transport} aria-pressed={draft.transport === transport}
-                onClick={() => set({ transport })}>
+                disabled={!!draft.authorization} onClick={() => set({ transport })}>
                 {transportLabel(t, transport)}
               </button>
             ))}
@@ -2549,7 +2549,8 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, notif
             <>
               <label className="dsh_market_mcpField">
                 <span>{t('mcp.field.url')}</span>
-                <input value={draft.url} spellCheck={false} placeholder="https://example.com/mcp" onChange={event => set({ url: event.target.value })} />
+                <input readOnly={!!draft.authorization} value={draft.url} spellCheck={false} placeholder="https://example.com/mcp" onChange={event => set({ url: event.target.value })} />
+                {draft.authorization && <span>{t('mcp.oauthEndpoint')}</span>}
                 {errorOf('url') && <span className="dsh_market_cardError">{errorOf('url')}</span>}
               </label>
               <PairsField t={t} label={t('mcp.field.headers')} hint={t('mcp.field.headersHint')} pairs={draft.headers} onChange={headers => set({ headers })} error={errorOf('headers')} />

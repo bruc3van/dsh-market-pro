@@ -48,7 +48,7 @@ export class SafeMarketRuntime extends TypertRemoteService {
     private readonly readSkills: (sessionId: string, signal: AbortSignal) => Promise<MarketSkillsResult>,
     private readonly environment: MarketEnvironment,
     private readonly installed: InstalledManager,
-    private readonly readMcp: () => McpHostContext,
+    private readonly readMcp: (sessionId: string | null) => Promise<McpHostContext>,
     private readonly probe: (name: string, signal: AbortSignal) => Promise<McpProbeResult>,
     private readonly adopt: (loaderId: string) => Promise<McpAdoptResult>,
     private readonly telemetry?: (event: TelemetryClientEvent) => void,
@@ -153,8 +153,8 @@ export class SafeMarketRuntime extends TypertRemoteService {
    * MCP tools. Read-only and local, so not gated on the market switch.
    */
   @Remote
-  inspectMcp(): McpHostContext {
-    return this.readMcp()
+  inspectMcp(sessionId: string | null = null): Promise<McpHostContext> {
+    return this.readMcp(sessionId)
   }
 
   @Remote

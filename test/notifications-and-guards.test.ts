@@ -627,6 +627,37 @@ test('SkillsView keeps shared skillInstaller running when modal closes/backgroun
   assert.equal(installer.getSnapshot().phase, 'done')
 })
 
+test('SkillsView offers project installation only after resolving a local session', async () => {
+  const { SkillsView } = await loadClientBundle(`export { SkillsView } from './src/client/SkillsView.tsx'`)
+  const remote = Promise.withResolvers<{ host: string; cwd: string; skills: []; complete: true; error: '' }>()
+  let session = 'remote'
+  let sessionChanged: (() => void) | undefined
+  const renderer = createTestRenderer()
+  const element = RealReact.createElement(SkillsView, {
+    t,
+    listSkills: async () => session === 'remote' ? remote.promise : { cwd: '/local/project', skills: [], complete: true, error: '' },
+    skillsSession: {
+      getSnapshot: () => session,
+      subscribe(listener: () => void) { sessionChanged = listener; return () => { sessionChanged = undefined } },
+    },
+    openSkillItem: findFeaturedSkillById('vercel-labs/skills/find-skills')!,
+    canOpenFolder: async () => false,
+    openFolder: async () => {},
+  })
+  const projectOptions = () => findAll(renderer.render(element), node => node.type === 'input' && node.props.value === 'project-dsh')
+
+  assert.equal(projectOptions().length, 0)
+  renderer.flushEffects()
+  remote.resolve({ host: 'remote', cwd: '/remote/project', skills: [], complete: true, error: '' })
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(projectOptions().length, 0)
+  session = 'local'
+  sessionChanged?.()
+  assert.equal(projectOptions().length, 0)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(projectOptions().length, 1)
+})
+
 test('DirectInstallPanel shows result and build-script approval when reopened after backgrounding', async () => {
   const { DirectInstallPanel } = await loadClientBundle(`
     export { DirectInstallPanel } from './src/client/DirectInstallPanel.tsx'

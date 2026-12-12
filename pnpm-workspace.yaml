@@ -4,6 +4,9 @@ overrides:
   fast-uri: '>=3.1.9'
   undici: '>=8.12.2'
 minimumReleaseAgeExclude:
+  - '@deepseek-ai/cordis@4.2.0'
+  - '@deepseek-ai/cordis-plugin-loader@1.2.0'
+  - '@deepseek-ai/schemastery@3.20.0'
   - '@deepseek-ai/dsh-agent-default-model@0.1.7-rc.2 || 0.2.1-alpha.5 || 0.2.2-rc.5 || 0.2.3-alpha.3'
   - '@deepseek-ai/dsh-agent-presets@0.1.7-rc.2'
   - '@deepseek-ai/dsh-agent@0.1.7-rc.2 || 0.2.1-alpha.5 || 0.2.2-rc.5 || 0.2.3-alpha.3'

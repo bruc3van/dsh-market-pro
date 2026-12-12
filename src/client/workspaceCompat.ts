@@ -1,5 +1,5 @@
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
-import type { SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionListState as ControllerSessionList, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { IWorkspaces } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client'
 
@@ -33,6 +33,21 @@ export type MarketUiWorkspace = Pick<UiWorkspace, 'openWorkspace' | 'pickDirecto
 /** The main conversation owns a mainView reference; other references do not select it. */
 export function currentSessionOf(sessions: SessionListState): SessionSummary['id'] | undefined {
   return Object.values(sessions.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+}
+
+export function marketSessionOf(state: ControllerSessionList, sessionId?: SessionSummary['id']) {
+  const id = sessionId ?? currentSessionOf(state)
+  const row = id === undefined ? undefined : state.byId[id]
+  const detail = id === undefined ? undefined : state.projectionsBySession[id]?.values
+  const projected = (row?.projectionValues || detail
+    ? { ...row?.projectionValues, ...detail }
+    : undefined) as {
+    agentPreset?: string
+    workingDirectory?: string | null
+    workingDirectoryHost?: { id: string; cwd: string } | null
+  } | undefined
+  const host = projected?.workingDirectoryHost
+  return { phase: state.phase, id, preset: projected?.agentPreset, host: host?.id, cwd: host?.cwd ?? projected?.workingDirectory ?? row?.cwd }
 }
 
 /** Whether the active DSH generation has received both Workspace and Session baselines. */

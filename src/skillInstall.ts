@@ -43,7 +43,7 @@ export interface AgentsSkillLockEntry {
 
 /** Read `~/.agents/.skill-lock.json` once per listing to verify `npx skills`-installed provenance. */
 export async function readAgentsSkillLock(home: string = homedir()): Promise<ReadonlyMap<string, AgentsSkillLockEntry>> {
-  const lockPath = join(home, '.agents', '.skill-lock.json')
+  const lockPath = join(agentsHome(home), '.skill-lock.json')
   try {
     const info = await stat(lockPath)
     if (!info.isFile() || info.size > MAX_SKILL_LOCK_BYTES) return new Map()
@@ -69,8 +69,8 @@ export async function readAgentsSkillLock(home: string = homedir()): Promise<Rea
   }
 }
 
-function isInsideAgentsUserSkills(skillDir: string, home: string): boolean {
-  const agentsSkillsRoot = resolve(home, '.agents', 'skills')
+export function isInsideAgentsUserSkills(skillDir: string, home: string = homedir()): boolean {
+  const agentsSkillsRoot = join(agentsHome(home), 'skills')
   const normalizedTarget = resolve(skillDir)
   const rel = relative(agentsSkillsRoot, normalizedTarget)
   if (rel === '' || rel === '..' || rel.startsWith('..') || isAbsolute(rel)) return false
@@ -170,7 +170,7 @@ export function resolveSkillInstallTarget(
     const cleanDshHome = dshHome?.trim() ?? ''
     rootDir = cleanDshHome !== '' ? join(resolve(cleanDshHome), 'skills') : join(home, '.dsh', 'skills')
   } else if (scope === 'user-agents') {
-    rootDir = join(home, '.agents', 'skills')
+    rootDir = join(agentsHome(home), 'skills')
   } else {
     const trimmed = projectDir?.trim() ?? ''
     if (trimmed === '' || trimmed.length > 4096 || /[\u0000-\u001f]/.test(trimmed) || !isAbsolute(trimmed)) {
@@ -209,9 +209,18 @@ function fsRetryDelays(retryDelayMs?: number): readonly number[] {
   return DEFAULT_FS_RETRY_DELAYS_MS.map((_, i) => retryDelayMs * (i + 1))
 }
 
-function customSkillRoots(dshHome?: string): readonly string[] {
-  const cleanDshHome = dshHome?.trim() ?? ''
-  return cleanDshHome !== '' ? [join(resolve(cleanDshHome), 'skills')] : []
+function agentsHome(home: string): string {
+  const configured = process.env.DSH_AGENTS_HOME?.trim()
+  if (!configured) return resolve(home, '.agents')
+  if (configured === '~') return resolve(home)
+  if (/^~[\\/]/.test(configured)) return resolve(home, configured.slice(2))
+  return resolve(configured)
+}
+
+export function customSkillRoots(dshHome?: string): readonly string[] {
+  const roots = dshHome?.trim() ? [join(resolve(dshHome.trim()), 'skills')] : []
+  if (process.env.DSH_AGENTS_HOME?.trim()) roots.push(join(agentsHome(homedir()), 'skills'))
+  return roots
 }
 
 function abortErrorOf(signal: AbortSignal): Error {

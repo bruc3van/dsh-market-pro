@@ -6,11 +6,12 @@ import {
   type CompatibilityDirection,
 } from '../compatibility.ts'
 import type {
-  BundleInfo, MarketIndexSummary, MarketQuery, MarketSearchResult, PluginInstallRequestId,
+  BundleInfo, ChangeResult, MarketIndexSummary, MarketQuery, MarketSearchResult, PluginInstallRequestId,
   PluginUpdateProgress, PluginUpdateResult, PluginVersionList, Registry,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import { createInstallRequestId } from './installRequestId.ts'
-import { blocksHotUpdates, selectionWasRestored, updateKeepingSelection, type SelectionRestore } from '../pluginUpdateRecovery.ts'
+import { expectedNpmTarget } from '../installInfo.ts'
+import { pendingUpdateBuilds, blocksHotUpdates, selectionWasRestored, updateKeepingSelection, type SelectionRestore } from '../pluginUpdateRecovery.ts'
 import { isPrereleaseVersion, pickDefaultUpdateChoice, pickRegistryUpdateCandidate } from '../updateCandidate.ts'
 import {
   isUpdateIgnored,
@@ -26,9 +27,13 @@ export { blocksHotUpdates, isBundleInUse } from '../pluginUpdateRecovery.ts'
 
 type Reply<T> = { ok: true; value: T } | { ok: false; error: { message: string } }
 export interface UpdateHost {
-  listBundles(): Promise<Reply<readonly (Pick<BundleInfo, 'name' | 'version' | 'installed' | 'update'> & Partial<Pick<BundleInfo, 'enabled'>> & { readonly updatable?: boolean })[]>>
+  listBundles(names?: string[]): Promise<Reply<readonly (Pick<BundleInfo, 'name' | 'version' | 'installed' | 'update'> & Partial<Pick<BundleInfo, 'enabled'>> & { readonly updatable?: boolean })[]>>
   listVersions(name: string, options: object): Promise<Reply<PluginVersionList>>
-  updateBundle(name: string, version: string, options: { registry?: Registry; spec?: string; requestId: PluginInstallRequestId }): Promise<Reply<PluginUpdateResult>>
+  installBundle?(spec: string, options: {
+    registry?: Registry; approvedBuilds: string[]; requestId: PluginInstallRequestId
+    enabled: boolean; saveExact: boolean; expected?: { name: string; version: string }
+  }): Promise<Reply<ChangeResult>>
+  updateBundle(name: string, version: string, options: { registry?: Registry; spec?: string; approvedBuilds?: string[]; requestId: PluginInstallRequestId }): Promise<Reply<PluginUpdateResult>>
   /** Used only to put back a selection the Host dropped during a refused removal. */
   setBundleEnabled?(name: string, enabled: boolean): Promise<Reply<{ readonly application: string }>>
 }
@@ -42,11 +47,29 @@ async function updateHostBundle(
   api: UpdateHost,
   name: string,
   version: string,
-  options: { registry?: Registry; spec?: string; requestId: PluginInstallRequestId },
+  options: { registry?: Registry; spec?: string; from?: string; approvedBuilds?: string[]; requestId: PluginInstallRequestId },
 ) {
+  if (options.approvedBuilds && api.installBundle) {
+    const listed = await api.listBundles([name])
+    if (!listed.ok) throw new Error(listed.error.message)
+    const current = listed.value.find(row => row.name === name && row.installed)
+    if (current?.version === version && current.enabled !== undefined) {
+      const spec = options.spec ?? `${name}@${version}`
+      const expected = expectedNpmTarget(spec)
+      const reply = await api.installBundle(spec, {
+        ...(options.registry !== undefined && { registry: options.registry }),
+        approvedBuilds: options.approvedBuilds, requestId: options.requestId,
+        enabled: current.enabled, saveExact: !options.spec, ...(expected && { expected }),
+      })
+      const answer: Reply<PluginUpdateResult> = reply.ok
+        ? { ok: true, value: { from: options.from || current.version, to: version, step: 'install', result: reply.value } }
+        : reply
+      return { answer, selectionRestore: undefined }
+    }
+  }
   return updateKeepingSelection(
     async () => {
-      const listed = await api.listBundles()
+      const listed = await api.listBundles([name])
       return listed.ok ? listed.value.find(item => item.name === name && item.installed)?.enabled : undefined
     },
     () => api.updateBundle(name, version, options),
@@ -438,7 +461,7 @@ export function createPluginUpdater(
       try {
         const api = host()
         if (!api?.listVersions || !api.updateBundle) throw new Error('The Host does not provide plugin updates. Upgrade DSH to 0.2.2-rc.1 or later.')
-        const inventory = await api.listBundles()
+        const inventory = await api.listBundles([packageName])
         if (current !== generation) return
         if (!inventory.ok) throw new Error(inventory.error.message)
         const bundle = inventory.value.find(item => item.name === packageName && item.installed)
@@ -523,8 +546,11 @@ export function createPluginUpdater(
     select(version: string) {
       if (state.phase === 'ready' && state.choices.some(choice => choice.version === version && !choice.blocked)) set({ selected: version })
     },
-    async confirm() {
-      if (state.phase !== 'ready' || state.batch.phase === 'running') return
+    pendingBuilds: (result: PluginUpdateResult | undefined) => pendingUpdateBuilds(result, getDshVersion?.()),
+    async confirm(approval?: PluginUpdateResult) {
+      if (state.batch.phase === 'running') return
+      const approvedBuilds = updater.pendingBuilds(approval)
+      if (approval ? state.phase !== 'done' || approval !== state.result || !approvedBuilds.length : state.phase !== 'ready') return
       const choice = state.choices.find(version => version.version === state.selected && !version.blocked)
       if (!choice) return
       set({ phase: 'updating', message: '', step: 'checking', selectionRestore: undefined })
@@ -535,7 +561,7 @@ export function createPluginUpdater(
         if (!api) throw new Error('The plugin manager is unavailable.')
         const source = choice.source
         const { answer, selectionRestore } = await updateHostBundle(api, state.packageName, choice.version,
-          { ...('registry' in source ? { registry: source.registry } : { spec: source.spec }), requestId })
+          { ...('registry' in source ? { registry: source.registry } : { spec: source.spec }), from: state.installed, requestId, ...(approvedBuilds.length && { approvedBuilds }) })
         const applied = answer.ok && (answer.value.result.application === 'applied' || answer.value.result.application === 'restart-required')
         let nextIgnored = state.ignored
         if (applied) {
@@ -561,8 +587,16 @@ export function createPluginUpdater(
         set({ phase: 'unknown', step: undefined, message: error instanceof Error ? error.message : String(error), revision: state.revision + 1 })
       } finally { activeRequest = { kind: 'none' } }
     },
-    async startBatch(targets: readonly (string | AvailableUpdate)[], selfName = '') {
+    async startBatch(targets: readonly (string | AvailableUpdate)[], selfName = '', approval?: BatchUpdateItem) {
       if (state.phase === 'updating' || state.batch.phase === 'running') return
+      const approvedBuilds = updater.pendingBuilds(approval?.result)
+      const approvalIndex = approval ? state.batch.items.indexOf(approval) : -1
+      if (approval) {
+        if (state.batch.phase !== 'done' || approvalIndex < 0 || !approvedBuilds.length
+          || state.batch.items.some(item => blocksHotUpdates(item.result))) return
+        targets = [{ packageName: approval.packageName, installed: approval.from, version: approval.to,
+          kind: approval.kind, source: approval.source, prerelease: approval.prerelease }]
+      }
       const resolved: AvailableUpdate[] = []
       const seen = new Set<string>()
       for (const entry of targets) {
@@ -573,7 +607,7 @@ export function createPluginUpdater(
       }
       if (resolved.length === 0) return
       const ordered = orderBatchTargets(resolved, selfName)
-      const queue: BatchUpdateItem[] = ordered.map(item => ({
+      const builtQueue: BatchUpdateItem[] = ordered.map(item => ({
         packageName: item.packageName,
         from: item.installed,
         to: item.version,
@@ -583,12 +617,16 @@ export function createPluginUpdater(
         self: selfName !== '' && item.packageName === selfName,
         status: 'pending',
       }))
+      const queue = approval
+        ? state.batch.items.map((item, i) => (i === approvalIndex ? builtQueue[0]! : item))
+        : builtQueue
+      const runIndices = approval ? [approvalIndex] : queue.map((_, i) => i)
       generation += 1
       set({
         ...IDLE_SINGLE_UPDATE,
-        batch: { phase: 'running', items: queue, currentIndex: 0, stopRequested: false },
+        batch: { phase: 'running', items: queue, currentIndex: runIndices[0]!, stopRequested: false },
       })
-      for (let index = 0; index < queue.length; index += 1) {
+      for (const index of runIndices) {
         if (state.batch.stopRequested) {
           const items = state.batch.items.map((entry, i) => (i >= index ? { ...entry, status: 'skipped' as const } : entry))
           set({ batch: { phase: 'done', items, currentIndex: -1, stopRequested: false } })
@@ -610,7 +648,9 @@ export function createPluginUpdater(
           const source = entry.source
           const { answer, selectionRestore } = await updateHostBundle(api, entry.packageName, entry.to, {
             ...('registry' in source ? { registry: source.registry } : { spec: source.spec }),
+            from: entry.from,
             requestId,
+            ...(approvedBuilds.length && { approvedBuilds }),
           })
           if (answer.ok) {
             const app = answer.value.result.application
@@ -662,7 +702,7 @@ export function createPluginUpdater(
         } finally {
           activeRequest = { kind: 'none' }
         }
-        if (index < queue.length - 1 && blocksHotUpdates(state.batch.items[index]?.result)) {
+        if (!approval && index < queue.length - 1 && blocksHotUpdates(state.batch.items[index]?.result)) {
           const items = state.batch.items.map((entry, i) => (i > index ? { ...entry, status: 'skipped' as const, deferred: 'restart' as const } : entry))
           set({ batch: { phase: 'done', items, currentIndex: -1, stopRequested: false } })
           return

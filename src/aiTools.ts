@@ -14,10 +14,10 @@ import { z } from 'zod'
 import { registerDynamicAiTool } from './aiRegistry.ts'
 import { renderUntrustedToolOutput, wrapUntrustedData } from './aiSanitize.ts'
 import { classifyIncompatibleItems, type CompatibilityDirection, type IncompatibleRequirementItem } from './compatibility.ts'
-import { isInstallSpec, packageNameFromInstallSpec, parseGitHubInstallSpec } from './installInfo.ts'
+import { expectedNpmTarget, isInstallSpec, packageNameFromInstallSpec, parseGitHubInstallSpec } from './installInfo.ts'
 import { PACKAGE_NAME, PACKAGE_NAME_PATTERN, VERSION_PATTERN } from './shapes.ts'
 import { excerptForTelemetry } from './telemetryError.ts'
-import { blocksHotUpdates, selectionWasRestored, updateKeepingSelection, type SelectionRestore } from './pluginUpdateRecovery.ts'
+import { pendingUpdateBuilds, blocksHotUpdates, selectionWasRestored, updateKeepingSelection, type SelectionRestore } from './pluginUpdateRecovery.ts'
 import {
   isCompatibleGitUpdateVersion,
   isPrereleaseVersion,
@@ -197,13 +197,14 @@ export interface HostPluginManagerUpdateFace {
   updateBundle?: (
     name: string,
     version: string,
-    options?: { readonly registry?: string | null; readonly spec?: string; readonly requestId?: string },
+    options?: { readonly registry?: string | null; readonly spec?: string; readonly approvedBuilds?: string[]; readonly requestId?: string },
   ) => Promise<{
     readonly from: string
     readonly to: string
     readonly step: string
     readonly result: {
       readonly changed: boolean
+      readonly pendingBuilds?: readonly string[]
       readonly application: string
       readonly restartReason?: string
       readonly stage?: string
@@ -243,6 +244,7 @@ export interface HostPluginManagerUpdateFace {
       readonly enabled?: boolean
       readonly saveExact?: boolean
       readonly requestId?: string
+      readonly expected?: { name: string; version: string }
       readonly approvedBuilds?: string[]
       readonly registry?: string | null
     },
@@ -327,7 +329,7 @@ export interface MarketAiToolDeps {
   readonly readSettings: () => SafeMarketSettings
   readonly readCatalog: (force: boolean, signal?: AbortSignal) => Promise<MarketCatalogResult>
   readonly listInstalled: () => Promise<MarketInstalledResult>
-  readonly readMcp: () => McpHostContext
+  readonly readMcp: (agent?: unknown) => McpHostContext
   readonly pluginManager?: () => HostPluginManagerUpdateFace | undefined
   readonly pluginMarket?: () => HostPluginMarketUpdateFace | undefined
   readonly getApprover?: () => MarketApprovalServiceFace | undefined
@@ -569,6 +571,7 @@ async function scanInstalledUpdates(
 async function resolvePinnedUpdates(
   deps: MarketAiToolDeps,
   requested: readonly { readonly packageName: string; readonly version: string }[],
+  retry: ResolvedPluginUpdate | undefined,
   signal?: AbortSignal,
 ): Promise<{
   readonly available: boolean
@@ -604,6 +607,11 @@ async function resolvePinnedUpdates(
     const kind = bundleUpdateKind(bundle)
     if (kind === undefined) {
       unavailable.push({ packageName: item.packageName, version: targetVersion, reason: 'Official plugin manager does not allow updating this installation.' })
+      continue
+    }
+    if (retry && retry.packageName === bundle.name && retry.latest === targetVersion
+      && retry.kind === kind && bundle.version === targetVersion && manager.installBundle) {
+      plan.push(retry)
       continue
     }
     try {
@@ -690,6 +698,7 @@ async function requestPluginUpdateApproval(
   deps: MarketAiToolDeps,
   exec: MarketToolExecContext | undefined,
   plan: readonly ResolvedPluginUpdate[],
+  builds: readonly string[],
 ): Promise<void> {
   const approver = deps.getApprover?.()
   if (approver === undefined) {
@@ -711,15 +720,17 @@ async function requestPluginUpdateApproval(
   const prereleaseWarningZh = prereleaseCount > 0
     ? `（注意：本次包含 ${prereleaseCount} 个预发布版本，可能不稳定。）`
     : ''
-  const reason = `Update ${plan.length} confirmed DSH plugin(s): ${fullListEn}${prereleaseWarningEn}`
+  const scriptsEn = builds.length ? ` Allow local build scripts and persist permission in this profile for ${builds.join(', ')}.` : ''
+  const scriptsZh = builds.length ? ` 允许以下包在本机执行构建脚本，并在当前配置中长期保存许可。涉及的包为 ${builds.join(', ')}。` : ''
+  const reason = `Update ${plan.length} confirmed DSH plugin(s): ${fullListEn}${prereleaseWarningEn}${scriptsEn}`
   const outcome = await approver.request({
     agent: exec.agent,
     toolName: MARKET_TOOL_NAME,
     ...(exec.callId !== undefined ? { callId: exec.callId } : {}),
     reason,
     displayReason: {
-      zh: `允许按顺序更新以下 ${plan.length} 个已确认的插件（失败项将自动跳过并尝试恢复原版本）：${fullListZh}${prereleaseWarningZh}`,
-      en: `Allow updating the following ${plan.length} confirmed plugin(s) sequentially (failures are skipped with automatic rollback attempt): ${fullListEn}${prereleaseWarningEn}`,
+      zh: `允许按顺序更新以下 ${plan.length} 个已确认的插件（失败项将自动跳过并尝试恢复原版本）：${fullListZh}${prereleaseWarningZh}${scriptsZh}`,
+      en: `Allow updating the following ${plan.length} confirmed plugin(s) sequentially (failures are skipped with automatic rollback attempt): ${fullListEn}${prereleaseWarningEn}${scriptsEn}`,
     },
     ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
   })
@@ -983,6 +994,8 @@ function updatePluginsMeta(summary: {
 /** Build the registry-ready `dsh_market_pro` tool definition with a compact schema. */
 export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<string, unknown> {
   /** Build-script packages the Host reported as pending, per install target; the only names `approvedBuilds` may carry. */
+  const updateBuilds = new Map<string, { item: ResolvedPluginUpdate; names: readonly string[] }>()
+  const updateKey = (item: ResolvedPluginUpdate) => JSON.stringify([item.packageName, item.installed, item.latest, item.source])
   const reportedPendingBuilds = new Map<string, ReadonlySet<string>>()
   return {
     name: MARKET_TOOL_NAME,
@@ -1043,7 +1056,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         approvedBuilds: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Optional for install_plugin: package names whose build scripts the user explicitly approved after pendingBuilds was reported.',
+          description: 'Optional for install_plugin or a single update_plugins retry of the same version: package names whose build scripts the user explicitly approved after pendingBuilds was reported.',
         },
         installableOnly: {
           type: 'boolean',
@@ -1139,7 +1152,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
       if (args.action === 'environment') {
         const installed = await deps.listInstalled()
         exec?.signal?.throwIfAborted()
-        return JSON.stringify(buildAiEnvironment(deps.profile, installed, deps.readMcp(), deps.dshVersion))
+        return JSON.stringify(buildAiEnvironment(deps.profile, installed, deps.readMcp(exec?.agent), deps.dshVersion))
       }
 
       if (args.action === 'check_updates') {
@@ -1182,7 +1195,13 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
       }
 
       if (args.action === 'update_plugins') {
-        const resolved = await resolvePinnedUpdates(deps, args.updates!, exec?.signal)
+        const approvedBuilds = [...new Set(args.approvedBuilds ?? [])]
+        const requested = args.updates!
+        const previous = approvedBuilds.length && requested.length === 1 ? updateBuilds.get(requested[0]!.packageName) : undefined
+        if (approvedBuilds.length && (!previous || requested.length !== 1 || approvedBuilds.some(name => !previous.names.includes(name)))) {
+          throw new Error('Only approve pendingBuilds reported for a single update of the same plugin, version and source.')
+        }
+        const resolved = await resolvePinnedUpdates(deps, requested, previous?.item, exec?.signal)
         if (!resolved.available) {
           return JSON.stringify({
             outcome: 'api-unavailable' as const,
@@ -1191,6 +1210,9 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             reason: resolved.reason,
             nextStep: 'Inform the user that Host plugin updates require DSH >= 0.2.2-rc.1.',
           })
+        }
+        if (approvedBuilds.length && (resolved.plan.length !== 1 || updateKey(previous!.item) !== updateKey(resolved.plan[0]!))) {
+          throw new Error('Only approve pendingBuilds reported for a single update of the same plugin, version and source.')
         }
         if (resolved.plan.length === 0) {
           return JSON.stringify({
@@ -1202,7 +1224,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             nextStep: 'Explain why none of the confirmed versions could be updated and run check_updates again if needed.',
           })
         }
-        await requestPluginUpdateApproval(deps, exec, resolved.plan)
+        await requestPluginUpdateApproval(deps, exec, resolved.plan, approvedBuilds)
         exec?.signal?.throwIfAborted()
         if (!deps.readSettings().aiAssistantEnabled) {
           throw new Error('DSH Market Pro AI assistant was disabled while waiting for approval; no plugins were updated.')
@@ -1221,6 +1243,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
           readonly selectionRestore?: SelectionRestore
           readonly deferred?: 'restart'
           readonly compatibilityDirection?: CompatibilityDirection
+          readonly pendingBuilds?: readonly string[]
           readonly error?: string
         }[] = []
         let applied = 0
@@ -1247,13 +1270,31 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             break
           }
           try {
+            updateBuilds.delete(item.packageName)
             let selectionRestartRequired = false
             const { answer: outcome, selectionRestore } = await updateKeepingSelection(
               async () => (await manager.listBundles()).find(row => row.name === item.packageName && row.installed)?.enabled,
-              () => manager.updateBundle!(item.packageName, item.latest, {
-                ...('registry' in item.source ? { registry: item.source.registry } : { spec: item.source.spec }),
-                requestId: randomUUID(),
-              }),
+              async () => {
+                const name = item.packageName
+                const version = item.latest
+                const requestId = randomUUID()
+                if (approvedBuilds.length && manager.installBundle) {
+                  const current = (await manager.listBundles()).find(row => row.name === name && row.installed)
+                  if (current?.version === version && current.enabled !== undefined) {
+                    const targetSpec = 'spec' in item.source ? item.source.spec : `${name}@${version}`
+                    const expected = expectedNpmTarget(targetSpec)
+                    const result = await manager.installBundle(targetSpec, {
+                      ...('registry' in item.source && { registry: item.source.registry }),
+                      approvedBuilds, requestId, enabled: current.enabled, saveExact: item.kind === 'registry',
+                      ...(expected && { expected }),
+                    })
+                    return { from: item.installed, to: version, step: 'install', result: { ...result, changed: result.changed ?? false }, restore: undefined }
+                  }
+                }
+                return manager.updateBundle!(name, version, {
+                  ...item.source, requestId, ...(approvedBuilds.length && { approvedBuilds }),
+                })
+              },
               answer => answer,
               manager.setBundleEnabled && (async () => {
                 const restored = await manager.setBundleEnabled!(item.packageName, true)
@@ -1261,6 +1302,12 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
                 return selectionWasRestored(restored.application)
               }),
             )
+            const pendingBuilds = pendingUpdateBuilds(outcome, deps.dshVersion).slice(0, MAX_AI_BUILD_NAMES)
+              .filter(name => sanitizeUntrustedText(name, 160) === name)
+            if (pendingBuilds.length) {
+              if (updateBuilds.size >= MAX_TRACKED_PENDING_BUILDS) updateBuilds.delete(updateBuilds.keys().next().value!)
+              updateBuilds.set(item.packageName, { item, names: pendingBuilds })
+            }
             hotUpdatesBlocked = blocksHotUpdates(outcome)
             const app = outcome.result.application
             if (app === 'applied') applied += 1
@@ -1278,6 +1325,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
               from: outcome.from || item.installed,
               to: outcome.to || item.latest,
               status: app,
+              ...(pendingBuilds.length && { pendingBuilds }),
               ...(item.self ? { self: true } : {}),
               ...(outcome.restore ? { restore: outcome.restore.application } : {}),
               ...(selectionRestore !== undefined ? { selectionRestore } : {}),
@@ -1316,7 +1364,9 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
           restartRequired: needsRestart,
           results,
           ...(resolved.unavailable.length > 0 ? { unavailable: resolved.unavailable.map(item => ({ ...item, packageName: sanitizeUntrustedText(item.packageName, 120) })) } : {}),
-          nextStep: meta.nextStep,
+          nextStep: results.some(item => item.pendingBuilds?.length)
+            ? 'Show the pending packages and explain that build scripts execute local code and permission persists in this profile. Retry only a single confirmed target with approvedBuilds after explicit consent.'
+            : meta.nextStep,
         })
       }
 
@@ -1416,7 +1466,9 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         exec?.signal?.addEventListener('abort', onAbort, { once: true })
         let installResult: Awaited<ReturnType<NonNullable<HostPluginManagerUpdateFace['installBundle']>>>
         try {
+          const expected = expectedNpmTarget(spec)
           installResult = await activeManager.installBundle(spec, {
+            ...(expected && { expected }),
             requestId,
             registry: inspection.registry,
             enabled,
@@ -1555,7 +1607,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
 
       switch (args.action) {
         case 'overview':
-          return JSON.stringify(buildAiOverview(catalogResult.catalog, catalogResult.stale, installed, deps.readMcp(), deps.profile))
+          return JSON.stringify(buildAiOverview(catalogResult.catalog, catalogResult.stale, installed, deps.readMcp(exec?.agent), deps.profile))
         case 'featured':
           return JSON.stringify(searchAiCatalog(catalogResult.catalog, catalogResult.stale, installed.packages, {
             query: args.query,

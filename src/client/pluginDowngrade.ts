@@ -21,7 +21,7 @@ import type { SelectionRestore } from '../pluginUpdateRecovery.ts'
 type Reply<T> = { ok: true; value: T } | { ok: false; error: { message: string } }
 
 export interface DowngradeHost {
-  listBundles(): Promise<Reply<readonly (Pick<BundleInfo, 'name' | 'version' | 'installed' | 'official' | 'availability' | 'source' | 'update' | 'readOnlyReason' | 'removable'> & Partial<Pick<BundleInfo, 'enabled'>> & { readonly updatable?: boolean })[]>>
+  listBundles(names?: string[]): Promise<Reply<readonly (Pick<BundleInfo, 'name' | 'version' | 'installed' | 'official' | 'availability' | 'source' | 'update' | 'readOnlyReason' | 'removable'> & Partial<Pick<BundleInfo, 'enabled'>> & { readonly updatable?: boolean })[]>>
   removeBundle(name: string): Promise<Reply<ChangeResult>>
   installBundle(spec: string, options?: {
     enabled?: boolean
@@ -129,7 +129,7 @@ async function restoreSelectionIfDropped(
 ): Promise<SelectionRestore | undefined> {
   if (!wasEnabled || typeof api.setBundleEnabled !== 'function') return undefined
   try {
-    const listed = await api.listBundles()
+    const listed = await api.listBundles([packageName])
     const current = listed.ok ? listed.value.find(item => item.name === packageName && item.installed) : undefined
     if (current?.enabled !== false) return undefined
     const restored = await api.setBundleEnabled(packageName, true)
@@ -197,7 +197,7 @@ export function createPluginDowngrader(
       if (reply?.value) return await finishInstall(api, pending, reply.value)
 
       // Only an explicit null rules out a running request. A missing API permits inspection only.
-      const listed = await api.listBundles()
+      const listed = await api.listBundles([pending.packageName])
       if (!listed.ok) throw new Error(listed.error.message)
       const current = listed.value.find(item => item.name === pending.packageName && item.installed)
       if (reply?.value !== null || !pending.removedFirst || current) {
@@ -289,7 +289,7 @@ export function createPluginDowngrader(
         if (!api?.listBundles || !api.removeBundle || !api.installBundle) {
           throw new Error('The official plugin manager is unavailable.')
         }
-        const inventory = await api.listBundles()
+        const inventory = await api.listBundles([packageName])
         if (!inventory.ok) throw new Error(inventory.error.message)
         const bundle = inventory.value.find(item => item.name === packageName && item.installed)
         if (

@@ -89,7 +89,7 @@ type SkillDeleteFeedback =
   | { readonly status: 'error'; readonly message: string }
 
 function skillRowKey(skill: MarketSkill): string {
-  return `${skill.name}::${skill.sourcePath ?? skill.provider}`
+  return `${skill.name}::${skill.host ?? ''}::${skill.sourcePath ?? skill.sourceDirectory ?? skill.provider}`
 }
 
 function canDeleteInstalledSkill(skill: MarketSkill): boolean {
@@ -219,6 +219,8 @@ export function SkillsView({
   const busy = view.status === 'loading'
   const available = view.status === 'ready'
   const readyResult = view.status === 'ready' ? view.result : null
+  const remoteHost = state.status === 'ready' ? state.result.host : undefined
+  const defaultProjectDir = !remoteHost && (available || view.status === 'no-session') ? readyResult?.cwd ?? '' : undefined
   const hasFailure = view.status === 'failed'
   const retry = () => setRefresh(value => value + 1)
   const needle = query.trim().toLocaleLowerCase()
@@ -539,6 +541,7 @@ export function SkillsView({
                 </details>
               </div>
             )}
+            {readyResult?.host && <p className="dsh_market_status">{t('skills.remote', { host: readyResult.host })}</p>}
             {readyResult && !readyResult.complete && <p className="dsh_market_status" role="status" data-error="true">{t('skills.incomplete')}</p>}
             {actionError && <p className="dsh_market_status" role="alert" data-error="true">{actionError}</p>}
             {deleteFeedback.status === 'notice' && <p className="dsh_market_installedNotice" role="status">{deleteFeedback.message}</p>}
@@ -606,11 +609,12 @@ export function SkillsView({
       )}
       {!project && selectedFeatured !== null && (
         <FeaturedSkillModal
-          key={selectedFeatured.id}
+          key={JSON.stringify([selectedFeatured.id, remoteHost])}
           t={t}
           item={selectedFeatured}
           installed={featuredMatches.get(selectedFeatured.id) ?? null}
-          defaultProjectDir={readyResult?.cwd ?? ''}
+          remoteHost={remoteHost}
+          defaultProjectDir={defaultProjectDir}
           folderAvailable={folderAvailable}
           aiInstallBusy={aiInstallBusy}
           aiInstallFeedback={aiInstallFeedback}
@@ -659,10 +663,12 @@ function InstalledSkillCard({ t, skill, originId, folderAvailable, deletingAny, 
   const { sourcePath } = skill
   const source = skill.sourceDirectory ?? skill.provider
   const featured = featuredForSkill(skill)
-  const subtitle = featured !== undefined ? featured.source : source
-  const subtitleTitle = featured !== undefined
-    ? (sourcePath ? `${featured.source} · ${sourcePath}` : featured.source)
-    : (sourcePath ?? source)
+  const subtitle = skill.host ? `${skill.host} · ${source}` : featured !== undefined ? featured.source : source
+  const subtitleTitle = skill.host
+    ? `${skill.host} · ${sourcePath ?? source}`
+    : featured !== undefined
+      ? (sourcePath ? `${featured.source} · ${sourcePath}` : featured.source)
+      : (sourcePath ?? source)
   const description = featuredSkillDescription(t, featured)
     || skill.description
     || skill.whenToUse
@@ -926,6 +932,7 @@ function FeaturedSkillModal({
   t,
   item,
   installed,
+  remoteHost,
   defaultProjectDir,
   folderAvailable,
   aiInstallBusy,
@@ -943,7 +950,8 @@ function FeaturedSkillModal({
   t: MarketLocale
   item: FeaturedSkill
   installed: MarketSkill | null
-  defaultProjectDir: string
+  remoteHost?: string
+  defaultProjectDir: string | undefined
   folderAvailable: boolean
   aiInstallBusy: boolean
   aiInstallFeedback: SkillAiInstallFeedback | null
@@ -968,11 +976,10 @@ function FeaturedSkillModal({
   )
   const isSharedForItem = sharedState !== null && sharedState.item?.id === item.id && sharedState.phase !== 'idle'
   const otherSkillInstalling = sharedState !== null && sharedState.phase === 'installing' && sharedState.item?.id !== item.id
-  const [scope, setScope] = useState<FeaturedSkillInstallScope>(() => (
-    isSharedForItem ? sharedState.scope : 'user-dsh'
-  ))
+  const [scope, setScope] = useState<FeaturedSkillInstallScope>(isSharedForItem ? sharedState.scope : 'user-dsh')
+  const projectUnavailable = scope === 'project-dsh' && defaultProjectDir === undefined
   const [projectDir, setProjectDir] = useState(() => (
-    isSharedForItem && sharedState.projectDir !== '' ? sharedState.projectDir : defaultProjectDir
+    isSharedForItem && sharedState.projectDir !== '' ? sharedState.projectDir : defaultProjectDir ?? ''
   ))
   const projectDirDirtyRef = useRef(false)
   const [targetAction, setTargetAction] = useState<'idle' | 'picking' | 'asking'>('idle')
@@ -989,7 +996,7 @@ function FeaturedSkillModal({
     }
   }, [skillInstaller])
   useEffect(() => {
-    if (!projectDirDirtyRef.current && projectDir === '' && defaultProjectDir.trim() !== '') {
+    if (!projectDirDirtyRef.current && projectDir === '' && defaultProjectDir?.trim()) {
       setProjectDir(defaultProjectDir)
     }
   }, [defaultProjectDir, projectDir])
@@ -1066,7 +1073,7 @@ function FeaturedSkillModal({
   }
 
   const runDirectInstall = async (overwrite: boolean) => {
-    if (busy || otherSkillInstalling) return
+    if (busy || otherSkillInstalling || projectUnavailable) return
     if (scope === 'project-dsh' && projectDir.trim() === '') {
       setLocalValidationError(t('skills.featured.projectDirRequired'))
       return
@@ -1122,7 +1129,7 @@ function FeaturedSkillModal({
   }
 
   const askAi = async () => {
-    if (!onAskAiInstall || busy || aiInstallBusy) return
+    if (!onAskAiInstall || busy || aiInstallBusy || projectUnavailable) return
     setTargetAction('asking')
     try {
       const ok = await onAskAiInstall(item, {
@@ -1224,7 +1231,8 @@ function FeaturedSkillModal({
           <>
             <fieldset className="dsh_market_skillTargetGroup" disabled={busy}>
               <legend>{t('skills.featured.targetLabel')}</legend>
-              {scopeOptions.map(option => (
+              {remoteHost && <p role="status">{t('skills.remote', { host: remoteHost })}</p>}
+              {scopeOptions.filter(option => defaultProjectDir !== undefined || option.value !== 'project-dsh').map(option => (
                 <div
                   key={option.value}
                   className="dsh_market_skillTargetOption"
@@ -1355,7 +1363,7 @@ function FeaturedSkillModal({
           ) : (
             <>
               {onAskAiInstall ? (
-                <MarketButton size="md" intent="secondary" disabled={busy || aiInstallBusy} onClick={() => { void askAi() }}>
+                <MarketButton size="md" intent="secondary" disabled={busy || aiInstallBusy || projectUnavailable} onClick={() => { void askAi() }}>
                   {asking || aiInstallBusy ? t('skills.featured.askingAi') : t('skills.featured.askAi')}
                 </MarketButton>
               ) : <span />}
@@ -1363,14 +1371,14 @@ function FeaturedSkillModal({
                 <MarketButton size="md" intent="secondary" disabled={busy} onClick={handleClose}>{t('skills.featured.close')}</MarketButton>
                 {canDirectInstall ? (
                   installState.status === 'exists' ? (
-                    <MarketButton size="md" intent="primary" disabled={busy || otherSkillInstalling} onClick={() => { void runDirectInstall(true) }}>
+                    <MarketButton size="md" intent="primary" disabled={busy || otherSkillInstalling || projectUnavailable} onClick={() => { void runDirectInstall(true) }}>
                       {t('skills.featured.overwriteInstall')}
                     </MarketButton>
                   ) : (
                     <MarketButton
                       size="md"
                       intent="primary"
-                      disabled={busy || otherSkillInstalling || (scope === 'project-dsh' && projectDir.trim() === '')}
+                      disabled={busy || otherSkillInstalling || projectUnavailable || (scope === 'project-dsh' && projectDir.trim() === '')}
                       onClick={() => { void runDirectInstall(false) }}
                     >
                       {t('skills.featured.installNow')}

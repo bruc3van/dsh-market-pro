@@ -1,6 +1,6 @@
 import { createInstallRequestId } from './installRequestId.ts'
 import { evaluateTargetsCompatibility, type IncompatibleRequirementItem } from '../compatibility.ts'
-import { isInstallSpec, packageNameFromInstallSpec, type InstallInfo } from '../installInfo.ts'
+import { expectedNpmTarget, isInstallSpec, packageNameFromInstallSpec, type InstallInfo } from '../installInfo.ts'
 import type { MarketIncompatiblePlugin, MarketInstalledPackage } from '../contract.ts'
 import { excerptForTelemetry } from '../telemetryError.ts'
 import { ownedByTarget } from './owned.ts'
@@ -49,6 +49,7 @@ export interface InstallHost {
     registry?: string | null
     enabled?: boolean
     saveExact?: boolean
+    expected?: { name: string; version: string }
     approvedBuilds?: string[]
   }): Promise<Reply<InstallResult>>
   cancelInstall(requestId: string): Promise<Reply<{ status: string }>>
@@ -360,7 +361,9 @@ export function createDirectInstaller(
       requestId = createInstallRequestId() as RequestId
       set({ phase: 'installing', registry: inspection.value.registry, inspectError: undefined })
       try {
+        const expected = expectedNpmTarget(spec)
         const result = await api.installBundle(spec, {
+          ...(expected && { expected }),
           requestId,
           registry: inspection.value.registry,
           enabled: options.enabled,

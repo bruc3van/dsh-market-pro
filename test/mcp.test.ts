@@ -12,7 +12,15 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { Context } from '@deepseek-ai/cordis'
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import { boot, getDshRuntimeVersion, initProfile, readProfilePatches } from '@deepseek-ai/dsh-app-boot'
+import ConfigEditor from '@deepseek-ai/dsh-config-editor'
+import Schema from '@deepseek-ai/schemastery'
+import Settings from '@deepseek-ai/dsh-settings'
+import { parse } from 'yaml'
 import { mcpHostContextSchema, type McpHostContext } from '../src/contract.ts'
 import { inspectMcpContext, groupTools, unmanagedOf, type McpLoaderEntry } from '../src/mcp.ts'
 import {
@@ -117,6 +125,35 @@ test('the scan names the manager entry, lists static rows and groups live tools'
   assert.equal(result.toolsError, '')
   assert.doesNotThrow(() => mcpHostContextSchema.parse(result))
 })
+
+if (getDshRuntimeVersion() === '0.3.0-rc.1') {
+  test('a custom PTC entry name reports only MCP bindings callable by the viewing scope', async t => {
+    const { PtcToolRegistry } = await import('@deepseek-ai/dsh-tool-registry-ptc')
+    const { createScope } = await import('@deepseek-ai/dsh-scope')
+    const ctx = new Context()
+    t.after(() => ctx.fiber.dispose())
+    await ctx.plugin((await import('@deepseek-ai/dsh-session-data-persisted')).default)
+    await ctx.plugin((await import('@deepseek-ai/dsh-session-projection')).default)
+    await ctx.plugin((await import('@deepseek-ai/dsh-system-prompt')).default)
+    await ctx.plugin((await import('@deepseek-ai/dsh-tools')).default)
+    const registry = new PtcToolRegistry(ctx, { name: 'run_custom_code' })
+    ctx.tools.setRoot(registry)
+    const viewer = {}
+    await ctx.plugin(Object.assign((inner: Context) => {
+      const scoped = createScope(inner, viewer)
+      scoped.ctx.tools.register({
+        name: 'mcp__docs__lookup', description: 'Lookup', parameters: { type: 'object', properties: {} },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: () => 'ok',
+      })
+    }, { inject: ['tools'] }))
+    assert.deepEqual(ctx.tools.getAll(viewer).map(tool => tool.name), ['run_custom_code'])
+    assert.deepEqual(inspectMcpContext(ctx, [], viewer).tools, [
+      { server: 'docs', tools: [{ name: 'mcp__docs__lookup', description: 'Lookup' }] },
+    ])
+    assert.deepEqual(inspectMcpContext(ctx, [], {}).tools, [])
+  })
+}
 
 test('a runtime without the manager or the tool registry still answers', () => {
   const result = inspectMcpContext({ get: () => { throw new Error('no such service') } } as unknown as Context, [context7])
@@ -1140,4 +1177,120 @@ test('MCP controller onInstallOutcome tracks save failures, startup failures, re
     stage: 'install',
     message: '',
   })
+})
+
+test('HTTP edits preserve endpoint-bound OAuth and lazy loading without transferring authorization', () => {
+  const oauth = { credentialKey: 'docs' }
+  const original = { transport: 'streamable-http', url: 'https://example.org/mcp', oauth, toolLoading: 'on-demand' } as const
+  const draft = draftFromEntry('docs', original)
+  assert.deepEqual(saveOps(draft, 'docs'), [{ op: 'set', path: ['servers', 'docs'], value: { ...original, enabled: true } }])
+  assert.deepEqual(saveOps({ ...draft, name: 'renamed' }, 'docs')[1]?.value.oauth, oauth)
+  assert.equal(saveOps({ ...draft, name: 'copy' }, undefined)[0]?.value.oauth, undefined)
+  assert.equal(entryFromDraft({ ...draft, url: 'https://other.example/mcp' }).oauth, undefined)
+  assert.equal(entryFromDraft({ ...draft, transport: 'stdio' }).oauth, undefined)
+  assert.equal(entryFromDraft(draftFromEntry('test', { transport: 'stdio', toolLoading: 'eager' })).toolLoading, 'eager')
+})
+
+test('standalone MCP rows stay read-only and survive missing live views without exposing credentials', async () => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { inspectManagedMcp } = await import('../src/mcp.ts')
+  const ctx = new Context()
+  const rows = ['online', 'offline'].map(serverName => entry(serverName, '@deepseek-ai/dsh-mcp-manager/server', {
+    serverName, transport: 'streamable-http', url: 'https://example.org/mcp?token=secret-value',
+    headers: { Authorization: 'secret-value' }, oauth: { credentialKey: 'secret-value' },
+  }, { disabled: serverName === 'offline' }))
+  const host = inspectMcpContext(ctx, rows)
+  assert.doesNotMatch(JSON.stringify(host), /secret-value/)
+  const cards = buildRows([{ name: 'online', configured: true, status: { state: 'connected', toolCount: 2, connectedAt: 1 } }], null, host.serverRows)
+  assert.deepEqual(cards.map(row => [row.name, row.source, row.status?.state, canRestart(row), canProbe(row)]), [
+    ['online', 'connector', 'connected', false, false], ['offline', 'connector', 'disabled', false, false],
+  ])
+  const inspection = inspectManagedMcp(ctx, rows)
+  assert.deepEqual(inspection.takenNames, ['online', 'offline'])
+  assert.equal(inspection.managed[1]?.serverRowId, 'include:offline')
+  assert.equal(inspection.managed[1]?.enabled, false)
+})
+
+test('OAuth-bound HTTP draft rejects URL credential conversion and preserves oauth', () => {
+  const oauth = { credentialKey: 'docs' }
+  const original = { transport: 'streamable-http', url: 'https://example.org/mcp?token=secret-value', oauth } as const
+  const draft = draftFromEntry('docs', original)
+  const converted = convertToCredential(draft, 'url', 'DOCS_TOKEN')
+  assert.equal(converted, draft)
+  assert.equal(entryFromDraft(converted).oauth, oauth)
+  assert.equal(entryFromDraft(converted).url, original.url)
+})
+
+test('renaming an OAuth server retains its existing URL in the profile Settings', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'dsh-market-mcp-rename-')))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const dir = join(home, 'profile')
+  const ns = 'mcp-rename-fixture'
+  const profile = {
+    name: 'test', startedBundles: [], dir, patchPath: join(dir, 'cordis.patch.yml'),
+    installAnchor: join(home, 'package.json'), cwd: home, home, overlays: [], overlayPaths: [],
+  }
+  initProfile(dir, [])
+  await writeFile(profile.installAnchor, '{"name":"mcp-rename-fixture"}')
+  const config = join(dir, 'cordis.yml')
+  await writeFile(config, '[]')
+  await writeFile(profile.patchPath, JSON.stringify([{ insert: [
+    { id: 'config-editor', name: 'cordis:editor' },
+    { id: 'settings', name: 'cordis:settings' },
+    { id: ns, name: 'cordis:mcp-fixture' },
+  ] }]))
+  const ctx = await boot('test', config, readProfilePatches('test', profile), ctx => {
+    ctx.provide('profileContext', profile)
+    Object.assign(ctx.loader.builtins, {
+      editor: ConfigEditor,
+      settings: Settings,
+      'mcp-fixture': { Config: Schema.object({ servers: Schema.dict(Schema.any()).volatile() }), apply() {} },
+    })
+  })
+  try {
+    await ctx.loader.await()
+    const original = { transport: 'streamable-http', url: 'https://example.org/mcp?token=fixture', oauth: { credentialKey: 'docs' }, enabled: false } as const
+    await ctx.settings.mutate(ns, [{ op: 'set', path: ['servers', 'docs'], value: original }])
+    const describe = () => ctx.settings.describe().find(row => row.ns === ns)!
+    const controller = createMcpController({
+      inspect: async () => ({ managerEntry: ns, managerActive: true, unmanaged: [], tools: [], toolsError: '' }),
+      manager: () => undefined,
+      credentials: () => undefined,
+      probe: async () => { throw new Error('Unexpected probe') },
+      settings: () => ({
+        describe: async () => ({ ok: true, value: { writable: ctx.settings.writable, namespaces: ctx.settings.describe() } }),
+        mutate: async (namespace, ops, revision) => {
+          await ctx.settings.mutate(namespace, ops, revision)
+          return { ok: true, value: describe() }
+        },
+      }),
+    })
+    await controller.refresh()
+    const draft = { ...draftFromEntry('docs', original), name: 'renamed' }
+    const edit = { name: 'docs', revision: describe().revision }
+    assert.deepEqual(await controller.save({ ...draft, url: original.url + '-changed' }, edit), {
+      ok: false, message: 'plaintext-secrets', conflict: false,
+    })
+    assert.deepEqual(await controller.save(draft, undefined), { ok: false, message: 'plaintext-secrets', conflict: false })
+    assert.deepEqual(await controller.save(draft, edit), { ok: true })
+    const expected = { servers: { renamed: original } }
+    assert.deepEqual(describe().user, expected)
+    const patches = parse(await readFile(profile.patchPath, 'utf8')) as { id?: string; config?: unknown }[]
+    assert.deepEqual(patches.find(patch => patch.id === ns)?.config, expected)
+  } finally {
+    await ctx.fiber.dispose()
+  }
+})
+
+test('inspectMcpContext groups standalone serverRows containing __ without managed views', () => {
+  const ctx = {
+    get: (name: string) => name === 'tools'
+      ? { definitions: () => [{ name: 'mcp__my__srv__lookup', description: 'Lookup' }] }
+      : undefined,
+  } as unknown as Context
+  const row = entry('my__srv', '@deepseek-ai/dsh-mcp-manager/server', {
+    serverName: 'my__srv', transport: 'streamable-http', url: 'https://example.org/mcp',
+  })
+  const result = inspectMcpContext(ctx, [row])
+  assert.deepEqual(result.tools, [{ server: 'my__srv', tools: [{ name: 'mcp__my__srv__lookup', description: 'Lookup' }] }])
 })

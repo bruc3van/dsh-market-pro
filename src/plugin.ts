@@ -34,7 +34,7 @@ import { CATALOG_FORMAT, createCatalogSource, isOfficialCatalogBase, type Catalo
 import { createInstalledManager } from './installed.ts'
 import { SafeMarketRuntime } from './runtime.ts'
 import { registerSafeMarketSettings } from './settings.ts'
-import { readSkills } from './skills.ts'
+import { readSkills, resolveSessionView } from './skills.ts'
 import { deleteInstalledSkillOnHost, installFeaturedSkillOnHost } from './skillInstall.ts'
 import { adoptMcp, createAiMcpInstallObserver, inspectMcpContext, probeManagedMcp, type McpLoaderEntry, type RuntimeMcpManagerFace } from './mcp.ts'
 import { registerMarketAiSkill } from './aiSkill.ts'
@@ -368,7 +368,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     return closeDomain
   }, 'dsh-market-pro: catalog cache')
 
-  const readMcp = () => inspectMcpContext(ctx, ctx.loader.entries() as Iterable<McpLoaderEntry>)
+  const readMcp = (agent?: unknown) => inspectMcpContext(ctx, ctx.loader.entries() as Iterable<McpLoaderEntry>, agent)
 
   const aiSkill = registerMarketAiSkill(ctx, {
     profile: profile.name,
@@ -464,7 +464,22 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     (sessionId, signal) => readSkills(ctx, sessionId, signal, profile.home ? { dshHome: profile.home } : {}),
     { profile: profile.name, version: selfVersion, ...(dshVersion !== '' ? { dshVersion } : {}), telemetrySuppressedByEnv },
     installed,
-    readMcp,
+    async sessionId => {
+      if (sessionId === null) return readMcp()
+      let resolved: Awaited<ReturnType<typeof resolveSessionView>>
+      try {
+        resolved = await resolveSessionView(ctx, sessionId)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        return { ...readMcp(), tools: [], toolsError: message === '' ? 'unknown error' : message }
+      }
+      if (!resolved.ok) return { ...readMcp(), tools: [], toolsError: resolved.error }
+      try {
+        return readMcp(resolved.view.scope)
+      } finally {
+        await resolved.view.release?.().catch(() => undefined)
+      }
+    },
     (name, signal) => probeManagedMcp(ctx, ctx.loader.entries() as Iterable<McpLoaderEntry>, name, signal),
     loaderId => adoptMcp(ctx, ctx.loader.entries() as Iterable<McpLoaderEntry>, loaderId),
     event => telemetry.handleClientEvent(event),

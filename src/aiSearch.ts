@@ -601,6 +601,7 @@ export function buildAiOverview(
   const mcpToolCount = mcp.tools.reduce((sum, group) => sum + group.tools.length, 0)
   const serverNames = new Set([
     ...mcp.tools.map(group => group.server),
+    ...(mcp.serverRows ?? []).map(row => row.name),
     ...mcp.unmanaged.map(server => server.serverName).filter(name => name !== ''),
   ])
   return {

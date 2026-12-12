@@ -51,7 +51,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     listInstalled: () => Promise<RemoteResult<MarketInstalledResult>>
     setInstalledEnabled: (update: SetInstalledEnabledUpdate) => Promise<RemoteResult<MarketInstalledResult>>
     uninstallInstalled: (update: UninstallInstalledUpdate) => Promise<RemoteResult<MarketInstalledResult>>
-    inspectMcp: () => Promise<RemoteResult<McpHostContext>>
+    inspectMcp: (sessionId: string | null) => Promise<RemoteResult<McpHostContext>>
     probeMcp: (name: string, signal?: AbortSignal) => Promise<RemoteResult<McpProbeResult>>
     adoptMcp: (request: { loaderId: string }) => Promise<RemoteResult<McpAdoptResult>>
     installFeaturedSkill: (request: InstallFeaturedSkillRequest, signal?: AbortSignal) => Promise<RemoteResult<InstallFeaturedSkillResult>>

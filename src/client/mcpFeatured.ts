@@ -80,7 +80,7 @@ export function findInstalledFeatured(
     }
   }
   // Plugin-registered rows carry no Settings entry, so fall back to exact name match for them.
-  const registered = rows.find(row => row.source === 'registered' && row.name === item.id)
+  const registered = rows.find(row => (row.source === 'registered' || row.source === 'connector') && row.name === item.id)
   if (registered !== undefined) return { name: registered.name, source: 'managed' }
   return null
 }

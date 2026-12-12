@@ -12,6 +12,7 @@ import {
   SERVER_NAME_PATTERN, credentialRefsIn, credentialTemplate, isMcpStarting, isSecretField, isSecretUrl,
   malformedTemplate, maskArg, maskUrl, secretArgIndexes, suggestRef,
 } from '../mcpShapes.ts'
+import type { McpHostContext } from '../contract.ts'
 import { normalizeMcpDescription } from './mcpDescriptions.ts'
 
 export { credentialTemplate, suggestRef }
@@ -52,6 +53,8 @@ export interface McpEntry {
   readonly startupTimeoutMs?: number
   readonly toolCallTimeoutMs?: number
   readonly closeTimeoutMs?: number
+  readonly oauth?: unknown
+  readonly toolLoading?: 'eager' | 'on-demand'
   readonly reconnect?: Readonly<Record<string, unknown>>
 }
 
@@ -85,11 +88,12 @@ export interface McpCredentialInfo {
  * - `registered`: an installed plugin registered it — read-only, lives with the plugin.
  * - `retained`: removed, but its cleanup failed — only a Host restart clears it.
  */
-export type McpSource = 'user' | 'inherited' | 'overridden' | 'registered' | 'retained'
+export type McpSource = 'user' | 'inherited' | 'overridden' | 'connector' | 'registered' | 'retained'
 
 /** One card's facts. */
 export interface McpRow {
   readonly name: string
+  readonly serverRowId?: string
   readonly source: McpSource
   /** Resolved entry; absent for registered and retained rows (Settings does not carry them). */
   readonly entry?: McpEntry
@@ -141,7 +145,7 @@ export function plaintextSecrets(entry: McpEntry): string[] {
  * entries in document order, then plugin registrations, then retained
  * cleanup failures.
  */
-export function buildRows(views: readonly McpServerView[] | null, settings: McpSettingsView | null): McpRow[] {
+export function buildRows(views: readonly McpServerView[] | null, settings: McpSettingsView | null, serverRows: McpHostContext['serverRows'] = []): McpRow[] {
   const value = serversOf(settings?.value)
   const base = serversOf(settings?.base)
   const user = serversOf(settings?.user)
@@ -154,8 +158,19 @@ export function buildRows(views: readonly McpServerView[] | null, settings: McpS
     plaintext: plaintextSecrets(entry),
     refs: entryRefs(entry),
   }))
+  const owned = new Set(Object.keys(value))
+  for (const server of serverRows) {
+    const { id, name, enabled, transport, command, args, url } = server
+    const view = statusOf.get(name)
+    if (owned.has(name) || view?.configured === false) continue
+    owned.add(name)
+    rows.push({
+      name, serverRowId: id, source: 'connector', entry: { enabled, transport, command, args, url },
+      status: enabled ? view?.status : { state: 'disabled' }, plaintext: [], refs: [],
+    })
+  }
   for (const view of views ?? []) {
-    if (Object.hasOwn(value, view.name)) continue
+    if (owned.has(view.name)) continue
     rows.push({ name: view.name, source: view.configured ? 'registered' : 'retained', status: view.status, plaintext: [], refs: [] })
   }
   return rows
@@ -190,12 +205,12 @@ export function statusError(status: McpStatus | undefined): string {
 /** Whether the manager's restart verb applies (a fresh reconnect budget). */
 export function canRestart(row: McpRow): boolean {
   const kind = statusKind(row.status)
-  return row.source !== 'retained' && row.status !== undefined && kind !== 'locked' && kind !== 'disabled'
+  return row.source !== 'connector' && row.source !== 'retained' && row.status !== undefined && kind !== 'locked' && kind !== 'disabled'
 }
 
 /** Whether a one-off probe applies; a disabled entry may be probed before it is turned on. */
 export function canProbe(row: McpRow): boolean {
-  return row.source !== 'retained' && statusKind(row.status) !== 'locked' && !isMcpStarting(row.status?.state)
+  return row.source !== 'connector' && row.source !== 'retained' && statusKind(row.status) !== 'locked' && !isMcpStarting(row.status?.state)
 }
 
 /** Whether Settings may edit this row at all. */
@@ -292,6 +307,7 @@ export interface McpDraft {
   readonly maxDelayMs: string
   readonly maxAttempts: string
   /** Fields this editor does not render, carried through untouched. */
+  readonly authorization?: { url: string; oauth: unknown }
   readonly extra: Readonly<Record<string, unknown>>
   /** Plaintext values the user chose to move into the credential store. */
   readonly pending: readonly McpPendingSecret[]
@@ -385,6 +401,7 @@ function draftTiming(entry: McpEntry) {
 /** A draft over an existing entry. */
 export function draftFromEntry(name: string, entry: McpEntry, description = ''): McpDraft {
   const extra: Record<string, unknown> = {}
+  if (entry.toolLoading !== undefined) extra.toolLoading = entry.toolLoading
   const reconnect = entry.reconnect ?? {}
   const unknownReconnect = Object.fromEntries(Object.entries(reconnect)
     .filter(([key]) => key !== 'enabled' && !Object.hasOwn(RECONNECT_DEFAULTS, key)))
@@ -401,6 +418,8 @@ export function draftFromEntry(name: string, entry: McpEntry, description = ''):
     headers: Object.entries(entry.headers ?? {}).map(([key, value]) => ({ key, value })),
     enabled: entry.enabled !== false,
     ...draftTiming(entry),
+    ...(entry.transport === 'streamable-http' && entry.oauth !== undefined && entry.url
+      ? { authorization: { url: entry.url.trim(), oauth: entry.oauth } } : {}),
     extra,
     pending: [],
   }
@@ -498,6 +517,7 @@ export function entryFromDraft(draft: McpDraft): Record<string, unknown> {
     if (draft.cwd.trim() !== '') entry.cwd = draft.cwd.trim()
   } else {
     entry.url = draft.url.trim()
+    if (draft.authorization && draft.authorization.url === entry.url) entry.oauth = draft.authorization.oauth
     if (draft.headers.length > 0) entry.headers = Object.fromEntries(draft.headers.map(pair => [pair.key.trim(), pair.value]))
   }
   entry.enabled = draft.enabled
@@ -538,7 +558,7 @@ export function saveOps(draft: McpDraft, original: string | undefined): McpSetti
   const name = draft.name.trim()
   const ops: McpSettingsOp[] = []
   if (original !== undefined && original !== name) ops.push({ op: 'unset', path: ['servers', original] })
-  ops.push({ op: 'set', path: ['servers', name], value: entryFromDraft(draft) })
+  ops.push({ op: 'set', path: ['servers', name], value: entryFromDraft(original === undefined ? { ...draft, authorization: undefined } : draft) })
   return ops
 }
 
@@ -575,6 +595,7 @@ export function convertToCredential(draft: McpDraft, where: string, ref: string)
     }
   }
   if (where === 'url') {
+    if (draft.authorization !== undefined) return draft
     // The first plaintext secret parameter; one already templated is skipped.
     const match = [...draft.url.matchAll(URL_SECRET)].find(found => credentialRefsIn(found[2]!).length === 0)
     if (match === undefined) return draft
@@ -593,15 +614,17 @@ export function draftPlaintext(draft: McpDraft): string[] {
     : { transport: 'streamable-http', url: draft.url, headers: Object.fromEntries(draft.headers.map(pair => [pair.key, pair.value])) })
 }
 
-/** A save may retain an existing plaintext value at the same path in the user document. */
-export function newDraftPlaintext(draft: McpDraft, previous?: McpEntry): string[] {
+export function newDraftPlaintext(draft: McpDraft, previous: McpEntry | undefined, renaming: boolean): string[] {
   const next = entryFromDraft(draft) as McpEntry
   const detected = plaintextSecrets(next)
   if (previous === undefined || detected.length === 0) return detected
   const previouslyPlain = new Set(plaintextSecrets(previous))
   const oldValues = new Map(entryStrings(previous).map(([value, path]) => [path, value]))
   const newValues = new Map(entryStrings(next).map(([value, path]) => [path, value]))
-  return detected.filter(path => !previouslyPlain.has(path) || oldValues.get(path) !== newValues.get(path))
+  return detected.filter(path => {
+    if (renaming && (path !== 'url' || next.oauth === undefined || previous.oauth === undefined)) return true
+    return !previouslyPlain.has(path) || oldValues.get(path) !== newValues.get(path)
+  })
 }
 
 /** Summary counts for the page header. */

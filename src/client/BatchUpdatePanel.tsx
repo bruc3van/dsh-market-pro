@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { IconCloseOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { PACKAGE_NAME } from '../shapes.ts'
 import type { MarketLocale } from './copy.ts'
+import { blocksHotUpdates } from '../pluginUpdateRecovery.ts'
 import { MarketButton } from './MarketButton.tsx'
 import { useBusyModalGuard } from './modalGuard.ts'
 import { shortName } from './owned.ts'
@@ -141,9 +142,11 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
   const inUseCount = batch.items.filter(item => isBundleInUse(item.result)).length
   const deferredCount = batch.items.filter(item => item.deferred === 'restart').length
   // A hot removal the Host refused because the plugin still runs fails the same way until a restart.
+  const restartBlocked = batch.items.some(row => blocksHotUpdates(row.result))
+  const approvalFor = (item: BatchUpdateItem) => item.result ? updater.pendingBuilds(item.result) : []
   const retryableTargets: AvailableUpdate[] = batch.items
     .filter(item => (item.status === 'failed' || item.status === 'unknown' || item.status === 'cancelled')
-      && !isBundleInUse(item.result)
+      && !isBundleInUse(item.result) && !approvalFor(item).length
       && state.availableDetails[item.packageName] !== undefined)
     .map(item => state.availableDetails[item.packageName]!)
   const currentStepNumber = batch.currentIndex >= 0 ? Math.min(total, batch.currentIndex + 1) : total
@@ -256,6 +259,7 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
               </div>
               <ul className="dsh_market_installQueue dsh_market_batchQueue" aria-label={t('batchUpdate.doneTitle')}>
                 {batch.items.map(item => {
+                  const pending = restartBlocked ? [] : approvalFor(item)
                   const hasDiagnostic = isFailedStatus(item.status) && (item.message || item.result)
                   const restore = restoreText(t, item.restoreApplication)
                   const selection = selectionText(t, item)
@@ -276,6 +280,12 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
                         {restore !== '' && ` · ${restore}`}
                       </small>
                       {selection !== '' && <small>{selection}</small>}
+                      {pending.length > 0 && <>
+                        <small role="alert">{t('update.buildWarning', { names: pending.join(', ') })}</small>
+                        <MarketButton intent="secondary" disabled={busy} onClick={() => { void updater.startBatch([], PACKAGE_NAME, item) }}>
+                          {t('update.approveBuilds')}
+                        </MarketButton>
+                      </>}
                       {hasDiagnostic && (
                         <details className="dsh_market_installDiagnostic">
                           <summary>{t('direct.diagnostic')}</summary>

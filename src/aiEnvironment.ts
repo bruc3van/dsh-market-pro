@@ -29,6 +29,7 @@ export interface AiEnvironmentResult {
       readonly toolCount: number
       readonly sampleTools: readonly string[]
     }[]
+    readonly serverRows?: readonly { name: string; enabled: boolean }[]
     readonly unmanagedServers: readonly {
       readonly serverName: string
       readonly transport: string
@@ -81,6 +82,7 @@ export function buildAiEnvironment(
         toolCount: group.tools.length,
         sampleTools: group.tools.slice(0, 8).map(tool => clip(tool.name, 80)),
       })),
+      ...(mcp.serverRows && { serverRows: mcp.serverRows.slice(0, 40).map(row => ({ name: clip(row.name, 80), enabled: row.enabled })) }),
       unmanagedServers: mcp.unmanaged.slice(0, 40).map(server => ({
         serverName: clip(server.serverName, 80),
         transport: server.transport,

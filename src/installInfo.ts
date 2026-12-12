@@ -1,5 +1,5 @@
 /** Feed installation metadata is data, never a shell command. */
-import { boundDshEngineRange, extractDshEngineFromRequirements, type CompatFallbackInfo } from './compatibility.ts'
+import { isValidSemver, boundDshEngineRange, extractDshEngineFromRequirements, type CompatFallbackInfo } from './compatibility.ts'
 import { REPOSITORY_SLUG_PATTERN } from './shapes.ts'
 
 const NPM_INSTALL_SPEC_PATTERN = /^((?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._-]*)(?:@[a-zA-Z0-9.*^~+_-][a-zA-Z0-9.*^~+_-]*)?$/
@@ -28,6 +28,13 @@ export function normalizeRepoDirectory(raw: string): string {
 export function packageNameFromInstallSpec(spec: string): string {
   const match = NPM_INSTALL_SPEC_PATTERN.exec(spec.trim())
   return match?.[1] ?? ''
+}
+
+export function expectedNpmTarget(spec: string): { name: string; version: string } | undefined {
+  const name = packageNameFromInstallSpec(spec)
+  if (!name) return undefined
+  const version = spec.trim().slice(name.length + 1)
+  return isValidSemver(version) ? { name, version } : undefined
 }
 
 /**

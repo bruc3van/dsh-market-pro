@@ -34,7 +34,7 @@ const plugin = JSON.parse(await readFile(resolve(root, 'dsh.plugin.json'), 'utf8
 test('the host compatibility evaluator accepts every supported runtime without exemptions', () => {
   for (const version of [
     '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.2', '0.2.3',
-    '0.2.3-alpha.1', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1',
+    '0.2.3-alpha.1', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1',
   ]) {
     assert.equal(evaluatePluginCompatibility(pkg, {}, version), undefined, `runtime ${version} must be accepted`)
   }

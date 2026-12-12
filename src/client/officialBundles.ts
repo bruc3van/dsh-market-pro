@@ -14,12 +14,14 @@ export interface HostBundleRow {
 
 export interface HostBundleError {
   readonly code: string
+  readonly platforms?: readonly string[]
   readonly diagnostic?: string
   readonly incompatible?: readonly IncompatibleRequirementItem[]
 }
 
 export interface HostBundleInfo {
   readonly name: string
+  readonly experimental?: boolean
   readonly official: boolean
   readonly availability: 'installation' | 'profile' | 'missing'
   readonly installTarget?: { readonly spec: string; readonly version: string }
@@ -39,6 +41,7 @@ export interface HostBundleInfo {
   readonly enabled: boolean
   readonly readOnlyReason?: 'management-required' | 'unaddressable'
   readonly error?: HostBundleError
+  readonly overrides?: readonly string[]
   readonly rows: readonly HostBundleRow[]
 }
 
@@ -49,6 +52,7 @@ export interface HostBundleChangeResult {
 }
 
 export interface OfficialBundleHost {
+  readonly filteredListing?: boolean
   listBundles(): Promise<Reply<readonly HostBundleInfo[]>>
   setBundleEnabled(name: string, enabled: boolean): Promise<Reply<HostBundleChangeResult>>
   removeBundle?(name: string): Promise<Reply<HostBundleChangeResult>>
@@ -86,10 +90,76 @@ const OFFICIAL_TRAILING_ORDER: readonly string[] = [
   '@deepseek-ai/dsh-subagent-claude-code',
 ]
 
+const RC_HIDDEN_BUNDLES: ReadonlySet<string> = new Set([
+  '@deepseek-ai/dsh-base',
+  '@deepseek-ai/dsh-web-app',
+  '@deepseek-ai/dsh-desktop-host',
+  '@deepseek-ai/dsh-headless',
+  '@deepseek-ai/dsh-sdk-app',
+  '@deepseek-ai/dsh-sdk-preset',
+  '@deepseek-ai/dsh-acp-app',
+  '@deepseek-ai/dsh-sdk-minimal',
+  '@deepseek-ai/dsh-experimental-tool-worktree',
+  '@deepseek-ai/dsh-cua-mcp',
+  '@deepseek-ai/dsh-client-ui-exec-host',
+])
+
+const RC_DESKTOP_ONLY_BUNDLES: ReadonlySet<string> = new Set([
+  '@deepseek-ai/dsh-office-frame-forwarding-bundle',
+])
+
+const RC_EXTENSION_BUNDLES: readonly string[] = [
+  '@deepseek-ai/dsh-cua-bundle',
+  '@deepseek-ai/dsh-experimental-voice-input-bundle',
+  '@deepseek-ai/dsh-read-aloud-bundle',
+  '@deepseek-ai/dsh-experimental-plugin-market-bundle',
+]
+
+const RC_MORE_BUNDLES: readonly string[] = [
+  '@deepseek-ai/dsh-experimental-inspector-profile',
+  '@deepseek-ai/dsh-experimental-auto-review',
+  '@deepseek-ai/dsh-timeline',
+  '@deepseek-ai/dsh-experimental-terminal-bundle',
+  '@deepseek-ai/dsh-experimental-cot-translation-bundle',
+  '@deepseek-ai/dsh-experimental-session-search',
+  '@deepseek-ai/dsh-experimental-session-titles-bundle',
+  '@deepseek-ai/dsh-experimental-badge-skill-bundle',
+  '@deepseek-ai/dsh-experimental-ralph-bundle',
+  '@deepseek-ai/dsh-office-frame-forwarding-bundle',
+  '@deepseek-ai/dsh-session-auto-resume',
+  '@deepseek-ai/dsh-subagent-codex',
+  '@deepseek-ai/dsh-subagent-claude-code',
+]
+
+const RC_EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
+  '@deepseek-ai/dsh-cua-bundle',
+  '@deepseek-ai/dsh-cua-mcp',
+  '@deepseek-ai/dsh-timeline',
+  '@deepseek-ai/dsh-experimental-terminal-bundle',
+  '@deepseek-ai/dsh-experimental-voice-input-bundle',
+  '@deepseek-ai/dsh-read-aloud-bundle',
+  '@deepseek-ai/dsh-experimental-auto-review',
+  '@deepseek-ai/dsh-experimental-inspector-profile',
+  '@deepseek-ai/dsh-experimental-forge-bundle',
+  '@deepseek-ai/dsh-experimental-tool-worktree',
+  '@deepseek-ai/dsh-experimental-cot-translation-bundle',
+  '@deepseek-ai/dsh-experimental-session-search',
+  '@deepseek-ai/dsh-experimental-session-titles-bundle',
+  '@deepseek-ai/dsh-experimental-badge-skill-bundle',
+  '@deepseek-ai/dsh-experimental-ralph-bundle',
+  '@deepseek-ai/dsh-experimental-plugin-market-bundle',
+  '@deepseek-ai/dsh-experimental-liveshare',
+  '@deepseek-ai/dsh-session-auto-resume',
+  '@deepseek-ai/dsh-client-ui-connectors',
+  '@deepseek-ai/dsh-client-ui-exec-host',
+  '@deepseek-ai/dsh-office-frame-forwarding-bundle',
+])
+
 /** Whether one Host bundle belongs in the Official / Experimental management view. */
-export function isListedOfficialBundle(bundle: HostBundleInfo): boolean {
-  if (bundle.official !== true || HIDDEN_OFFICIAL_BUNDLES.has(bundle.name)) return false
-  if (!bundle.optional && bundle.installTarget === undefined && !bundle.installed) return false
+export function isListedOfficialBundle(bundle: HostBundleInfo, rc = false, desktop = false): boolean {
+  if (bundle.official !== true || (rc ? RC_HIDDEN_BUNDLES : HIDDEN_OFFICIAL_BUNDLES).has(bundle.name)) return false
+  if (rc && !desktop && RC_DESKTOP_ONLY_BUNDLES.has(bundle.name)) return false
+  if (!rc && !bundle.optional && bundle.installTarget === undefined && !bundle.installed) return false
   return bundle.listedByDefault !== false
     || bundle.enabled === true
     || bundle.installed === true
@@ -98,7 +168,7 @@ export function isListedOfficialBundle(bundle: HostBundleInfo): boolean {
 
 /** Whether the Host marks or names this official bundle as experimental. */
 export function isExperimentalOfficialBundle(bundle: HostBundleInfo): boolean {
-  return bundle.optional === true || bundle.name.includes('-experimental-')
+  return bundle.experimental ?? (bundle.optional === true || bundle.name.includes('-experimental-'))
 }
 
 /** Matches the official plugin manager's on-demand update eligibility rule. */
@@ -136,17 +206,19 @@ export function resolveOfficialLocalizedText(
   return first.done ? '' : first.value
 }
 
-function officialOrderRank(name: string): number {
-  const lead = OFFICIAL_LEADING_ORDER.indexOf(name)
+function officialOrderRank(name: string, rc: boolean): number {
+  const leading = rc ? RC_EXTENSION_BUNDLES : OFFICIAL_LEADING_ORDER
+  const trailing = rc ? RC_MORE_BUNDLES : OFFICIAL_TRAILING_ORDER
+  const lead = leading.indexOf(name)
   if (lead >= 0) return lead
-  const trail = OFFICIAL_TRAILING_ORDER.indexOf(name)
-  return trail < 0 ? OFFICIAL_LEADING_ORDER.length : OFFICIAL_LEADING_ORDER.length + 1 + trail
+  const trail = trailing.indexOf(name)
+  return trail < 0 ? leading.length : leading.length + 1 + trail
 }
 
 /** Order official bundles matching DSH's experimental plugins view, with unknown bundles cleanly ranked between. */
-export function orderOfficialBundles(bundles: readonly HostBundleInfo[]): HostBundleInfo[] {
+export function orderOfficialBundles(bundles: readonly HostBundleInfo[], rc = false): HostBundleInfo[] {
   return [...bundles].sort((a, b) => {
-    const rankDiff = officialOrderRank(a.name) - officialOrderRank(b.name)
+    const rankDiff = officialOrderRank(a.name, rc) - officialOrderRank(b.name, rc)
     return rankDiff !== 0 ? rankDiff : a.name.localeCompare(b.name)
   })
 }
@@ -269,6 +341,7 @@ export type OfficialBundleActionOutcome =
   | { readonly action: 'update'; readonly packageName: string; readonly status: 'restart-required' | 'overridden' | 'error'; readonly message?: string }
 
 export function createOfficialBundlesController(options: {
+  readonly desktop?: boolean
   readonly host: () => OfficialBundleHost | undefined
   readonly onSettled?: (outcome: OfficialBundleActionOutcome) => void
 }): OfficialBundlesController {
@@ -305,7 +378,10 @@ export function createOfficialBundlesController(options: {
             publish({ status: 'error', error: reply.error.message })
             continue
           }
-          const filtered = orderOfficialBundles(reply.value.filter(isListedOfficialBundle))
+          const rc = api.filteredListing === true
+          const filtered = orderOfficialBundles(reply.value
+            .filter(bundle => isListedOfficialBundle(bundle, rc, options.desktop))
+            .map(bundle => rc ? { ...bundle, experimental: RC_EXPERIMENTAL_BUNDLES.has(bundle.name) } : bundle), rc)
           publish({ status: 'ready', bundles: filtered, error: '', updatedAt: new Date().toISOString() })
         } catch (error) {
           if (disposed || gen !== generation) return

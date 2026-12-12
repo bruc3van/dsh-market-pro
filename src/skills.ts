@@ -21,12 +21,12 @@ import { homedir } from 'node:os'
 import { join, posix, resolve, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { MarketSkill, MarketSkillsResult } from './contract.ts'
-import { readAgentsSkillLock, readInstalledSkillFeaturedId, type AgentsSkillLockEntry } from './skillInstall.ts'
+import { customSkillRoots, isInsideAgentsUserSkills, readAgentsSkillLock, readInstalledSkillFeaturedId, type AgentsSkillLockEntry } from './skillInstall.ts'
 import { isDeletableSkillPath } from './skillsFeatured.ts'
 
 /** The registry face this module needs — structural, so the plugin body owns the import. */
 interface SkillRegistryFace {
-  snapshot(options: { cwd?: string; signal?: AbortSignal; scope?: unknown }): Promise<{
+  snapshot(options: { host?: string; cwd?: string; signal?: AbortSignal; scope?: unknown }): Promise<{
     skills: readonly {
       name: string
       description?: string
@@ -34,7 +34,7 @@ interface SkillRegistryFace {
       provider: string
       source?: string
       path?: string
-      resourceBase?: { kind: 'directory'; path: string } | { kind: 'url'; url: string } | { kind: 'opaque'; description: string }
+      resourceBase?: { kind: 'directory'; host?: string; path: string } | { kind: 'url'; url: string } | { kind: 'opaque'; description: string }
       invocation: { modelInvocable: boolean; userInvocable: boolean }
     }[]
     complete: boolean
@@ -95,7 +95,7 @@ export interface SkillReadAgent {
 /** The Host services a cold read needs — structural, all optional across host versions. */
 interface SessionObservationFace extends Disposable {
   readonly header: { readonly cwd?: string }
-  readonly projections?: { readonly values: { readonly workingDirectory?: string | null; readonly agentPreset?: string | null } }
+  readonly projections?: { readonly values: { readonly workingDirectoryHost?: { id: string; cwd: string } | null; readonly workingDirectory?: string | null; readonly agentPreset?: string | null } }
 }
 interface SkillReadHost {
   agents?: { get(sessionId: string): SkillReadAgent | undefined }
@@ -107,16 +107,27 @@ interface SkillReadHost {
   workingDirectory?: { defaultDirectory?: string }
 }
 
+export function skillLocation(ctx: Context, session: { header?: { cwd?: string } } | undefined) {
+  const service = ctx.reflect?.get('workingDirectory') as {
+    host?(session: unknown): { id: string; cwd: string } | undefined
+    get?(session: unknown): string
+  } | undefined
+  const remote = session && service?.host?.(session)
+  if (remote) return { host: remote.id, cwd: remote.cwd }
+  return { cwd: (session && service?.get?.(session)) ?? session?.header?.cwd ?? optional<SkillReadHost['workingDirectory']>(ctx, 'workingDirectory')?.defaultDirectory }
+}
+
 /** Where one Session's skill view comes from, read without resuming it. */
-interface SkillView {
-  readonly registry: SkillRegistryFace
+interface SessionView {
+  readonly agent?: SkillReadAgent
+  readonly host?: string
   readonly cwd: string | undefined
   readonly scope: unknown
   readonly release?: () => Promise<void>
 }
 
-type SkillViewResolution =
-  | { readonly ok: true; readonly view: SkillView }
+type SessionViewResolution =
+  | { readonly ok: true; readonly view: SessionView }
   | { readonly ok: false; readonly error: string }
 
 function optional<T>(ctx: Context, name: string): T | undefined {
@@ -127,26 +138,23 @@ function optional<T>(ctx: Context, name: string): T | undefined {
   }
 }
 
-async function resolveView(ctx: Context, sessionId: string): Promise<SkillViewResolution> {
+export async function resolveSessionView(ctx: Context, sessionId: string): Promise<SessionViewResolution> {
   const host: SkillReadHost = {
     agents: optional(ctx, 'agents'),
     sessionQuery: optional(ctx, 'sessionQuery'),
     agentPresets: optional(ctx, 'agentPresets'),
     workingDirectory: optional(ctx, 'workingDirectory'),
   }
-  const root = (ctx as unknown as { skills?: SkillRegistryFace }).skills
   const live = host.agents?.get(sessionId)
   if (live !== undefined) {
-    const registry = host.agentPresets?.serviceFor(live, 'skills') ?? root
-    if (registry === undefined) return { ok: false, error: 'the skill registry is not mounted' }
     // New hosts separate the execution directory from the original project.
     // Reading the committed value keeps this listing read-only.
-    const directory = ctx.reflect?.get('workingDirectory') as { get(session: SkillReadAgent['session']): string } | undefined
-    return { ok: true, view: { registry, cwd: directory ? directory.get(live.session) : live.session.header.cwd, scope: live } }
+    return { ok: true, view: { agent: live, ...skillLocation(ctx, live.session), scope: live } }
   }
   if (host.sessionQuery === undefined) {
-    return { ok: false, error: 'this host cannot read the skills of an inactive session; open the session first' }
+    return { ok: false, error: 'this host cannot read an inactive session; open the session first' }
   }
+  let executionHost: string | undefined
   let cwd: string | undefined
   let agentPreset: string | undefined
   let observation: SessionObservationFace
@@ -159,12 +167,13 @@ async function resolveView(ctx: Context, sessionId: string): Promise<SkillViewRe
     throw error
   }
   try {
-    cwd = observation.projections?.values.workingDirectory ?? observation.header.cwd ?? host.workingDirectory?.defaultDirectory
+    const remote = observation.projections?.values.workingDirectoryHost
+    executionHost = remote?.id
+    cwd = remote?.cwd ?? observation.projections?.values.workingDirectory ?? observation.header.cwd ?? host.workingDirectory?.defaultDirectory
     agentPreset = observation.projections?.values.agentPreset ?? undefined
   } finally {
     observation[Symbol.dispose]()
   }
-  if (root === undefined) return { ok: false, error: 'the skill registry is not mounted' }
   // An unknown or unusable recorded preset falls back to the global registry.
   let lease: ({ key: unknown } & AsyncDisposable) | undefined
   try {
@@ -176,7 +185,7 @@ async function resolveView(ctx: Context, sessionId: string): Promise<SkillViewRe
   return {
     ok: true,
     view: {
-      registry: root, cwd, scope: held?.key,
+      host: executionHost, cwd, scope: held?.key,
       ...(held === undefined ? {} : { release: async () => { await held[Symbol.asyncDispose]() } }),
     },
   }
@@ -195,35 +204,39 @@ export async function readSkills(
   signal: AbortSignal,
   options: { readonly dshHome?: string } = {},
 ): Promise<MarketSkillsResult> {
-  let resolved: SkillViewResolution
+  let resolved: SessionViewResolution
   try {
-    resolved = await resolveView(ctx, sessionId)
+    resolved = await resolveSessionView(ctx, sessionId)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     return { skills: [], complete: false, error: message === '' ? 'unknown error' : message }
   }
   if (!resolved.ok) return { skills: [], complete: false, error: resolved.error }
   const { view } = resolved
-  const { registry, cwd, scope } = view
+  const { agent, host, cwd, scope } = view
   try {
-    const observation = await registry.snapshot({ cwd, signal, scope })
+    const scoped = agent && optional<SkillReadHost['agentPresets']>(ctx, 'agentPresets')?.serviceFor(agent, 'skills')
+    const registry = scoped ?? (ctx as unknown as { skills?: SkillRegistryFace }).skills
+    if (!registry) return { skills: [], complete: false, error: 'the skill registry is not mounted' }
+    const observation = await registry.snapshot({ ...(host && { host }), cwd, signal, scope })
     let agentsLockPromise: Promise<ReadonlyMap<string, AgentsSkillLockEntry>> | undefined
     const getAgentsLock = (): Promise<ReadonlyMap<string, AgentsSkillLockEntry>> => {
       agentsLockPromise ??= readAgentsSkillLock()
       return agentsLockPromise
     }
     const cleanDshHome = options.dshHome?.trim() ?? ''
-    const extraSkillRoots = cleanDshHome !== '' ? [join(resolve(cleanDshHome), 'skills')] : undefined
+    const extraSkillRoots = customSkillRoots(cleanDshHome)
     const skills: MarketSkill[] = await Promise.all(observation.skills.map(async (entry): Promise<MarketSkill> => {
       const name = text(entry.name, 120)
-      const dirPath = entry.resourceBase?.kind === 'directory' && validPath(entry.resourceBase.path)
+      const remote = entry.resourceBase?.kind === 'directory' ? entry.resourceBase.host : undefined
+      const dirPath = !remote && entry.resourceBase?.kind === 'directory' && validPath(entry.resourceBase.path)
         ? entry.resourceBase.path
         : undefined
       const featuredId = dirPath === undefined
         ? undefined
         : await readInstalledSkillFeaturedId(dirPath, name, {
             source: entry.source,
-            ...(entry.source === 'user-agents' || /[\\/]\.agents[\\/]skills[\\/]/i.test(dirPath)
+            ...(entry.source === 'user-agents' || isInsideAgentsUserSkills(dirPath)
               ? { agentsLock: await getAgentsLock() }
               : { agentsLock: new Map() }),
           })
@@ -236,10 +249,11 @@ export async function readSkills(
         whenToUse: text(entry.whenToUse, 400),
         provider: text(entry.provider, 60),
         ...(entry.source === undefined ? {} : { source: text(entry.source, 60) }),
-        ...(validPath(entry.path) ? { instructionPath: entry.path } : {}),
+        ...(remote ? { host: remote } : {}),
+        ...(!remote && validPath(entry.path) ? { instructionPath: entry.path } : {}),
         ...(entry.resourceBase?.kind === 'directory'
           ? {
-              sourceDirectory: skillDirectory(entry.resourceBase.path, cwd, undefined, cleanDshHome || undefined),
+              sourceDirectory: remote ? entry.resourceBase.path : skillDirectory(entry.resourceBase.path, host ? undefined : cwd, undefined, cleanDshHome || undefined),
               ...(dirPath !== undefined ? { sourcePath: dirPath } : {}),
             }
           : {}),
@@ -250,10 +264,10 @@ export async function readSkills(
       }
     }))
     skills.sort((a, b) => a.name.localeCompare(b.name))
-    return { skills, ...(cwd === undefined ? {} : { cwd }), complete: observation.complete, error: '' }
+    return { skills, ...(host && { host }), ...(cwd === undefined ? {} : { cwd }), complete: observation.complete, error: '' }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    return { skills: [], complete: false, error: message === '' ? 'unknown error' : message }
+    return { skills: [], ...(host && { host }), complete: false, error: message === '' ? 'unknown error' : message }
   } finally {
     await view.release?.().catch(() => undefined)
   }

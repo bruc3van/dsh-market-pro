@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { findFeaturedSkillById, isDeletableSkillPath } from '../src/skillsFeatured.ts'
@@ -895,4 +895,81 @@ test('a blocked restore preserves the original abort and continues restoring oth
   assert.equal(retained, join(root, backup))
   assert.deepEqual(await readdir(join(root, backup)), [moved[0]])
   assert.equal(await readFile(join(target, moved[1]!), 'utf8'), moved[1])
+})
+
+test('user-agents installation uses the configured DSH agents home', () => {
+  const before = process.env.DSH_AGENTS_HOME
+  try {
+    process.env.DSH_AGENTS_HOME = join(tmpdir(), 'custom-agents')
+    const item = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+    const resolved = resolveSkillInstallTarget(item, 'user-agents', undefined)
+    assert.ok(resolved.ok)
+    assert.equal(resolved.targetPath, join(process.env.DSH_AGENTS_HOME, 'skills', item.name))
+  } finally {
+    if (before === undefined) delete process.env.DSH_AGENTS_HOME
+    else process.env.DSH_AGENTS_HOME = before
+  }
+})
+
+test('tilde agents home is shared by target resolution, lock lookup and deletion', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'market-agents-')))
+  const key = process.platform === 'win32' ? 'USERPROFILE' : 'HOME'
+  const env = { [key]: process.env[key], DSH_AGENTS_HOME: process.env.DSH_AGENTS_HOME }
+  t.after(async () => {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await rm(home, { recursive: true, force: true })
+  })
+  process.env[key] = home
+  assert.equal(homedir(), home)
+  const item = findFeaturedSkillById('anthropics/skills/frontend-design')!
+  const root = join(home, 'review-agents')
+  const dir = join(root, 'skills', item.name)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'SKILL.md'), '# frontend-design')
+  await writeFile(join(root, '.skill-lock.json'), JSON.stringify({
+    skills: { 'frontend-design': { source: 'anthropics/skills', skillPath: 'skills/frontend-design/SKILL.md' } },
+  }))
+  for (const prefix of ['~/', '~\\']) {
+    process.env.DSH_AGENTS_HOME = prefix + 'review-agents'
+    const target = resolveSkillInstallTarget(item, 'user-agents', undefined)
+    assert.ok(target.ok)
+    assert.equal(target.targetPath, dir)
+    assert.equal(await readInstalledSkillFeaturedId(dir, item.name), item.id)
+  }
+  assert.equal((await deleteInstalledSkillOnHost({ name: item.name, sourcePath: dir })).ok, true)
+  assert.deepEqual(await readdir(join(root, 'skills')), [])
+  process.env.DSH_AGENTS_HOME = '~'
+  assert.equal(resolveSkillInstallTarget(item, 'user-agents', undefined).targetPath, join(home, 'skills', item.name))
+  process.env.DSH_AGENTS_HOME = '  ~/review-agents  '
+  const trimmedTarget = resolveSkillInstallTarget(item, 'user-agents', undefined)
+  assert.ok(trimmedTarget.ok)
+  assert.equal(trimmedTarget.targetPath, dir)
+
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'SKILL.md'), '# frontend-design')
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { readSkills } = await import('../src/skills.ts')
+  const ctx = new Context()
+  ctx.provide('agents', {
+    get: () => ({ session: { header: { cwd: home } } }),
+  })
+  ctx.provide('skills', {
+    snapshot: async () => ({
+      complete: true,
+      skills: [{
+        name: item.name,
+        description: 'Frontend design skill',
+        provider: 'filesystem',
+        source: 'custom',
+        resourceBase: { kind: 'directory', path: dir },
+        invocation: { modelInvocable: true, userInvocable: true },
+      }],
+    }),
+  })
+  const listed = await readSkills(ctx, 'session-1', new AbortController().signal)
+  assert.equal(listed.error, '')
+  assert.equal(listed.skills[0]?.featuredId, item.id)
 })

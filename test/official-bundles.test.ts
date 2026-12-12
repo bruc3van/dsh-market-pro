@@ -240,3 +240,18 @@ test('createOfficialBundlesController guards update against busy installer, canc
 
   controller.dispose()
 })
+
+test('RC Web excludes desktop bundles and preserves the official extension order', async () => {
+  const names = ['experimental-auto-review', 'cua-bundle', 'experimental-voice-input-bundle', 'read-aloud-bundle',
+    'experimental-plugin-market-bundle', 'cua-mcp', 'client-ui-exec-host', 'office-frame-forwarding-bundle', 'experimental-terminal-bundle']
+  const bundles = names.map(name => makeBundle({ name: '@deepseek-ai/dsh-' + name }))
+  const listed = bundles.filter(bundle => isListedOfficialBundle(bundle, true, false))
+  assert.deepEqual(orderOfficialBundles(listed, true).map(item => item.name), [1, 2, 3, 4, 0, 8].map(i => bundles[i].name))
+  assert.equal(isListedOfficialBundle(bundles[7], true, true), true)
+  const { getDshRuntimeVersion } = await import('@deepseek-ai/dsh-app-boot')
+  if (getDshRuntimeVersion() !== '0.3.0-rc.1') return
+  const official = await import('@deepseek-ai/dsh-official-bundles')
+  const all = [...official.EXTENSION_BUNDLES, ...official.MORE_BUNDLES]
+  assert.deepEqual(orderOfficialBundles(all.map(name => makeBundle({ name })).reverse(), true).map(b => b.name), all)
+  for (const name of official.HIDDEN_BUNDLES) assert.equal(isListedOfficialBundle(makeBundle({ name }), true, true), false)
+})

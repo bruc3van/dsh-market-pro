@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   currentSessionOf,
+  marketSessionOf,
   workspaceReady,
   workspaceTargetOf,
 } from '../src/client/workspaceCompat.ts'
@@ -256,4 +257,30 @@ test('reset invalidates a native pick before a late browse fallback arrives', as
   rejectPick(new Error('the composed picker serves "browse"'))
   assert.equal(await browser.pick('surface-main'), '/workspace/fresh')
   assert.equal(browser.getSnapshot().open, false)
+})
+
+test('market session follows detail host and remote directory independently of the local summary', () => {
+  const state = {
+    phase: 'ready', ids: ['s'],
+    byId: { s: { id: 's', retainedBy: { mainView: 1 }, cwd: '/local', projectionValues: { workingDirectory: '/local' } } },
+    projectionsBySession: { s: { values: { workingDirectory: '/local', workingDirectoryHost: null } } },
+  }
+  assert.equal(marketSessionOf(state).cwd, '/local')
+  const detail = state.projectionsBySession.s.values
+  detail.workingDirectoryHost = { id: 'build', cwd: '/src' }
+  assert.equal(marketSessionOf(state).host, 'build')
+  assert.equal(marketSessionOf(state, 's').cwd, '/src')
+  detail.workingDirectoryHost = { id: 'test', cwd: '/src' }
+  assert.equal(marketSessionOf(state, 's').host, 'test')
+  detail.workingDirectoryHost.cwd = '/other'
+  assert.equal(marketSessionOf(state).cwd, '/other')
+  detail.workingDirectoryHost = null
+  assert.equal(marketSessionOf(state).host, undefined)
+  assert.equal(marketSessionOf(state, 's').cwd, '/local')
+
+  state.byId.s.projectionValues = { agentPreset: 'architect', workingDirectory: '/local' }
+  state.projectionsBySession.s.values = { workingDirectoryHost: { id: 'build', cwd: '/src' } }
+  assert.equal(marketSessionOf(state, 's').preset, 'architect')
+  assert.equal(marketSessionOf(state, 's').host, 'build')
+  assert.equal(marketSessionOf(state, 's').cwd, '/src')
 })

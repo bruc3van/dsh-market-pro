@@ -1,3 +1,9 @@
+import { useEffect, useRef, useState } from 'react'
+import { MarketButton } from './MarketButton.tsx'
+import { ShareSinglePluginPanel } from './ShareSinglePluginPanel.tsx'
+import { type HostBundleInfo } from './officialBundles.ts'
+import { buildSingleSharePluginFromOfficial, resolveSingleSharePluginForPackage, type SingleSharePlugin } from './shareCardSingle.ts'
+import { buildReviewPrompt } from './reviewPrompt.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SidebarRightTabDefinition } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -47,16 +53,95 @@ export function MarketPluginTab({ install: _install, update: _update, openPackag
   </div>
 }
 
+type DetailProps = PropsRuntime<'plugins.detail.actions'> & InjectFace<PluginTabInjected> & PropsLocale<typeof NS>
+
+export function MarketDetailActions({ subject, useScope, t, stageReview, close, listInstalled, officialBundles, peekCatalog,
+  getShareNickname, notifications, reportShareCard }: DetailProps) {
+  const [plugin, setPlugin] = useState<SingleSharePlugin | null>(null)
+  const [busy, setBusy] = useState(false)
+  const profile = useScope(snapshot => snapshot.profile)
+  const subjectName = subject.kind === 'bundle' ? subject.pkg.name : ''
+  const mountedRef = useRef(true)
+  const activeNameRef = useRef(subjectName)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  useEffect(() => {
+    if (activeNameRef.current !== subjectName) {
+      activeNameRef.current = subjectName
+      setPlugin(null)
+      setBusy(false)
+    }
+  }, [subjectName])
+  if (subject.kind !== 'bundle') return null
+  const { name, installed, version, official, availability } = subject.pkg
+  if (!official && !installed) return null
+  const english = t('lang') === 'en'
+  const run = async (action: 'share' | 'review') => {
+    if (busy) return
+    const targetName = name
+    setBusy(true)
+    try {
+      if (action === 'share') {
+        let share: SingleSharePlugin | null = null
+        if (official) {
+          await officialBundles?.refresh()
+          if (!mountedRef.current || activeNameRef.current !== targetName) return
+          const fallback: HostBundleInfo = { name, version, installed, availability, official, enabled: subject.pkg.enabled, optional: false, removable: false, rows: [] }
+          const bundle = officialBundles?.getSnapshot().bundles.find(item => item.name === name) ?? fallback
+          share = buildSingleSharePluginFromOfficial(bundle, english)
+        } else {
+          const result = await listInstalled()
+          if (!mountedRef.current || activeNameRef.current !== targetName) return
+          if (result.error) throw new Error(result.error)
+          share = resolveSingleSharePluginForPackage(name, result.packages, peekCatalog?.()?.catalog ?? null, english)
+        }
+        if (!share) throw new Error(t('installed.failed', { reason: name }))
+        setPlugin(share)
+        return
+      }
+      if (!profile) return
+      const result = await stageReview(buildReviewPrompt(t, { profile, targets: [{ packageName: name, version }] }))
+      if (!mountedRef.current || activeNameRef.current !== targetName) return
+      if (result.ok) {
+        notifications?.push({ tone: 'success', title: t('toast.draftStagedTitle'), detail: t('toast.draftStagedDetail'), dedupeKey: 'ai-draft' })
+        close()
+      } else if (result.reason !== 'cancelled') {
+        throw new Error(result.reason === 'failed' ? result.message : t(result.reason === 'draft-exists'
+          ? 'install.draftExists' : result.reason === 'no-workspace' ? 'install.noWorkspace' : 'install.notReady'))
+      }
+    } catch (error) {
+      if (!mountedRef.current || activeNameRef.current !== targetName) return
+      notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: String(error), dedupeKey: 'detail:' + name })
+    } finally {
+      if (mountedRef.current && activeNameRef.current === targetName) setBusy(false)
+    }
+  }
+  return <>
+    <MarketButton disabled={busy} onClick={() => { void run('share') }}>{t('installed.share')}</MarketButton>
+    {installed && availability !== 'missing' && <MarketButton disabled={busy || !profile} onClick={() => { void run('review') }}>
+      {t('installed.review')}
+    </MarketButton>}
+    {plugin && <ShareSinglePluginPanel open plugin={plugin} t={t} english={english} notifications={notifications}
+      getShareNickname={getShareNickname} onTelemetry={reportShareCard} onClose={() => setPlugin(null)} />}
+  </>
+}
+
 /** Optional on older hosts: wait for the actual Plugins page slot declaration. */
 export function registerMarketPluginTab(ctx: Context, injectMarket: () => MarketSectionInjected): void {
   ctx.inject(['layout'], panelCtx => {
     const t = panelCtx.locale.bind(NS)
+    const inject = () => {
+      const { install, ...market } = injectMarket()
+      return { ...market, stageReview: install, close: () => panelCtx.layout.selectPanel(null) }
+    }
+    panelCtx.effect(() => panelCtx.slots.inject('plugins.detail.actions', () => panelCtx.slots.register({
+      name: 'plugins.detail.actions', id: MARKET_TAB_ID, order: 60, locale: NS, inject,
+    }, MarketDetailActions)), 'dsh-market-pro: plugin detail')
     panelCtx.effect(() => panelCtx.slots.inject('plugins.tab', () => panelCtx.slots.register({
       name: 'plugins.tab', id: MARKET_TAB_ID, order: 60, label: () => t('nav'), locale: NS,
-      inject: () => {
-        const { install, ...market } = injectMarket()
-        return { ...market, stageReview: install, close: () => panelCtx.layout.selectPanel(null) }
-      },
+      inject,
     }, MarketPluginTab)), 'dsh-market-pro: plugins tab')
   })
 }

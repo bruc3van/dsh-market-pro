@@ -15,10 +15,10 @@ import { fileURLToPath } from 'node:url'
 
 const LANES = {
   dsh03: {
-    dsh: '0.3.0-alpha.1',
-    cordis: '4.2.0-alpha.4',
-    loader: '1.2.0-alpha.4',
-    schemastery: '3.20.0-alpha.4',
+    dsh: '0.3.0-rc.1',
+    cordis: '4.2.0',
+    loader: '1.2.0',
+    schemastery: '3.20.0',
     react: '19.3.1',
     typesReact: '19.3.3',
   },
@@ -77,6 +77,11 @@ try {
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
   for (const name of Object.keys(manifest.devDependencies)) {
     if (name.startsWith('@deepseek-ai/dsh-')) manifest.devDependencies[name] = lane.dsh
+  }
+  if (laneName === 'dsh03') {
+    for (const name of ['tools', 'tool-registry-ptc', 'scope', 'system-prompt', 'session-data-persisted', 'session-projection', 'official-bundles']) {
+      manifest.devDependencies['@deepseek-ai/dsh-' + name] = lane.dsh
+    }
   }
   manifest.devDependencies['@deepseek-ai/cordis'] = lane.cordis
   manifest.devDependencies['@deepseek-ai/cordis-plugin-loader'] = lane.loader

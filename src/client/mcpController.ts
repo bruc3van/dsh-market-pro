@@ -341,7 +341,7 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
 
   const set = (patch: Partial<McpSnapshot>): void => {
     const next = { ...state, ...patch }
-    const rows = 'views' in patch || 'settings' in patch ? buildRows(next.views, next.settings) : next.rows
+    const rows = 'views' in patch || 'settings' in patch || 'host' in patch ? buildRows(next.views, next.settings, next.host?.serverRows) : next.rows
     state = { ...next, rows, mode: modeOf(next) }
     for (const listener of [...listeners]) listener()
   }
@@ -694,8 +694,8 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
         || state.host?.unmanaged.some(server => server.serverName === name))) {
         return { ok: false, message: 'name-conflict', conflict: false }
       }
-      const previous = name === original ? serversOf(view.user)[name] : undefined
-      if (newDraftPlaintext(draft, previous).length > 0) {
+      const previous = original === undefined ? undefined : serversOf(view.user)[original]
+      if (newDraftPlaintext(draft, previous, original !== undefined && name !== original).length > 0) {
         return { ok: false, message: 'plaintext-secrets', conflict: false }
       }
       // Secrets first: an entry that names a credential the store does not

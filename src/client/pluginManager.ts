@@ -11,7 +11,8 @@ export function getPluginManager(ctx: Context) {
   const list: (options?: object) => ReturnType<typeof listBundles> = listBundles
   const acceptsOptions = ctx.typert.remotes.get('pluginManager/listBundles')?.parameters.length === 1
   return {
-    listBundles: () => acceptsOptions ? list({}) : list(),
+    filteredListing: acceptsOptions,
+    listBundles: (names?: string[]) => acceptsOptions ? list(names ? { names } : {}) : list(),
     listVersions: manager.listVersions,
     updateBundle: manager.updateBundle,
     setBundleEnabled: manager.setBundleEnabled,

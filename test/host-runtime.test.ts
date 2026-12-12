@@ -94,12 +94,15 @@ test('built market boots, upgrades its catalog cache, and persists settings and 
       // Keep both `overlays` (0.2.2-rc.5) and `overlayPaths` (0.2.3-alpha.3+) so both host lanes pass.
       installAnchor: join(home, 'package.json'), cwd: home, home, overlays: [], overlayPaths: [], telemetryDisabledEnv: undefined,
     }
+    const native = getDshRuntimeVersion() === '0.3.0-rc.1'
+      ? await import('@deepseek-ai/dsh-tools/pipeline') : undefined
     const start = async () => {
+      const registry = native && new native.NativeToolRegistry()
       const mountedTools = new Set<string>()
       const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), ctx => {
         ctx.provide('profileContext', profile)
         ctx.provide('appReady', { onReady: listener => { listener(); return () => {} } })
-        ctx.provide('tools', {
+        ctx.provide('tools', registry ?? {
           register(definition: { name?: string }) {
             const name = String(definition.name ?? '')
             mountedTools.add(name)
@@ -117,10 +120,35 @@ test('built market boots, upgrades its catalog cache, and persists settings and 
       contexts.push(ctx)
       await ctx.loader.await()
       assert.ok(ctx.get('dshMarketPro'), 'the built body must mount under the real Loader')
-      return Object.assign(ctx, { mountedTools })
+      return Object.assign(ctx, {
+        nativeTools: registry,
+        mountedTools: () => registry?.getAll().map(tool => tool.name) ?? [...mountedTools],
+      })
     }
     const first = await start()
     const market = first.get('dshMarketPro')
+    if (first.nativeTools) {
+      const unregister = first.nativeTools.register({
+        name: 'mcp__example__lookup', description: 'Lookup', parameters: { type: 'object', properties: {} },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: () => 'ok',
+      })
+      assert.equal((await market.inspectMcp(null)).tools[0]?.tools[0]?.name, 'mcp__example__lookup')
+      unregister()
+      assert.deepEqual((await market.inspectMcp(null)).tools, [])
+      assert.equal((await market.inspectMcp(null)).toolsError, '')
+      const { readLiveSessionSkills } = await import('../src/aiSkillsTools.ts')
+      const remotePath = join(home, '.dsh', 'skills', 'remote-test')
+      const remove = first.skills.register({
+        name: 'remote-test', description: 'Remote skill', content: 'Remote', source: 'runtime',
+        resourceBase: { kind: 'directory', path: remotePath, host: 'test-host' },
+      })
+      const view = await readLiveSessionSkills(first, { session: { header: { cwd: home } } })
+      const skill = view.skills.find(item => item.name === 'remote-test')
+      assert.equal(skill?.host, 'test-host', view.error)
+      assert.equal(skill?.featuredId, undefined)
+      remove()
+    }
     const catalogSignal = new AbortController().signal
     const cached = await market.getCatalog(false, catalogSignal)
     assert.equal(cached.catalog?.items[0]?.fullName, entry.full_name)
@@ -150,7 +178,7 @@ test('built market boots, upgrades its catalog cache, and persists settings and 
 
     assert.deepEqual(market.getSettings(), { enabled: true, aiAssistantEnabled: true, telemetryEnabled: true, featuredRandomEnabled: true, includePrereleaseUpdates: false })
     assert.equal((await first.skills.list()).some(skill => skill.name === 'market-pro'), true)
-    assert.deepEqual([...first.mountedTools].sort(), ['dsh_market_pro', 'dsh_mcp_pro', 'dsh_skills_pro'])
+    assert.deepEqual([...first.mountedTools()].sort(), ['dsh_market_pro', 'dsh_mcp_pro', 'dsh_skills_pro'])
     assert.equal(market.describe().profile, 'test')
     assert.equal(market.describe().telemetrySuppressedByEnv, true)
     assert.equal(first.settings.describe().find(row => row.ns === 'renamed-market').autoGenerate, false)
@@ -202,13 +230,13 @@ test('built market boots, upgrades its catalog cache, and persists settings and 
     assert.deepEqual(await market.updateSettings({ field: 'featuredRandomEnabled', value: false }), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false })
     assert.deepEqual(await market.updateSettings({ field: 'includePrereleaseUpdates', value: true }), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: true })
     assert.equal((await first.skills.list()).some(skill => skill.name === 'market-pro'), false, 'disabling AI assistant withdraws the built-in skill immediately')
-    assert.deepEqual([...first.mountedTools], [], 'disabling AI assistant withdraws all three AI tools immediately')
+    assert.deepEqual([...first.mountedTools()], [], 'disabling AI assistant withdraws all three AI tools immediately')
     assert.match(await readFile(profile.patchPath, 'utf8'), /enabled: true/)
     await first.fiber.dispose()
     const second = await start()
     assert.deepEqual(second.get('dshMarketPro').getSettings(), { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: true })
     assert.equal((await second.skills.list()).some(skill => skill.name === 'market-pro'), false)
-    assert.deepEqual([...second.mountedTools], [])
+    assert.deepEqual([...second.mountedTools()], [])
     assert.equal(second.get('marketTestDemo'), undefined, 'the user patch must keep the plugin disabled after restart')
     const enabled = await second.get('dshMarketPro').setInstalledEnabled({ packageName: 'test-user-bundle', enabled: true })
     assert.equal(enabled.error, '')
@@ -221,7 +249,7 @@ test('built market boots, upgrades its catalog cache, and persists settings and 
     await second.get('dshMarketPro').updateSettings({ field: 'includePrereleaseUpdates', value: false })
     assert.deepEqual(second.get('dshMarketPro').getSettings(), { enabled: false, aiAssistantEnabled: true, telemetryEnabled: true, featuredRandomEnabled: true, includePrereleaseUpdates: false })
     assert.equal((await second.skills.list()).some(skill => skill.name === 'market-pro'), true)
-    assert.deepEqual([...second.mountedTools].sort(), ['dsh_market_pro', 'dsh_mcp_pro', 'dsh_skills_pro'])
+    assert.deepEqual([...second.mountedTools()].sort(), ['dsh_market_pro', 'dsh_mcp_pro', 'dsh_skills_pro'])
     await second.fiber.dispose()
     const third = await start()
     assert.equal(third.get('marketTestDemo'), true, 'the plugin must stay enabled after restart')

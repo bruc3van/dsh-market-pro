@@ -76,6 +76,7 @@ import {
   type MarketWorkspaces,
   type WorkspaceTarget,
   currentSessionOf,
+  marketSessionOf,
   workspaceReady,
   workspaceTargetOf,
 } from './workspaceCompat.ts'
@@ -141,7 +142,7 @@ interface SafeMarketFace {
   listInstalled(): Promise<{ ok: true; value: MarketInstalledResult } | { ok: false; error: { code: string; message: string } }>
   setInstalledEnabled(update: { packageName: string; enabled: boolean }): Promise<{ ok: true; value: MarketInstalledResult } | { ok: false; error: { code: string; message: string } }>
   uninstallInstalled(update: { packageName: string }): Promise<{ ok: true; value: MarketInstalledResult } | { ok: false; error: { code: string; message: string } }>
-  inspectMcp(): Promise<{ ok: true; value: McpHostContext } | { ok: false; error: { code: string; message: string } }>
+  inspectMcp(sessionId: string | null): Promise<{ ok: true; value: McpHostContext } | { ok: false; error: { code: string; message: string } }>
   probeMcp(name: string): Promise<{ ok: true; value: McpProbeResult } | { ok: false; error: { code: string; message: string } }>
   adoptMcp(request: { loaderId: string }): Promise<{ ok: true; value: McpAdoptResult } | { ok: false; error: { code: string; message: string } }>
   installFeaturedSkill?(request: InstallFeaturedSkillRequest, signal?: AbortSignal): Promise<{ ok: true; value: InstallFeaturedSkillResult } | { ok: false; error: { code: string; message: string } }>
@@ -417,13 +418,7 @@ export function apply(ctx: ClientContext): void {
   }, 'dsh-market-pro: refresh skills on focus')
 
   const skillsFor = (sessionId?: NonNullable<ReturnType<typeof currentSessionOf>>) => {
-    const selection = () => {
-      const state = sessions.list.getSnapshot()
-      const id = sessionId ?? currentSessionOf(state)
-      const row = id === undefined ? undefined : state.byId[id]
-      const projected = row?.projectionValues as { agentPreset?: string; workingDirectory?: string | null } | undefined
-      return { phase: state.phase, id, preset: projected?.agentPreset, cwd: projected?.workingDirectory ?? row?.cwd }
-    }
+    const selection = () => marketSessionOf(sessions.list.getSnapshot(), sessionId)
     return {
       listSkills: async (): Promise<MarketSkillsResult> => {
         const { phase, id } = selection()
@@ -435,10 +430,7 @@ export function apply(ctx: ClientContext): void {
         return result.value
       },
       skillsSession: {
-        getSnapshot: () => {
-          const { phase, id, preset, cwd } = selection()
-          return JSON.stringify([phase, id, preset, cwd, skillRevision.getSnapshot()])
-        },
+        getSnapshot: () => JSON.stringify([selection(), skillRevision.getSnapshot()]),
         subscribe: (listener: () => void) => {
           const disposeList = sessions.list.subscribe(listener)
           const disposeRevision = skillRevision.subscribe(listener)
@@ -723,6 +715,7 @@ export function apply(ctx: ClientContext): void {
   }), 'dsh-market-pro: direct install notifications')
 
   const officialBundles = createOfficialBundlesController({
+    desktop: detectClientHostKind() === 'desktop',
     host: () => getPluginManager(ctx),
     onSettled: (outcome) => {
       const label = shortName(outcome.packageName)
@@ -1122,7 +1115,7 @@ export function apply(ctx: ClientContext): void {
     inspect: async () => {
       const remote = market
       if (remote === undefined) throw new Error('the dshMarketPro Remote is not mounted')
-      const result = await remote.inspectMcp()
+      const result = await remote.inspectMcp(currentSessionOf(sessions.list.getSnapshot()) ?? null)
       if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
       return result.value
     },
@@ -1204,6 +1197,15 @@ export function apply(ctx: ClientContext): void {
     },
   })
   ctx.on('connection/reset', () => { mcp.reset() })
+  ctx.effect(() => {
+    let previous = marketSessionOf(sessions.list.getSnapshot())
+    return sessions.list.subscribe(() => {
+      const next = marketSessionOf(sessions.list.getSnapshot())
+      if (next.id === previous.id && next.preset === previous.preset && next.host === previous.host) return
+      previous = next
+      mcp.invalidate()
+    })
+  }, 'dsh-market-pro: session MCP tools')
   ctx.effect(() => ctx.remote.$on('plugin-manager/changed', () => { mcp.invalidate() }), 'dsh-market-pro: mcp plugin changes')
   // Forwarded Host events: an edit made elsewhere (another window, the
   // settings file, a credential rotation) reaches the open page.

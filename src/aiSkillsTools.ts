@@ -17,6 +17,7 @@
  * All model-facing output is wrapped in `<untrusted_skill_data>` with invisible
  * Unicode stripping and angle-bracket neutralization.
  */
+import { skillLocation } from './skills.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { registerDynamicAiTool } from './aiRegistry.ts'
@@ -30,7 +31,7 @@ import type {
   SafeMarketSettings,
 } from './contract.ts'
 import {
-  installFeaturedSkillOnHost, readAgentsSkillLock, readInstalledSkillFeaturedId, resolveSkillInstallTarget,
+  installFeaturedSkillOnHost, isInsideAgentsUserSkills, readAgentsSkillLock, readInstalledSkillFeaturedId, resolveSkillInstallTarget,
   type AgentsSkillLockEntry,
 } from './skillInstall.ts'
 import {
@@ -99,6 +100,7 @@ const skillsToolArgsSchema = z.object({
 
 /** One installed skill observed in the calling session. */
 export interface ObservedInstalledSkill extends InstalledSkillLike {
+  readonly host?: string
   readonly description?: string
   readonly modelInvocable?: boolean
   readonly userInvocable?: boolean
@@ -108,6 +110,7 @@ export interface ObservedInstalledSkill extends InstalledSkillLike {
 export interface LiveSkillsSnapshot {
   readonly available: boolean
   readonly complete: boolean
+  readonly host?: string
   readonly cwd?: string
   readonly error?: string
   readonly skills: readonly ObservedInstalledSkill[]
@@ -425,11 +428,13 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             profile: deps.profile,
             available: snapshot.available,
             complete: snapshot.complete,
+            ...(snapshot.host && { host: sanitizeUntrustedText(snapshot.host, 120) }),
             ...(snapshot.cwd ? { cwd: sanitizeUntrustedText(snapshot.cwd, 240) } : {}),
             ...(snapshot.error ? { error: sanitizeUntrustedText(snapshot.error, 240) } : {}),
             total: snapshot.skills.length,
             skills: snapshot.skills.map(skill => ({
               name: sanitizeUntrustedText(skill.name, 120),
+              ...(skill.host && { host: sanitizeUntrustedText(skill.host, 120) }),
               ...(skill.source ? { source: sanitizeUntrustedText(skill.source, 60) } : {}),
               ...(skill.provider ? { provider: sanitizeUntrustedText(skill.provider, 60) } : {}),
               ...(skill.sourceDirectory ? { sourceDirectory: sanitizeUntrustedText(skill.sourceDirectory, 160) } : {}),
@@ -542,6 +547,9 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             throw new Error(`Curated skill "${args.id}" was not found in the built-in 500 skills catalog.`)
           }
           const scope: FeaturedSkillInstallScope = args.scope ?? 'user-dsh'
+          if (scope === 'project-dsh' && snapshot.host) {
+            throw new Error('Remote project installation is unavailable. User-level installation writes to the local host only.')
+          }
           const projectDir = scope === 'project-dsh'
             ? (args.projectDir?.trim() || snapshot.cwd || '')
             : undefined
@@ -620,13 +628,13 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
 }
 
 interface SkillRegistrySnapshotFace {
-  snapshot(options: { cwd?: string; signal?: AbortSignal; scope?: unknown }): Promise<{
+  snapshot(options: { host?: string; cwd?: string; signal?: AbortSignal; scope?: unknown }): Promise<{
     skills: readonly {
       name: string
       description?: string
       provider: string
       source?: string
-      resourceBase?: { kind: 'directory'; path: string } | { kind: 'url'; url: string } | { kind: 'opaque'; description: string }
+      resourceBase?: { kind: 'directory'; host?: string; path: string } | { kind: 'url'; url: string } | { kind: 'opaque'; description: string }
       invocation: { modelInvocable: boolean; userInvocable: boolean }
     }[]
     complete: boolean
@@ -661,24 +669,22 @@ export async function readLiveSessionSkills(ctx: Context, agent: unknown, signal
     return { available: false, complete: false, error: 'the skill registry is not mounted', skills: [] }
   }
   const session = (agent as { session?: { header?: { cwd?: string } } }).session
-  const workingDirService = ctx.reflect?.get('workingDirectory') as { get?: (s: unknown) => string } | undefined
-  const cwd = (session !== undefined && typeof workingDirService?.get === 'function'
-    ? workingDirService.get(session)
-    : session?.header?.cwd) ?? safeGet<{ defaultDirectory?: string }>('workingDirectory')?.defaultDirectory
+  const { host, cwd } = skillLocation(ctx, session)
   try {
-    const observation = await registry.snapshot({ cwd, signal, scope: agent })
+    const observation = await registry.snapshot({ ...(host && { host }), cwd, signal, scope: agent })
     let agentsLockPromise: Promise<ReadonlyMap<string, AgentsSkillLockEntry>> | undefined
     const getAgentsLock = (): Promise<ReadonlyMap<string, AgentsSkillLockEntry>> => {
       agentsLockPromise ??= readAgentsSkillLock()
       return agentsLockPromise
     }
     const skills = await Promise.all(observation.skills.map(async (entry) => {
-      const dirPath = entry.resourceBase?.kind === 'directory' ? entry.resourceBase.path : undefined
+      const directory = entry.resourceBase?.kind === 'directory' ? entry.resourceBase : undefined
+      const dirPath = directory?.host ? undefined : directory?.path
       const featuredId = dirPath === undefined
         ? undefined
         : await readInstalledSkillFeaturedId(dirPath, entry.name, {
             source: entry.source,
-            ...(entry.source === 'user-agents' || /[\\/]\.agents[\\/]skills[\\/]/i.test(dirPath)
+            ...(entry.source === 'user-agents' || isInsideAgentsUserSkills(dirPath)
               ? { agentsLock: await getAgentsLock() }
               : { agentsLock: new Map() }),
           })
@@ -687,7 +693,8 @@ export async function readLiveSessionSkills(ctx: Context, agent: unknown, signal
         description: entry.description,
         provider: entry.provider,
         ...(entry.source ? { source: entry.source } : {}),
-        ...(dirPath ? { sourceDirectory: dirPath } : {}),
+        ...(directory?.host && { host: directory.host }),
+        ...(directory && { sourceDirectory: directory.path }),
         ...(featuredId ? { featuredId } : {}),
         modelInvocable: entry.invocation.modelInvocable,
         userInvocable: entry.invocation.userInvocable,
@@ -696,6 +703,7 @@ export async function readLiveSessionSkills(ctx: Context, agent: unknown, signal
     return {
       available: true,
       complete: observation.complete,
+      ...(host && { host }),
       ...(cwd ? { cwd } : {}),
       skills,
     }
@@ -703,6 +711,7 @@ export async function readLiveSessionSkills(ctx: Context, agent: unknown, signal
     const message = error instanceof Error ? error.message : String(error)
     return {
       available: false,
+      ...(host && { host }),
       complete: false,
       error: message === '' ? 'unknown error' : message,
       skills: [],

@@ -67,7 +67,7 @@ export const TYPERT_MANIFEST: TypertContribution = {
           {
             kind: 'method',
             name: 'inspectMcp',
-            signature: 'inspectMcp(): McpHostContext',
+            signature: 'inspectMcp(sessionId: string | null): Promise<McpHostContext>',
           },
           {
             kind: 'method',

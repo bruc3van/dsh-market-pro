@@ -160,7 +160,7 @@ export interface McpAiInstallOutcome {
 export interface MarketAiMcpToolDeps {
   readonly profile: string
   readonly readSettings: () => SafeMarketSettings
-  readonly inspectMcp: () => ManagedMcpInspection
+  readonly inspectMcp: (agent?: unknown) => ManagedMcpInspection
   readonly findExistingFeaturedMcp: (input: FeaturedMcpInstallInput, inspection: ManagedMcpInspection) => ManagedMcpSummary | undefined
   readonly installMcp: (plan: ManagedMcpInstallPlan) => Promise<ManagedMcpInstallResult>
   readonly setMcpEnabled: (name: string, enabled: boolean, approved: ManagedMcpRevision) => Promise<{ readonly name: string; readonly enabled: boolean }>
@@ -701,7 +701,7 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
         throw new Error(`Invalid arguments for ${MCP_TOOL_NAME}: ${issues}`)
       }
       const args = parsed.data
-      const inspection = deps.inspectMcp()
+      const inspection = deps.inspectMcp(exec?.agent)
 
       switch (args.action) {
         case 'list_configured': {
@@ -981,7 +981,7 @@ export function registerMarketAiMcpTool(ctx: Context, deps: {
   const toolDeps: MarketAiMcpToolDeps = {
     profile: deps.profile,
     readSettings: deps.readSettings,
-    inspectMcp: () => inspectManagedMcp(ctx, deps.entries()),
+    inspectMcp: agent => inspectManagedMcp(ctx, deps.entries(), agent),
     findExistingFeaturedMcp: (input, inspection) => findExistingFeaturedMcp(ctx, input, inspection),
     installMcp: plan => installManagedMcp(ctx, deps.entries(), plan),
     setMcpEnabled: (name, enabled, approved) => setManagedMcpEnabled(ctx, deps.entries(), name, enabled, approved),

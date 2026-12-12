@@ -8,7 +8,7 @@
  *   profile (a bundle, a tool that edits `cordis.patch.yml`) is invisible to
  *   the manager; listing it here keeps the page from reading "no servers"
  *   on a machine that runs several.
- * - **Live tools.** The global tool view, grouped by server namespace.
+ * - **Live tools.** The session tool view, grouped by server namespace.
  *
  * The scan never writes: it touches neither the profile nor the Loader.
  * Static rows are masked before they leave the Host — only env and header
@@ -45,7 +45,16 @@ export interface McpLoaderEntry {
 }
 
 /** The tool registry's global read, structurally. */
-interface ToolsFace { definitions(): readonly { readonly name: string; readonly description?: unknown }[] }
+type ToolDefinitions = readonly { readonly name: string; readonly description?: unknown }[]
+interface ProgramRegistry {
+  bindings?(scope?: unknown): ToolDefinitions
+}
+interface ToolsFace extends ProgramRegistry {
+  // RC1 exposes bindings on the base registry, below any execution-host wrapper.
+  selectBaseRoot?(scope?: unknown): ProgramRegistry
+  getAll?(scope?: unknown): ToolDefinitions
+  definitions?(scope?: unknown): ToolDefinitions
+}
 
 /** The credential store, structurally (the subset adoption uses). */
 interface CredentialsFace {
@@ -352,7 +361,9 @@ export async function adoptMcp(ctx: Context, entries: Iterable<McpLoaderEntry>, 
   } catch {
     managed = []
   }
-  if (managed.some(view => view.name === plan.name) || configuredNames.includes(plan.name)) throw new Error('name-taken')
+  const standalone = list.some(row => row.options.name === `${MCP_MANAGER_PACKAGE}/server`
+    && (row.options.config as { serverName?: string } | undefined)?.serverName === plan.name)
+  if (standalone || managed.some(view => view.name === plan.name) || configuredNames.includes(plan.name)) throw new Error('name-taken')
   const refs: string[] = []
   const stored: string[] = []
   const reused: string[] = []
@@ -412,14 +423,18 @@ export function groupTools(definitions: readonly { readonly name: string; readon
  * @param ctx - the plugin context (the tool registry is reached optionally).
  * @param entries - the live Loader entries.
  */
-export function inspectMcpContext(ctx: Context, entries: Iterable<McpLoaderEntry>): McpHostContext {
+export function inspectMcpContext(ctx: Context, entries: Iterable<McpLoaderEntry>, agent?: unknown): McpHostContext {
   let managerEntry: string | null = null
   let managerActive = false
   const unmanaged: McpUnmanagedServer[] = []
+  const serverRows: Array<NonNullable<McpHostContext['serverRows']>[number]> = []
   for (const entry of entries) {
     if (entry.options.name === MCP_MANAGER_PACKAGE && managerEntry === null) {
       managerEntry = entry.options.id
       managerActive = !entry.disabled && entry.fiber !== undefined && FIBER_PHASE[entry.fiber.state] === 'active'
+    } else if (entry.options.name === `${MCP_MANAGER_PACKAGE}/server`) {
+      const { loaderId, serverName, enabled, transport, command, args, url } = unmanagedOf(entry)
+      if (serverName) serverRows.push({ id: loaderId, name: serverName, enabled, transport, command, args, url })
     } else if (entry.options.name === MCP_CLIENT_PACKAGE) {
       unmanaged.push(unmanagedOf(entry))
     }
@@ -432,8 +447,10 @@ export function inspectMcpContext(ctx: Context, entries: Iterable<McpLoaderEntry
     .map(view => view.name))
   try {
     const registry = serviceOf<ToolsFace>(ctx, 'tools')
-    if (registry !== undefined && typeof registry.definitions === 'function') {
-      tools = groupTools(registry.definitions(), [...managed.map(view => view.name), ...unmanaged.map(server => server.serverName)])
+    const root = registry?.selectBaseRoot?.(agent) ?? registry
+    const definitions = root?.bindings?.(agent) ?? registry?.getAll?.(agent) ?? registry?.definitions?.(agent)
+    if (definitions !== undefined) {
+      tools = groupTools(definitions, [...managed.map(view => view.name), ...serverRows.map(row => row.name), ...unmanaged.map(server => server.serverName)])
         .filter(group => !unavailable.has(group.server))
     } else {
       toolsError = 'the tool registry is not mounted'
@@ -441,7 +458,7 @@ export function inspectMcpContext(ctx: Context, entries: Iterable<McpLoaderEntry
   } catch (error) {
     toolsError = error instanceof Error ? error.message : String(error)
   }
-  return { managerEntry, managerActive, unmanaged, tools, toolsError }
+  return { managerEntry, managerActive, unmanaged, ...(serverRows.length ? { serverRows } : {}), tools, toolsError }
 }
 
 /** Host-reported lifecycle facts, excluding free-form remote diagnostics. */
@@ -472,6 +489,7 @@ export interface ManagedMcpSummary extends ManagedMcpConnection {
   readonly enabled: boolean
   readonly credentialRefs: readonly string[]
   readonly identityKey: string
+  readonly serverRowId?: string
   readonly registeredOnly?: boolean
   readonly retained?: boolean
 }
@@ -607,9 +625,9 @@ function refsOfServerEntry(entry: Record<string, unknown>): string[] {
  * Inspect both managed and static MCP servers on the Host without exposing any
  * secret values. Used by Agent-facing MCP discovery and install tools.
  */
-export function inspectManagedMcp(ctx: Context, entries: Iterable<McpLoaderEntry>): ManagedMcpInspection {
+export function inspectManagedMcp(ctx: Context, entries: Iterable<McpLoaderEntry>, agent?: unknown): ManagedMcpInspection {
   const list = [...entries]
-  const base = inspectMcpContext(ctx, list)
+  const base = inspectMcpContext(ctx, list, agent)
   const settingsInfo = readManagerSettings(ctx, base.managerEntry)
   const runtimeViews = listManagedMcpViews(ctx)
   const viewByName = new Map(runtimeViews.map(view => [view.name, view]))
@@ -631,8 +649,22 @@ export function inspectManagedMcp(ctx: Context, entries: Iterable<McpLoaderEntry
       identityKey: mcpIdentityKey({ transport, command, args, url }),
     })
   }
+  const owned = new Set(managed.map(row => row.name))
+  for (const row of base.serverRows ?? []) {
+    if (owned.has(row.name)) continue
+    const view = viewByName.get(row.name)
+    if (view?.configured === false) continue
+    owned.add(row.name)
+    const transport = row.transport === 'stdio' || row.transport === 'streamable-http' ? row.transport : 'unknown'
+    managed.push({
+      name: row.name, transport, serverRowId: row.id, registeredOnly: true, enabled: row.enabled,
+      target: transport === 'stdio' ? formatMaskedCommand(row.command, row.args) : row.url,
+      ...summarizeMcpConnection(row.enabled ? view?.status : undefined, row.enabled ? 'unknown' : 'disabled', toolsByServer.get(row.name)),
+      credentialRefs: [], identityKey: mcpIdentityKey({ ...row, transport }),
+    })
+  }
   for (const view of runtimeViews) {
-    if (Object.hasOwn(settingsInfo.servers, view.name)) continue
+    if (owned.has(view.name)) continue
     const connection = summarizeMcpConnection(view.status, 'unknown', toolsByServer.get(view.name))
     const retained = view.configured === false
     managed.push({
