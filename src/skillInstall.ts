@@ -11,7 +11,7 @@
  * - `project-dsh`: `<projectDir>/.dsh/skills/<name>` (project-scoped)
  */
 import { randomBytes } from 'node:crypto'
-import { chmod, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type {
@@ -292,136 +292,108 @@ async function rmWithRetry(
   throw lastError
 }
 
-async function removeIfSymlinkOrConflict(
-  target: string,
-  expectDir: boolean,
-  retryDelayMs?: number,
-): Promise<void> {
-  try {
-    const info = await lstat(target)
-    const conflicts = info.isSymbolicLink() || (expectDir ? !info.isDirectory() : info.isDirectory())
-    if (conflicts) {
-      await makeWritableRecursive(target)
-      await rmWithRetry(target, { recursive: info.isDirectory() && !info.isSymbolicLink(), force: true, retryDelayMs })
-    }
-  } catch (error) {
-    if (errorCodeOf(error) !== 'ENOENT') throw error
-  }
-}
-
-async function ensureSafeParentDirs(
-  destDir: string,
-  relFilePath: string,
-  retryDelayMs?: number,
-): Promise<void> {
-  const parts = relFilePath.split('/').slice(0, -1)
-  let current = destDir
-  for (const part of parts) {
-    current = join(current, part)
-    await removeIfSymlinkOrConflict(current, true, retryDelayMs)
-    await mkdir(current, { recursive: true })
-  }
-}
-
 async function writeSkillTreeFiles(
   destDir: string,
   files: ReadonlyMap<string, Buffer>,
   executeBits: ReadonlyMap<string, number> | undefined,
   provenance: string,
-  sanitizeExisting = false,
-  retryDelayMs?: number,
+  signal: AbortSignal,
 ): Promise<void> {
   for (const [relPath, content] of files) {
+    signal.throwIfAborted()
     const destFile = resolve(destDir, relPath)
     const relCheck = relative(destDir, destFile)
     if (relCheck === '' || relCheck.startsWith('..') || isAbsolute(relCheck)) {
       throw new Error(`unsafe extracted file path "${relPath}"`)
     }
-    if (sanitizeExisting) {
-      await ensureSafeParentDirs(destDir, relPath, retryDelayMs)
-      await removeIfSymlinkOrConflict(destFile, false, retryDelayMs)
-    } else {
-      await mkdir(dirname(destFile), { recursive: true })
-    }
-    await makeWritableRecursive(destFile)
+    await mkdir(dirname(destFile), { recursive: true })
     await writeFile(destFile, content, { mode: 0o666 | (executeBits?.get(relPath) ?? 0) })
   }
-  const provenancePath = join(destDir, SKILL_PROVENANCE_FILE)
-  if (sanitizeExisting) {
-    await removeIfSymlinkOrConflict(provenancePath, false, retryDelayMs)
-  }
-  await makeWritableRecursive(provenancePath)
-  await writeFile(provenancePath, provenance, 'utf8')
+  signal.throwIfAborted()
+  await writeFile(join(destDir, SKILL_PROVENANCE_FILE), provenance, 'utf8')
 }
 
-async function pruneExtraneousFiles(destDir: string, expectedRelPaths: ReadonlySet<string>, retryDelayMs?: number): Promise<void> {
-  const walk = async (dir: string, relPrefix: string): Promise<boolean> => {
-    const entries = await readdir(dir, { withFileTypes: true })
-    let hasKept = false
-    for (const entry of entries) {
-      const fullPath = join(dir, entry.name)
-      const relPath = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`
-      if (entry.isDirectory()) {
-        const subKept = await walk(fullPath, relPath)
-        if (!subKept) {
-          await rmWithRetry(fullPath, { recursive: true, force: true, retryDelayMs }).catch(() => undefined)
-        } else {
-          hasKept = true
-        }
-      } else if (!expectedRelPaths.has(relPath)) {
-        await makeWritableRecursive(fullPath)
-        await rmWithRetry(fullPath, { force: true, retryDelayMs })
-      } else {
-        hasKept = true
-      }
-    }
-    return hasKept
-  }
-  await walk(destDir, '')
-}
-
-async function copyStageIntoTarget(
+export async function copyStageIntoTarget(
   targetPath: string,
   files: ReadonlyMap<string, Buffer>,
   executeBits: ReadonlyMap<string, number> | undefined,
   provenance: string,
   options: {
     readonly overwrite: boolean
-    readonly existedBefore: boolean
+    readonly stagingRoot: string
+    readonly onBackupRetained?: (path: string) => void
+    readonly renameImpl?: typeof rename
     readonly retryDelayMs?: number
-    readonly signal?: AbortSignal
+    readonly signal: AbortSignal
   },
 ): Promise<void> {
-  if (options.signal?.aborted) throw abortErrorOf(options.signal)
-  let existedAsRealDir = false
-  try {
-    const info = await lstat(targetPath)
-    if (!options.overwrite) {
-      throw Object.assign(new Error(`skill directory already exists at ${targetPath}`), { code: 'EEXIST' })
-    }
-    if (info.isSymbolicLink() || !info.isDirectory()) {
-      await rmWithRetry(targetPath, { force: false, retryDelayMs: options.retryDelayMs })
-    } else {
-      existedAsRealDir = true
-    }
-  } catch (error) {
+  const { signal, retryDelayMs } = options
+  signal.throwIfAborted()
+  const existing = await lstat(targetPath).catch(error => {
     if (errorCodeOf(error) !== 'ENOENT') throw error
+    return undefined
+  })
+  if (existing && !options.overwrite) {
+    throw Object.assign(new Error(`skill directory already exists at ${targetPath}`), { code: 'EEXIST' })
   }
 
-  await mkdir(targetPath, { recursive: true })
-  await makeWritableRecursive(targetPath)
+  // Windows may lock the directory itself while allowing its children to move.
+  const keepRoot = existing?.isDirectory() === true
+  const renameOptions = { retryDelayMs, renameFn: options.renameImpl }
+  const copyOptions = { verbatimSymlinks: true, force: false, errorOnExist: true }
+  const backup = existing ? await mkdtemp(join(options.stagingRoot, '.dsh-skill-bak-')) : undefined
+  const moved: string[] = []
+  let replacedFile = false
+  let writing = false
   try {
-    await writeSkillTreeFiles(targetPath, files, executeBits, provenance, existedAsRealDir, options.retryDelayMs)
-    if (existedAsRealDir) {
-      const expected = new Set<string>([...files.keys(), SKILL_PROVENANCE_FILE])
-      await pruneExtraneousFiles(targetPath, expected, options.retryDelayMs)
+    if (backup && keepRoot) {
+      if ((existing.mode & 0o700) !== 0o700) await chmod(targetPath, existing.mode | 0o700)
+      for (const name of await readdir(targetPath)) {
+        await renameWithRetry(join(targetPath, name), join(backup, name), { ...renameOptions, signal })
+        moved.push(name)
+      }
+    } else if (backup) {
+      await cp(targetPath, join(backup, 'original'), copyOptions)
+      await rmWithRetry(targetPath, { retryDelayMs })
+      replacedFile = true
     }
+    if (!keepRoot) await mkdir(targetPath)
+    writing = true
+    await writeSkillTreeFiles(targetPath, files, executeBits, provenance, signal)
   } catch (error) {
-    if (!existedAsRealDir && !options.existedBefore) {
-      await rmWithRetry(targetPath, { recursive: true, force: true, retryDelayMs: options.retryDelayMs }).catch(() => undefined)
+    if (writing) {
+      const partial = keepRoot ? await readdir(targetPath).catch(error => {
+        console.warn('[dsh-market-pro] could not list partial skill files', targetPath, error)
+        return []
+      }) : ['']
+      for (const name of partial) {
+        const path = join(targetPath, name)
+        await rmWithRetry(path, { recursive: true, force: true, retryDelayMs }).catch(error => {
+          console.warn('[dsh-market-pro] could not remove partial skill entry', path, error)
+        })
+      }
+    }
+    if (backup) {
+      let incomplete = false
+      for (const name of moved) {
+        await renameWithRetry(join(backup, name), join(targetPath, name), renameOptions).catch(() => { incomplete = true })
+      }
+      if (replacedFile) {
+        const original = join(backup, 'original')
+        try {
+          await cp(original, targetPath, copyOptions)
+          await rm(original).catch(() => undefined)
+        } catch {
+          incomplete = true
+        }
+      }
+      // An incomplete rollback must leave the original files available for manual recovery.
+      if (incomplete) options.onBackupRetained?.(backup)
+      else await rmdir(backup).catch(() => undefined)
     }
     throw error
   }
+  if (backup) await rmWithRetry(backup, { recursive: true, force: true, retryDelayMs }).catch(() => undefined)
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -857,6 +829,7 @@ export async function installFeaturedSkillOnHost(
   const stagingRoot = join(dirname(rootDir), '.dsh-skill-tmp')
   const stageDir = join(stagingRoot, `.dsh-skill-stage-${randomBytes(6).toString('hex')}`)
   let backupDir: string | undefined
+  let retainedBackup: string | undefined
   let committed = false
   let movedToBackup = false
   let restoredFromBackup = false
@@ -883,7 +856,7 @@ export async function installFeaturedSkillOnHost(
       path: item.path,
       commit: item.commit,
     }, null, 2)}\n`
-    await writeSkillTreeFiles(stageDir, files, executeBits, provenance)
+    await writeSkillTreeFiles(stageDir, files, executeBits, provenance, signal)
     if (signal.aborted) {
       return failResult(item.id, item.name, request.scope, targetPath, 'cancelled', 'installation cancelled')
     }
@@ -927,7 +900,9 @@ export async function installFeaturedSkillOnHost(
         writeStage = 'copy'
         await copyStageIntoTarget(targetPath, files, executeBits, provenance, {
           overwrite: true,
-          existedBefore: !movedToBackup || restoredFromBackup,
+          stagingRoot,
+          onBackupRetained: path => { retainedBackup = path },
+          renameImpl: options.renameImpl,
           retryDelayMs: options.retryDelayMs,
           signal,
         })
@@ -944,7 +919,9 @@ export async function installFeaturedSkillOnHost(
         writeStage = 'copy'
         await copyStageIntoTarget(targetPath, files, executeBits, provenance, {
           overwrite: request.overwrite === true,
-          existedBefore: false,
+          stagingRoot,
+          onBackupRetained: path => { retainedBackup = path },
+          renameImpl: options.renameImpl,
           retryDelayMs: options.retryDelayMs,
           signal,
         })
@@ -963,6 +940,13 @@ export async function installFeaturedSkillOnHost(
       error: '',
     }
   } catch (error) {
+    const backupPath = retainedBackup ?? (movedToBackup ? backupDir : undefined)
+    if (backupPath) {
+      console.warn('[dsh-market-pro] incomplete skill rollback', { targetPath, backupPath })
+      const failure = failResult(item.id, item.name, request.scope, targetPath,
+        signal.aborted ? 'cancelled' : 'write-failed', wrapFsError(writeStage, error))
+      return { ...failure, backupPath }
+    }
     if (signal.aborted) {
       return failResult(item.id, item.name, request.scope, targetPath, 'cancelled', 'installation cancelled')
     }

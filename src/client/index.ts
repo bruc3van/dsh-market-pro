@@ -11,6 +11,7 @@
  */
 // Type-only: the ctx.remote merge and the forwarded Host-event face.
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type {} from '@deepseek-ai/dsh-credentials/types'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // Type-only: the ctx.locale Context merge.
@@ -44,13 +45,14 @@ import { classifyInstallError, extractInstallErrorDetail } from '../telemetryErr
 import { createBatchUninstaller } from './batchUninstall.ts'
 import { createClientCatalogCache } from './catalogCache.ts'
 import { createDirectInstaller, type InstallHost } from './directInstall.ts'
-import { createOfficialBundlesController, type OfficialBundleHost } from './officialBundles.ts'
+import { getPluginManager } from './pluginManager.ts'
+import { createOfficialBundlesController } from './officialBundles.ts'
 import { createDirectoryBrowser } from './directoryBrowser.ts'
 import {
   createMcpController, type McpCredentialsFace, type McpManagerFace, type McpPluginsFace, type McpSettingsFace,
 } from './mcpController.ts'
-import { isBundleInUse, createPluginUpdater, type UpdateHost, type UpdateMarketHost } from './pluginUpdates.ts'
-import { createPluginDowngrader, type DowngradeHost } from './pluginDowngrade.ts'
+import { isBundleInUse, createPluginUpdater, type UpdateMarketHost } from './pluginUpdates.ts'
+import { createPluginDowngrader } from './pluginDowngrade.ts'
 import { createNotificationCenter } from './notifications.ts'
 import { createSkillInstaller } from './skillInstaller.ts'
 import { IGNORED_UPDATES_STORAGE_KEY } from './updateIgnore.ts'
@@ -100,7 +102,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 export const NS = 'settings.dshMarketPro'
 
 /** Required DSH services: locale, Remote, split Controllers, navigation, and conversation. */
-export const inject = ['slots', 'locale', 'remote', 'sessions', 'workspaces', 'uiWorkspace', 'conversation']
+export const inject = ['slots', 'locale', 'remote', 'typert', 'sessions', 'workspaces', 'uiWorkspace', 'conversation']
 
 /** Poll only for the newly registered workspace to reach its list mirror. */
 const WORKSPACE_POLL_MS = 60
@@ -721,7 +723,7 @@ export function apply(ctx: ClientContext): void {
   }), 'dsh-market-pro: direct install notifications')
 
   const officialBundles = createOfficialBundlesController({
-    host: () => ctx.reflect.get('remote.pluginManager') as OfficialBundleHost | undefined,
+    host: () => getPluginManager(ctx),
     onSettled: (outcome) => {
       const label = shortName(outcome.packageName)
       const dedupeKey = `official:${outcome.packageName}`
@@ -767,7 +769,7 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'dsh-market-pro: official bundles sync')
   const pluginUpdater = createPluginUpdater(
-    () => ctx.reflect.get('remote.pluginManager') as UpdateHost | undefined,
+    () => getPluginManager(ctx),
     () => ctx.reflect.get('remote.pluginMarket') as UpdateMarketHost | undefined,
     () => scope.getSnapshot().dshVersion,
     undefined,
@@ -855,7 +857,7 @@ export function apply(ctx: ClientContext): void {
   }), 'dsh-market-pro: update notifications')
 
   const pluginDowngrader = createPluginDowngrader(
-    () => ctx.reflect.get('remote.pluginManager') as DowngradeHost | undefined,
+    () => getPluginManager(ctx),
     async (packageName, signal) => {
       const remote = market
       if (remote === undefined || typeof remote.listRecentNpmVersions !== 'function') {
@@ -905,8 +907,10 @@ export function apply(ctx: ClientContext): void {
     } else if (snap.phase === 'unknown' || snap.phase === 'error') {
       notifications.push({
         tone: snap.phase === 'error' ? 'error' : 'warning',
-        title: t('toast.downgradeFailedTitle'),
-        detail: snap.message ? `${name}: ${snap.message}` : name,
+        title: t(snap.phase === 'unknown' ? 'toast.downgradeUnconfirmed' : 'toast.downgradeFailedTitle'),
+        detail: snap.phase === 'unknown' && snap.installed
+          ? `${name} · ${t('update.installed', { version: snap.installed })}`
+          : snap.message ? `${name}: ${snap.message}` : name,
         action: { label: t('task.viewResult'), onClick: () => focusTask('downgrade') },
         dedupeKey: 'plugin-downgrade',
       })
@@ -992,7 +996,9 @@ export function apply(ctx: ClientContext): void {
     const result = await remote.installFeaturedSkill(request, signal)
     if (!result.ok) {
       const cancelled = signal?.aborted === true
-      const message = cancelled ? 'installation cancelled' : `${result.error.code}: ${result.error.message}`
+      const message = cancelled
+        ? (request.overwrite ? t('skills.featured.installError.cancelledOverwrite') : '')
+        : `${result.error.code}: ${result.error.message}`
       if (!cancelled) {
         const hints = { stage: 'connect', ...(result.error.code ? { errorCode: result.error.code } : {}) } as const
         const errorCode = classifyInstallError(message, hints)
@@ -1018,6 +1024,7 @@ export function apply(ctx: ClientContext): void {
         error: message,
       }
     }
+    if (result.value.code === 'cancelled' && !result.value.backupPath) return { ...result.value, error: '' }
     if (result.value.ok) refreshSkills()
     return result.value
   }
@@ -1077,11 +1084,19 @@ export function apply(ctx: ClientContext): void {
           action: { label: t('task.viewResult'), onClick: () => focusTask('skill-install') },
           dedupeKey: 'skill-install',
         })
+      } else if (outcome.result?.backupPath) {
+        notifications.push({
+          tone: 'error',
+          title: t('toast.skillFailedTitle'),
+          detail: t('skills.featured.installError.rollback', { path: outcome.result.backupPath, reason: outcome.result.error }),
+          action: { label: t('task.viewResult'), onClick: () => focusTask('skill-install') },
+          dedupeKey: 'skill-install',
+        })
       } else if (outcome.status === 'cancelled') {
         notifications.push({
           tone: 'info',
           title: t('toast.skillCancelledTitle'),
-          detail: name,
+          detail: outcome.result?.error ? `${name} · ${outcome.result.error}` : name,
           dedupeKey: 'skill-install',
         })
       } else {

@@ -830,11 +830,13 @@ test('MarketSection routes background toast via focusTask with unified dedupeKey
     recover: async () => {},
     reset: () => {},
   }
+  const idleDowngrade = {
+    phase: 'idle', packageName: '', installed: '', registry: '', isSelf: false,
+    choices: [], selected: '', totalVersions: 0, message: '', revision: 0,
+  }
+  let downgradeSnap: any = idleDowngrade
   const downgrader = {
-    getSnapshot: () => ({
-      phase: 'idle', packageName: '', installed: '', registry: '', isSelf: false,
-      choices: [], selected: '', totalVersions: 0, message: '', revision: 0,
-    }),
+    getSnapshot: () => downgradeSnap,
     subscribe: () => () => {},
     open: async () => {},
     select: () => {},
@@ -906,6 +908,40 @@ test('MarketSection routes background toast via focusTask with unified dedupeKey
     const afterIdleReopen = renderer.render(element)
     const downgradeRecheck = findAll(afterIdleReopen, n => n.type === 'button' && textOf(n).includes(zh['downgrade.recheck']))
     assert.equal(downgradeRecheck.length, 0)
+
+    directSnap = { ...directSnap, phase: 'idle' }
+    downgradeSnap = {
+      ...idleDowngrade, phase: 'unknown', packageName: 'demo', installed: '2.0.0', selected: '1.0.0',
+      pending: { packageName: 'demo', requestId: 'lost', from: '2.0.0', to: '1.0.0', removedFirst: true, wasEnabled: true },
+    }
+    const blocked = renderer.render(element)
+    const addPlugin = findAll(blocked, n => n.type === 'button' && textOf(n).includes(zh['manual.open']))[0]
+    assert.equal(addPlugin?.props.disabled, true)
+    assert.equal(findAll(blocked, n => n.props.className === 'dsh_market_bgTaskDismiss').length, 0)
+    const chip = findAll(blocked, n => n.props.className === 'dsh_market_bgTaskChip')[0]
+    assert.ok(textOf(chip).includes(zh['direct.recover']))
+    chip.props.onClick()
+    const recovery = renderer.render(element)
+    assert.equal(findAll(recovery, n => n.props.className === 'dsh_market_directClose')[0]?.props.disabled, true)
+    const actions = findAll(recovery, n => n.type === 'button')
+    assert.ok(actions.some(n => textOf(n) === zh['downgrade.discard']))
+    assert.ok(actions.some(n => textOf(n) === zh['direct.recover']))
+    actions.find(n => textOf(n) === zh['downgrade.later'])!.props.onClick()
+    assert.ok(notifications.getSnapshot().some(item => item.dedupeKey === 'plugin-downgrade'))
+    assert.equal(findAll(renderer.render(element), n => n.props.className === 'dsh_market_bgTaskChip').length, 1)
+    downgradeSnap = idleDowngrade
+    const unblocked = renderer.render(element)
+    assert.equal(findAll(unblocked, n => n.type === 'button' && textOf(n).includes(zh['manual.open']))[0]?.props.disabled, false)
+
+    directSnap = { ...directSnap, phase: 'unknown' }
+    for (const listener of directListeners) listener()
+    const unknownTree = renderer.render(element)
+    assert.equal(findAll(unknownTree, n => n.props.className === 'dsh_market_bgTaskDismiss').length, 0)
+    const pending = findAll(unknownTree, n => n.props.className === 'dsh_market_bgTaskChip')[0]
+    assert.ok(textOf(pending).includes(zh['direct.recover']))
+    pending.props.onClick()
+    const reopened = renderer.render(element)
+    assert.ok(findAll(reopened, n => n.type === 'button' && textOf(n) === zh['direct.recover']).length)
     notifications.clear()
   } finally {
     ;(globalThis as any).window = prevWindow

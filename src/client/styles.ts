@@ -1882,8 +1882,12 @@ export const cssText = `
   border-bottom-left-radius: 0;
   border-left: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary-foreground) 24%, transparent);
 }
-.dsh_market_updateSplitSecondary button.dsh_market_updateMoreTrigger {
-  border-left: 1px solid var(--dsw-alias-border-l2);
+.dsh_market_updateSplitSecondary button.dsh_market_button {
+  box-shadow: none;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+}
+.dsh_market_updateSplitSecondary > button.dsh_market_button:first-child {
+  border-right: none;
 }
 /* The desktop-seat hint: an inline info glyph; its explanation is the host Tooltip. */
 .dsh_market_hint {

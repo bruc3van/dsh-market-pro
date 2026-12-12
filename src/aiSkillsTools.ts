@@ -606,6 +606,7 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
               scope: result.scope,
               targetPath: result.targetPath,
               code: result.code,
+              ...(result.backupPath ? { backupPath: result.backupPath } : {}),
               error: result.error,
               nextStep: 'Report the failure clearly to the user. Do NOT fall back to running interactive `npx skills add` in a non-interactive shell.',
             })

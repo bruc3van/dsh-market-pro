@@ -5,7 +5,7 @@
  * suite there. Tests read their expected baseline from package.json, so no test
  * content is patched.
  *
- * Usage: node scripts/verify-host-lane.mjs [next|rc5]
+ * Usage: node scripts/verify-host-lane.mjs [dsh03|next|rc5]
  */
 import { mkdtemp, cp, readFile, writeFile, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
@@ -14,6 +14,14 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const LANES = {
+  dsh03: {
+    dsh: '0.3.0-alpha.1',
+    cordis: '4.2.0-alpha.4',
+    loader: '1.2.0-alpha.4',
+    schemastery: '3.20.0-alpha.4',
+    react: '19.3.1',
+    typesReact: '19.3.3',
+  },
   // Upcoming 0.2.3 line: React 19 client runtime, Cordis 4.2, ProfileContext.overlayPaths.
   next: {
     dsh: '0.2.3-alpha.3',

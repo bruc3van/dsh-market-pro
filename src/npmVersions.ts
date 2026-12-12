@@ -2,6 +2,7 @@
  * Host-side npm packument reader for listing the most recently published npm
  * versions of an installed plugin (used for version inspection and downgrade).
  */
+import { registryPlan } from '@deepseek-ai/dsh-plugin-manager/registry'
 import type { BundleInfo, PluginRegistries } from '@deepseek-ai/dsh-plugin-manager/types'
 import { errorText, fetchFollowing, readJson } from './catalogTransport.ts'
 import {
@@ -12,17 +13,11 @@ import {
   satisfiesDshRange,
 } from './compatibility.ts'
 import type { RecentNpmVersion, RecentNpmVersionsResult } from './contract.ts'
-import { desktopSeatBundles, readBundleInfo, readManifest, resolveProfileDir } from './profile.ts'
 import { PACKAGE_NAME_PATTERN } from './shapes.ts'
 import { isPrereleaseVersion } from './updateCandidate.ts'
 
 /** Default number of recent npm releases returned for downgrade selection. */
 export const DEFAULT_NPM_VERSION_LIMIT = 5
-
-const FALLBACK_REGISTRIES = [
-  'https://registry.npmmirror.com',
-  'https://registry.npmjs.org',
-] as const
 
 const MAX_DEPRECATED_LENGTH = 300
 const MAX_TAG_LENGTH = 64
@@ -42,9 +37,6 @@ export type PackumentFetchOutcome =
 
 export interface ListRecentNpmVersionsOptions {
   readonly packageName: string
-  readonly profileDir?: string
-  readonly profile?: string
-  readonly home?: string
   readonly dshVersion?: string
   readonly pluginManager?: () => HostPluginManagerVersionsFace | undefined
   readonly signal?: AbortSignal
@@ -75,34 +67,16 @@ function normalizeRegistryUrl(raw: string | null | undefined): string | null {
   }
 }
 
-/**
- * Resolve deduplicated HTTP(S) registry base URLs in preference order:
- * Host-configured primary/fallbacks/resolved first, then npmmirror & npmjs.
- */
-export function resolveRegistryCandidates(
-  registries?: {
-    readonly registry?: string | null
-    readonly fallbackRegistries?: readonly string[]
-    readonly resolved?: string | null
-  } | null,
-): string[] {
-  const candidates: Array<string | null | undefined> = [
-    registries?.registry,
-    ...(registries?.fallbackRegistries ?? []),
-    registries?.resolved,
-    ...FALLBACK_REGISTRIES,
-  ]
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const candidate of candidates) {
-    const normalized = normalizeRegistryUrl(candidate)
-    if (normalized === null) continue
-    const key = normalized.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(normalized)
-  }
-  return out
+export function resolveRegistryCandidates(registries: PluginRegistries | null): string[] {
+  if (!registries) return []
+  const primary = normalizeRegistryUrl(registries.registry ?? registries.resolved)
+  if (!primary) return []
+  const plan = registryPlan(undefined, {
+    registry: registries.registry === null ? null : primary,
+    resolved: normalizeRegistryUrl(registries.resolved),
+    fallbackRegistries: registries.fallbackRegistries.map(normalizeRegistryUrl).filter(url => url !== null),
+  })
+  return plan.map(url => url === null ? primary : url.replace(/\/$/, ''))
 }
 
 function clipText(raw: string, maxLength: number): string {
@@ -290,14 +264,13 @@ async function defaultFetchPackument(url: string, signal?: AbortSignal): Promise
 }
 
 /**
- * Inspect an installed third-party npm plugin in `profileDir` and return up to
+ * Inspect an installed third-party npm plugin and return up to
  * the 5 most recently published versions from the Host's configured npm registries.
  */
 export async function listRecentNpmVersionsOnHost(
   options: ListRecentNpmVersionsOptions,
 ): Promise<RecentNpmVersionsResult> {
   const { packageName, dshVersion, pluginManager, signal, limit = DEFAULT_NPM_VERSION_LIMIT } = options
-  const profileDir = options.profileDir ?? (options.profile !== undefined ? resolveProfileDir(options.profile, options.home) : undefined)
   if (!PACKAGE_NAME_PATTERN.test(packageName) || /^[.-]/.test(packageName)) {
     return {
       status: 'refused',
@@ -308,131 +281,77 @@ export async function listRecentNpmVersionsOnHost(
   }
 
   const host = pluginManager?.()
-  let installed = ''
-
-  if (typeof host?.listBundles === 'function') {
-    let bundles: readonly (Pick<BundleInfo, 'name' | 'official' | 'availability' | 'version' | 'installed' | 'source' | 'update' | 'readOnlyReason'> & { readonly updatable?: boolean })[]
-    try {
-      bundles = await host.listBundles()
-    } catch (error) {
-      return {
-        status: 'refused',
-        packageName,
-        problem: 'unknown',
-        reason: clipText(errorText(error), MAX_REASON_LENGTH),
-      }
+  if (typeof host?.listBundles !== 'function') {
+    return { status: 'refused', packageName, problem: 'unknown', reason: 'The host plugin manager is unavailable.' }
+  }
+  let bundles: readonly (Pick<BundleInfo, 'name' | 'official' | 'availability' | 'version' | 'installed' | 'source' | 'update' | 'readOnlyReason'> & { readonly updatable?: boolean })[]
+  try {
+    bundles = await host.listBundles()
+  } catch (error) {
+    return {
+      status: 'refused',
+      packageName,
+      problem: 'unknown',
+      reason: clipText(errorText(error), MAX_REASON_LENGTH),
     }
-    const bundle = bundles.find(item => item.name === packageName)
-    if (!bundle || !bundle.installed || bundle.availability !== 'profile' || bundle.official || bundle.source === undefined) {
-      return {
-        status: 'refused',
-        packageName,
-        problem: 'not-downgradable',
-        reason: `${packageName} is not a third-party package installed in this profile.`,
-      }
+  }
+  const bundle = bundles.find(item => item.name === packageName)
+  if (!bundle || !bundle.installed || bundle.availability !== 'profile' || bundle.official || bundle.source === undefined) {
+    return {
+      status: 'refused',
+      packageName,
+      problem: 'not-downgradable',
+      reason: `${packageName} is not a third-party package installed in this profile.`,
     }
-    if (bundle.readOnlyReason !== undefined) {
-      return {
-        status: 'refused',
-        packageName,
-        problem: 'not-downgradable',
-        reason: `${packageName} is protected and cannot be modified here.`,
-      }
+  }
+  if (bundle.readOnlyReason !== undefined) {
+    return {
+      status: 'refused',
+      packageName,
+      problem: 'not-downgradable',
+      reason: `${packageName} is protected and cannot be modified here.`,
     }
-    if (bundle.update === 'git') {
-      return {
-        status: 'refused',
-        packageName,
-        problem: 'not-npm',
-        reason: `${packageName} is installed from Git rather than an npm registry.`,
-      }
+  }
+  if (bundle.update === 'git') {
+    return {
+      status: 'refused',
+      packageName,
+      problem: 'not-npm',
+      reason: `${packageName} is installed from Git rather than an npm registry.`,
     }
-    if (bundle.update !== 'registry' && bundle.updatable !== true) {
-      const nonNpmReason = classifySpecAsNonNpm(bundle.source, packageName)
-      return {
-        status: 'refused',
-        packageName,
-        problem: nonNpmReason !== undefined ? 'not-npm' : 'not-downgradable',
-        reason: nonNpmReason ?? `${packageName} is not managed as an npm registry package.`,
-      }
+  }
+  if (bundle.update !== 'registry' && bundle.updatable !== true) {
+    const nonNpmReason = classifySpecAsNonNpm(bundle.source, packageName)
+    return {
+      status: 'refused',
+      packageName,
+      problem: nonNpmReason !== undefined ? 'not-npm' : 'not-downgradable',
+      reason: nonNpmReason ?? `${packageName} is not managed as an npm registry package.`,
     }
-    installed = bundle.version ?? ''
-    if (!isValidSemver(installed) || installed.length > MAX_VERSION_LENGTH) {
-      return {
-        status: 'refused',
-        packageName,
-        problem: 'not-downgradable',
-        reason: `${packageName} does not declare a valid semantic version.`,
-      }
-    }
-  } else {
-    if (profileDir === undefined) {
-      return {
-        status: 'refused',
-        packageName,
-        problem: 'not-downgradable',
-        reason: 'Profile directory is unavailable.',
-      }
-    }
-    try {
-      const manifest = await readManifest(profileDir)
-      if (desktopSeatBundles(manifest, profileDir).includes(packageName)) {
-        return {
-          status: 'refused',
-          packageName,
-          problem: 'not-downgradable',
-          reason: `${packageName} is a built-in desktop seat and is not managed via npm.`,
-        }
-      }
-      const dependencySpec = typeof manifest.dependencies?.[packageName] === 'string'
-        ? manifest.dependencies[packageName]
-        : undefined
-      if (dependencySpec === undefined) {
-        return {
-          status: 'refused',
-          packageName,
-          problem: 'not-downgradable',
-          reason: `${packageName} is not a third-party dependency of this profile.`,
-        }
-      }
-      const nonNpmReason = classifySpecAsNonNpm(dependencySpec, packageName)
-      if (nonNpmReason !== undefined) {
-        return {
-          status: 'refused',
-          packageName,
-          problem: 'not-npm',
-          reason: nonNpmReason,
-        }
-      }
-      const info = await readBundleInfo(profileDir, packageName, dependencySpec)
-      installed = info.version
-      if (!isValidSemver(installed) || installed.length > MAX_VERSION_LENGTH) {
-        return {
-          status: 'refused',
-          packageName,
-          problem: 'not-downgradable',
-          reason: `${packageName} does not declare a valid semantic version.`,
-        }
-      }
-    } catch (error) {
-      return {
-        status: 'refused',
-        packageName,
-        problem: 'not-downgradable',
-        reason: clipText(errorText(error), MAX_REASON_LENGTH),
-      }
+  }
+  const installed = bundle.version ?? ''
+  if (!isValidSemver(installed) || installed.length > MAX_VERSION_LENGTH) {
+    return {
+      status: 'refused',
+      packageName,
+      problem: 'not-downgradable',
+      reason: `${packageName} does not declare a valid semantic version.`,
     }
   }
 
-  let hostRegistries: PluginRegistries | null = null
-  if (typeof host?.registries === 'function') {
-    try {
-      hostRegistries = await host.registries()
-    } catch {
-      hostRegistries = null
-    }
+  let hostRegistries: PluginRegistries
+  if (typeof host.registries !== 'function') {
+    return { status: 'refused', packageName, problem: 'unknown', reason: 'Version history requires pluginManager.registries(). Please update DSH.' }
+  }
+  try {
+    hostRegistries = await host.registries()
+  } catch {
+    return { status: 'refused', packageName, problem: 'unknown', reason: 'Could not read the host npm registry settings.' }
   }
   const registries = resolveRegistryCandidates(hostRegistries)
+  if (registries.length === 0) {
+    return { status: 'refused', packageName, problem: 'unknown', reason: 'The host npm registry is unavailable.' }
+  }
   const fetchPackument = options.fetchPackument ?? defaultFetchPackument
   const encodedPath = encodeNpmPackagePath(packageName)
 

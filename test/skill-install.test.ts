@@ -1,13 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { findFeaturedSkillById, isDeletableSkillPath } from '../src/skillsFeatured.ts'
 import { extractSubdirFromTgzResponse } from '../src/tarball.ts'
 import {
-  SKILL_PROVENANCE_FILE, deleteInstalledSkillOnHost, fetchSkillSubdirFromJsDelivr, installFeaturedSkillOnHost,
+  SKILL_PROVENANCE_FILE, copyStageIntoTarget, deleteInstalledSkillOnHost, fetchSkillSubdirFromJsDelivr, installFeaturedSkillOnHost,
   readInstalledSkillFeaturedId, resolveSkillInstallTarget,
 } from '../src/skillInstall.ts'
 
@@ -707,13 +707,14 @@ test('installFeaturedSkillOnHost recovers from transient EPERM rename locks, fal
       await chmod(join(first.targetPath, 'SKILL.md'), 0o444)
       await chmod(join(first.targetPath, 'old.txt'), 0o444)
     }
-    const alwaysEpermRename: typeof rename = async () => {
+    const lockedRootRename: typeof rename = async (from, to) => {
+      if (from !== first.targetPath) return rename(from, to)
       throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
     }
     const replaced = await installFeaturedSkillOnHost(
       { id: item.id, scope: 'user-dsh', overwrite: true },
       new AbortController().signal,
-      { home, dshHome, retryDelayMs: 2, renameImpl: alwaysEpermRename, fetchImpl: async () => tgzResponse(archiveV2) },
+      { home, dshHome, retryDelayMs: 2, renameImpl: lockedRootRename, fetchImpl: async () => tgzResponse(archiveV2) },
     )
     assert.equal(replaced.ok, true, replaced.error)
     assert.equal(await readFile(join(replaced.targetPath, 'SKILL.md'), 'utf8'), '# v2\n')
@@ -816,4 +817,82 @@ test('copy fallback respects overwrite:false on concurrent EPERM, avoids symlink
   } finally {
     await rm(sandbox, { recursive: true, force: true })
   }
+})
+
+test('copy fallback rolls back files, directories and provenance after a write fails', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-rollback-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const target = join(root, 'skill')
+  await mkdir(join(target, 'scripts'), { recursive: true })
+  await writeFile(join(target, 'SKILL.md'), 'old')
+  await writeFile(join(target, 'scripts', 'run'), 'original')
+  await writeFile(join(target, SKILL_PROVENANCE_FILE), 'previous')
+  const files = new Map([
+    ['SKILL.md', Buffer.from('new')],
+    ['new.txt', Buffer.from('partial')],
+    ['new.txt/child', Buffer.from('conflict')],
+  ])
+  await assert.rejects(copyStageIntoTarget(target, files, undefined, 'next', {
+    overwrite: true, stagingRoot: root, signal: new AbortController().signal,
+  }), { code: /^(EEXIST|ENOTDIR|EPERM)$/ })
+  assert.equal(await readFile(join(target, 'SKILL.md'), 'utf8'), 'old')
+  assert.equal(await readFile(join(target, 'scripts', 'run'), 'utf8'), 'original')
+  assert.equal(await readFile(join(target, SKILL_PROVENANCE_FILE), 'utf8'), 'previous')
+  assert.deepEqual((await readdir(target)).sort(), [SKILL_PROVENANCE_FILE, 'SKILL.md', 'scripts'].sort())
+  assert.deepEqual(await readdir(root), ['skill'])
+})
+
+test('copy fallback handles read-only roots and restores files and symlinks without following them', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-restore-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const target = join(root, 'skill')
+  const external = join(root, 'external')
+  const options = { overwrite: true, stagingRoot: root, signal: new AbortController().signal }
+  const files = new Map([['SKILL.md', Buffer.from('new')]])
+  await mkdir(target, { mode: 0o555 })
+  await copyStageIntoTarget(target, files, undefined, 'next', options)
+  assert.equal(await readFile(join(target, 'SKILL.md'), 'utf8'), 'new')
+  await rm(target, { recursive: true })
+  await writeFile(target, 'original')
+  files.set('SKILL.md/conflict', Buffer.from('invalid'))
+  await assert.rejects(copyStageIntoTarget(target, files, undefined, 'next', options))
+  assert.equal(await readFile(target, 'utf8'), 'original')
+  await rm(target)
+  await mkdir(external)
+  await writeFile(join(external, 'SKILL.md'), 'untouched')
+  await symlink(external, target, process.platform === 'win32' ? 'junction' : 'dir')
+  await assert.rejects(copyStageIntoTarget(target, files, undefined, 'next', options))
+  assert.equal(await realpath(target), await realpath(external))
+  assert.equal(await readFile(join(external, 'SKILL.md'), 'utf8'), 'untouched')
+  assert.deepEqual((await readdir(root)).sort(), ['external', 'skill'])
+})
+
+test('a blocked restore preserves the original abort and continues restoring other files', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-partial-restore-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const target = join(root, 'skill')
+  await mkdir(target)
+  for (const name of ['a', 'b', 'c']) await writeFile(join(target, name), name)
+  const controller = new AbortController()
+  const moved: string[] = []
+  let retained: string | undefined
+  const aborted = new Error('cancel during backup')
+  await assert.rejects(copyStageIntoTarget(target, new Map(), undefined, 'next', {
+    overwrite: true, stagingRoot: root, signal: controller.signal, retryDelayMs: 1,
+    onBackupRetained: path => { retained = path },
+    renameImpl: async (from, to) => {
+      if (dirname(String(to)) === target) return rename(from, to)
+      await rename(from, to)
+      moved.push(basename(String(from)))
+      if (moved.length === 2) {
+        await mkdir(join(target, moved[0]!))
+        controller.abort(aborted)
+      }
+    },
+  }), error => error === aborted)
+  const backup = (await readdir(root)).find(name => name.startsWith('.dsh-skill-bak-'))
+  assert.ok(backup)
+  assert.equal(retained, join(root, backup))
+  assert.deepEqual(await readdir(join(root, backup)), [moved[0]])
+  assert.equal(await readFile(join(target, moved[1]!), 'utf8'), moved[1])
 })

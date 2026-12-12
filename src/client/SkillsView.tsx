@@ -905,11 +905,14 @@ type DirectSkillInstallState =
   | { readonly status: 'error'; readonly message: string }
 
 function skillInstallErrorText(t: MarketLocale, result: InstallFeaturedSkillResult): string {
+  if (result.backupPath) {
+    return t('skills.featured.installError.rollback', { path: result.backupPath, reason: result.error })
+  }
   switch (result.code) {
     case 'invalid-project-dir': return t('skills.featured.installError.invalidProjectDir')
     case 'download-failed': return t('skills.featured.installError.downloadFailed', { reason: result.error })
     case 'invalid-skill': return t('skills.featured.installError.invalidSkill')
-    case 'cancelled': return t('skills.featured.installError.cancelled')
+    case 'cancelled': return result.error || t('skills.featured.installError.cancelled')
     case 'write-failed':
       if (/\b(?:EPERM|EACCES)\b/i.test(result.error)) {
         return t('skills.featured.installError.permission', { reason: result.error })

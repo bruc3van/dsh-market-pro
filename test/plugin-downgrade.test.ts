@@ -1,8 +1,5 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import type { ChangeResult } from '@deepseek-ai/dsh-api-remotes/client'
 import { recentNpmVersionsResultSchema, type RecentNpmVersionsResult } from '../src/contract.ts'
 import { createPluginDowngrader, type DowngradeHost } from '../src/client/pluginDowngrade.ts'
@@ -11,6 +8,7 @@ import {
   listRecentNpmVersionsOnHost,
   resolveRegistryCandidates,
   selectRecentNpmVersions,
+  type ListRecentNpmVersionsOptions,
   type PackumentFetchOutcome,
 } from '../src/npmVersions.ts'
 
@@ -93,103 +91,32 @@ test('encodeNpmPackagePath and resolveRegistryCandidates normalize scoped names 
       fallbackRegistries: ['https://registry.npmmirror.com/', 'https://user:pass@bad.example/'],
       resolved: 'https://custom.registry.example/npm',
     }),
-    [
-      'https://custom.registry.example/npm',
-      'https://registry.npmmirror.com',
-      'https://registry.npmjs.org',
-    ],
+    ['https://custom.registry.example/npm'],
   )
+  const config = { registry: null, fallbackRegistries: ['https://registry.npmmirror.com/'] }
+  assert.deepEqual(resolveRegistryCandidates({ ...config, resolved: 'https://private.example/npm/' }), ['https://private.example/npm'])
+  assert.deepEqual(resolveRegistryCandidates({ ...config, resolved: null }), [])
+  assert.deepEqual(resolveRegistryCandidates({ ...config, resolved: 'https://registry.npmjs.org/' }),
+    ['https://registry.npmjs.org', 'https://registry.npmmirror.com'])
 })
 
-test('listRecentNpmVersionsOnHost handles registry fallback, refusals, and offline manifest checks', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-downgrade-host-'))
-  try {
-    await writeFile(join(dir, 'package.json'), JSON.stringify({
-      name: 'dsh-profile-test',
-      dependencies: {
-        '@scope/demo': '1.2.0',
-        'git-demo': 'github:owner/repo',
-      },
-    }))
-    await mkdir(join(dir, 'node_modules', '@scope', 'demo'), { recursive: true })
-    await writeFile(join(dir, 'node_modules', '@scope', 'demo', 'package.json'), JSON.stringify({
-      name: '@scope/demo',
-      version: '1.2.0',
-      dsh: { bundle: { patch: './cordis.patch.yml' } },
-    }))
-
-    const requestedUrls: string[] = []
-    const listed = await listRecentNpmVersionsOnHost({
-      packageName: '@scope/demo',
-      profileDir: dir,
-      dshVersion: '0.2.2-rc.5',
-      pluginManager: () => ({
-        listBundles: async () => [
-          {
-            name: '@scope/demo',
-            official: false,
-            availability: 'profile',
-            version: '1.2.0',
-            installed: true,
-            source: '1.2.0',
-            update: 'registry',
-          },
-          {
-            name: 'git-demo',
-            official: false,
-            availability: 'profile',
-            version: '1.0.0',
-            installed: true,
-            source: 'git+https://github.com/owner/repo.git#abc',
-            update: 'git',
-          },
-          {
-            name: 'official-demo',
-            official: true,
-            availability: 'installation',
-            version: '0.2.2-rc.5',
-            installed: true,
-          },
-        ],
-        registries: async () => ({
-          registry: 'https://primary.example/',
-          fallbackRegistries: ['https://registry.npmjs.org/'],
-          resolved: null,
-        }),
-      }),
-      fetchPackument: async (url): Promise<PackumentFetchOutcome> => {
-        requestedUrls.push(url)
-        if (url.startsWith('https://primary.example/')) {
-          return { ok: false, status: 503, reason: 'HTTP 503' }
-        }
-        return {
-          ok: true,
-          packument: {
-            time: { '1.2.0': '2026-06-01T00:00:00Z', '1.1.0': '2026-05-01T00:00:00Z' },
-            versions: {
-              '1.2.0': { dsh: { bundle: {} } },
-              '1.1.0': { dsh: { bundle: {} } },
-            },
-          },
-        }
-      },
-    })
-
-    assert.equal(listed.status, 'listed')
-    if (listed.status === 'listed') {
-      assert.equal(listed.registry, 'https://registry.npmjs.org')
-      assert.deepEqual(listed.versions.map(v => v.version), ['1.2.0', '1.1.0'])
-    }
-    assert.deepEqual(requestedUrls, [
-      'https://primary.example/@scope%2Fdemo',
-      'https://registry.npmjs.org/@scope%2Fdemo',
-    ])
-
-    const gitRefused = await listRecentNpmVersionsOnHost({
-      packageName: 'git-demo',
-      profileDir: dir,
-      pluginManager: () => ({
-        listBundles: async () => [{
+test('listRecentNpmVersionsOnHost handles registry fallback, refusals, and missing host support', async () => {
+  const requestedUrls: string[] = []
+  const lookup = {
+    packageName: '@scope/demo',
+    dshVersion: '0.2.2-rc.5',
+    pluginManager: () => ({
+      listBundles: async () => [
+        {
+          name: '@scope/demo',
+          official: false,
+          availability: 'profile',
+          version: '1.2.0',
+          installed: true,
+          source: '1.2.0',
+          update: 'registry',
+        },
+        {
           name: 'git-demo',
           official: false,
           availability: 'profile',
@@ -197,38 +124,98 @@ test('listRecentNpmVersionsOnHost handles registry fallback, refusals, and offli
           installed: true,
           source: 'git+https://github.com/owner/repo.git#abc',
           update: 'git',
-        }],
-      }),
-    })
-    assert.equal(gitRefused.status, 'refused')
-    if (gitRefused.status === 'refused') assert.equal(gitRefused.problem, 'not-npm')
-
-    const officialRefused = await listRecentNpmVersionsOnHost({
-      packageName: 'official-demo',
-      profileDir: dir,
-      pluginManager: () => ({
-        listBundles: async () => [{
+        },
+        {
           name: 'official-demo',
           official: true,
           availability: 'installation',
           version: '0.2.2-rc.5',
           installed: true,
-        }],
+        },
+      ],
+      registries: async () => ({
+        registry: 'https://primary.example/',
+        fallbackRegistries: ['https://registry.npmjs.org/'],
+        resolved: null,
       }),
-    })
-    assert.equal(officialRefused.status, 'refused')
-    if (officialRefused.status === 'refused') assert.equal(officialRefused.problem, 'not-downgradable')
-
-    const all404 = await listRecentNpmVersionsOnHost({
-      packageName: '@scope/demo',
-      profileDir: dir,
-      fetchPackument: async () => ({ ok: false, status: 404, reason: 'HTTP 404' }),
-    })
-    assert.equal(all404.status, 'refused')
-    if (all404.status === 'refused') assert.equal(all404.problem, 'not-found')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
+    }),
+    fetchPackument: async (url): Promise<PackumentFetchOutcome> => {
+      requestedUrls.push(url)
+      if (url.startsWith('https://primary.example/')) {
+        return { ok: false, status: 503, reason: 'HTTP 503' }
+      }
+      return {
+        ok: true,
+        packument: {
+          time: { '1.2.0': '2026-06-01T00:00:00Z', '1.1.0': '2026-05-01T00:00:00Z' },
+          versions: {
+            '1.2.0': { dsh: { bundle: {} } },
+            '1.1.0': { dsh: { bundle: {} } },
+          },
+        },
+      }
+    },
+  } satisfies ListRecentNpmVersionsOptions
+  const listed = await listRecentNpmVersionsOnHost(lookup)
+  assert.equal(listed.status, 'listed')
+  if (listed.status === 'listed') {
+    assert.equal(listed.registry, 'https://registry.npmjs.org')
+    assert.deepEqual(listed.versions.map(v => v.version), ['1.2.0', '1.1.0'])
   }
+  assert.deepEqual(requestedUrls, [
+    'https://primary.example/@scope%2Fdemo',
+    'https://registry.npmjs.org/@scope%2Fdemo',
+  ])
+
+  const gitRefused = await listRecentNpmVersionsOnHost({
+    packageName: 'git-demo',
+    pluginManager: () => ({
+      listBundles: async () => [{
+        name: 'git-demo',
+        official: false,
+        availability: 'profile',
+        version: '1.0.0',
+        installed: true,
+        source: 'git+https://github.com/owner/repo.git#abc',
+        update: 'git',
+      }],
+    }),
+  })
+  assert.equal(gitRefused.status, 'refused')
+  if (gitRefused.status === 'refused') assert.equal(gitRefused.problem, 'not-npm')
+
+  const officialRefused = await listRecentNpmVersionsOnHost({
+    packageName: 'official-demo',
+    pluginManager: () => ({
+      listBundles: async () => [{
+        name: 'official-demo',
+        official: true,
+        availability: 'installation',
+        version: '0.2.2-rc.5',
+        installed: true,
+      }],
+    }),
+  })
+  assert.equal(officialRefused.status, 'refused')
+  if (officialRefused.status === 'refused') assert.equal(officialRefused.problem, 'not-downgradable')
+
+  const all404 = await listRecentNpmVersionsOnHost({
+    ...lookup,
+    fetchPackument: async () => ({ ok: false, status: 404, reason: 'HTTP 404' }),
+  })
+  assert.equal(all404.status, 'refused')
+  if (all404.status === 'refused') assert.equal(all404.problem, 'not-found')
+
+  const offline = await listRecentNpmVersionsOnHost({ packageName: '@scope/demo' })
+  assert.equal(offline.status, 'refused')
+  if (offline.status === 'refused') assert.equal(offline.problem, 'unknown')
+  const legacy = await listRecentNpmVersionsOnHost({
+    ...lookup,
+    pluginManager: () => ({ listBundles: lookup.pluginManager().listBundles }),
+  })
+  assert.equal(legacy.status, 'refused')
+  if (legacy.status === 'refused') assert.match(legacy.reason, /pluginManager.registries/)
+  assert.equal(requestedUrls.length, 2)
 })
 
 test('createPluginDowngrader executes HMR remove+install with saveExact and preserves enabled state', async () => {
@@ -342,7 +329,8 @@ test('createPluginDowngrader handles no-HMR stop-profile, install rollback, bund
         rollbackCalls.push('remove')
         return ok(changeResult({ stage: 'remove', target: 'demo' }))
       },
-      installBundle: async (spec) => {
+      installBundle: async (spec, options) => {
+        assert.equal(options?.registry, spec === 'demo@1.9.0' ? 'https://registry.npmjs.org' : undefined)
         rollbackCalls.push(`install:${spec}`)
         if (spec === 'demo@1.9.0') {
           return ok(changeResult({ changed: true, application: 'failed', stage: 'enable', target: spec, error: { code: 'operation-error', diagnostic: 'load failed' } }))
@@ -487,7 +475,7 @@ test('listRecentNpmVersionsOnHost and selectRecentNpmVersions satisfy strict wir
   assert.equal(versions[0]!.tags.length, 32)
 
   const longRegistry = `https://registry.example/${'x'.repeat(600)}`
-  assert.equal(resolveRegistryCandidates({ registry: longRegistry }).includes(longRegistry), false)
+  assert.equal(resolveRegistryCandidates({ registry: longRegistry, fallbackRegistries: [], resolved: null }).includes(longRegistry), false)
 
   const refused = await listRecentNpmVersionsOnHost({
     packageName: 'demo-plugin',
@@ -501,10 +489,13 @@ test('listRecentNpmVersionsOnHost and selectRecentNpmVersions satisfy strict wir
         source: '1.0.0',
         update: 'registry',
       }],
+      registries: async () => ({
+        registry: 'https://registry.npmjs.org/', fallbackRegistries: ['https://registry.npmmirror.com/'], resolved: null,
+      }),
     }),
     fetchPackument: async () => ({ ok: false, reason: 'E'.repeat(1500) }),
   })
   assert.equal(refused.status, 'refused')
-  assert.ok(refused.status === 'refused' && refused.reason.length <= 2000)
+  assert.ok(refused.status === 'refused' && refused.reason.length === 2000)
   assert.doesNotThrow(() => recentNpmVersionsResultSchema.parse(refused))
 })

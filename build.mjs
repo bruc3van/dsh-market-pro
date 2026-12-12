@@ -13,7 +13,7 @@ import { build } from 'esbuild'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 // The version lives in two seats (package.json and dsh.plugin.json) and
 // nothing syncs them but this gate: a drifted manifest would ship a release
@@ -70,6 +70,9 @@ for (const entry of hostEntries) {
     sourcemap: true,
     ...minified,
     external: entry === 'src/index.ts' ? [...dshExternal, './plugin.js'] : dshExternal,
+    alias: {
+      '@deepseek-ai/dsh-plugin-manager/registry': fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-plugin-manager/registry')),
+    },
     banner: esmRequireBanner,
     logLevel: 'info',
   })

@@ -30,15 +30,20 @@ export function PluginDowngradePanel({
 }) {
   const id = useId()
   const downgrading = state.phase === 'downgrading'
-  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(downgrading)
+  const pending = state.phase === 'unknown' && Boolean(state.pending)
+  const busy = downgrading || pending
+  const unknownHint = state.pending?.failedInstall ? 'downgrade.restorePending'
+    : pending ? 'downgrade.pending'
+    : state.installed ? 'downgrade.verifyActivation' : 'downgrade.unknown'
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(busy)
   const close = () => {
-    if (!downgrading) {
+    if (!busy) {
       downgrader.close()
       onClose()
     }
   }
   const handleModalClose = () => {
-    if (downgrading) {
+    if (busy) {
       notifyBlockedClose()
       return
     }
@@ -59,7 +64,7 @@ export function PluginDowngradePanel({
             <span>{t('downgrade.title')}</span>
             <h3>{state.packageName}</h3>
           </div>
-          <button type="button" className="dsh_market_directClose" disabled={downgrading} aria-label={t('direct.close')} onClick={close}>
+          <button type="button" className="dsh_market_directClose" disabled={busy} aria-label={t('direct.close')} onClick={close}>
             <IconCloseOutlineRegular size={16} />
           </button>
         </div>
@@ -166,7 +171,7 @@ export function PluginDowngradePanel({
           )}
 
           {downgrading && <p role="status" aria-busy="true">{t(`downgrade.${state.step ?? 'checking'}`)}</p>}
-          {state.phase === 'unknown' && <p role="alert">{t('downgrade.unknown')} {state.message}</p>}
+          {state.phase === 'unknown' && <p role="alert">{t(unknownHint)} {state.message}</p>}
           {state.phase === 'error' && <p role="alert">{t('downgrade.failed', { reason: state.message })}</p>}
           {state.phase === 'done' && result && (
             <>
@@ -203,22 +208,41 @@ export function PluginDowngradePanel({
           )}
           {guardHintVisible && (
             <p className="dsh_market_modalGuardHint" role="status">
-              {t(onBackground ? 'modal.busyGuardBackground' : 'modal.busyGuard')}
+              {t(pending ? 'downgrade.guard' : onBackground ? 'modal.busyGuardBackground' : 'modal.busyGuard')}
             </p>
           )}
         </div>
 
         <div className="dsh_market_updateActions">
           <div className="dsh_market_updatePrimaryActions">
-            <MarketButton size="md" intent="secondary" disabled={downgrading} onClick={close}>
-              {t('direct.close')}
-            </MarketButton>
+            {pending ? (
+              <MarketButton size="md" intent="secondary" onClick={() => {
+                downgrader.close({ discardPending: true })
+                onClose()
+              }}>
+                {t('downgrade.discard')}
+              </MarketButton>
+            ) : (
+              <MarketButton size="md" intent="secondary" disabled={downgrading} onClick={close}>
+                {t('direct.close')}
+              </MarketButton>
+            )}
+            {pending && onBackground && (
+              <MarketButton size="md" intent="secondary" onClick={onBackground}>
+                {t('downgrade.later')}
+              </MarketButton>
+            )}
             {downgrading && onBackground && (
               <MarketButton size="md" intent="primary" onClick={onBackground}>
                 {t('task.runInBackground')}
               </MarketButton>
             )}
-            {!downgrading && state.phase !== 'loading' && state.packageName !== '' && (
+            {pending && (
+              <MarketButton size="md" intent="primary" onClick={() => { void downgrader.recover() }}>
+                {t('direct.recover')}
+              </MarketButton>
+            )}
+            {!busy && state.phase !== 'loading' && state.packageName !== '' && (
               <MarketButton
                 size="md"
                 intent="secondary"

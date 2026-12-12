@@ -30,6 +30,7 @@ export interface DowngradeHost {
     registry?: Registry
     expected?: { readonly name: string; readonly version: string }
   }): Promise<Reply<ChangeResult>>
+  waitForInstall?(requestId: PluginInstallRequestId): Promise<Reply<ChangeResult | null>>
   setBundleEnabled?(name: string, enabled: boolean): Promise<Reply<{ readonly application: string }>>
 }
 
@@ -46,7 +47,18 @@ export interface DowngradeChoice {
   readonly selectable: boolean
 }
 
+interface PendingInstall {
+  readonly packageName: string
+  readonly to: string
+  readonly requestId: PluginInstallRequestId
+  readonly from: string
+  readonly wasEnabled: boolean
+  readonly removedFirst: boolean
+  readonly failedInstall?: ChangeResult
+}
+
 export interface DowngradeState {
+  readonly pending?: PendingInstall
   readonly phase: 'idle' | 'loading' | 'ready' | 'downgrading' | 'done' | 'error' | 'unknown'
   readonly packageName: string
   readonly installed: string
@@ -65,6 +77,7 @@ export interface DowngradeState {
 
 const IDLE_DOWNGRADE_STATE: Omit<DowngradeState, 'revision'> = {
   phase: 'idle',
+  pending: undefined,
   packageName: '',
   installed: '',
   registry: '',
@@ -141,6 +154,71 @@ export function createPluginDowngrader(
     for (const listener of listeners) listener()
   }
 
+  const finishInstall = async (api: DowngradeHost, pending: PendingInstall, outcome: ChangeResult): Promise<void> => {
+    const { packageName, from, to, wasEnabled, removedFirst, failedInstall } = pending
+    const result = failedInstall ?? outcome
+    let restore = failedInstall ? outcome : undefined
+    if (!failedInstall && removedFirst && (result.application === 'failed' || result.application === 'cancelled')) {
+      const requestId = createInstallRequestId() as PluginInstallRequestId
+      const restoring = { ...pending, requestId, failedInstall: result }
+      set({ step: 'restoring', pending: restoring })
+      if (result.stage === 'enable') await api.removeBundle(packageName).catch(() => undefined)
+      try {
+        const reply = await api.installBundle(`${packageName}@${from}`, {
+          requestId,
+          saveExact: true,
+          enabled: wasEnabled,
+          expected: { name: packageName, version: from },
+        })
+        if (!reply.ok) throw new Error(reply.error.message)
+        restore = reply.value
+      } catch (error) {
+        set({ message: errorMessage(error) })
+        return recoverInstall(restoring)
+      }
+    }
+    set({
+      phase: 'done',
+      step: undefined,
+      pending: undefined,
+      message: '',
+      result: { from, to, step: 'install', result, ...(restore ? { restore } : {}) },
+      revision: state.revision + 1,
+    })
+  }
+
+  const recoverInstall = async (pending: PendingInstall) => {
+    set({ phase: 'downgrading', step: 'checking', pending })
+    try {
+      const api = host()
+      if (!api) throw new Error('The official plugin manager is unavailable.')
+      const reply = await api.waitForInstall?.(pending.requestId)
+      if (reply && !reply.ok) throw new Error(reply.error.message)
+      if (reply?.value) return await finishInstall(api, pending, reply.value)
+
+      // Only an explicit null rules out a running request. A missing API permits inspection only.
+      const listed = await api.listBundles()
+      if (!listed.ok) throw new Error(listed.error.message)
+      const current = listed.value.find(item => item.name === pending.packageName && item.installed)
+      if (reply?.value !== null || !pending.removedFirst || current) {
+        set({
+          phase: 'unknown', step: undefined, pending: undefined,
+          installed: current?.version ?? '', message: current ? '' : state.message, revision: state.revision + 1,
+        })
+        return
+      }
+      await finishInstall(api, pending, {
+        changed: false,
+        application: 'failed',
+        stage: 'install',
+        target: `${pending.packageName}@${pending.failedInstall ? pending.from : pending.to}`,
+        error: { code: 'operation-error', diagnostic: state.message },
+      })
+    } catch (error) {
+      set({ phase: 'unknown', step: undefined, message: errorMessage(error), revision: state.revision + 1 })
+    }
+  }
+
   return {
     getSnapshot: () => state,
     subscribe: (listener: () => void) => {
@@ -148,7 +226,7 @@ export function createPluginDowngrader(
       return () => { listeners.delete(listener) }
     },
     async open(packageName: string, options?: { readonly self?: boolean }) {
-      if (state.phase === 'downgrading') return
+      if (state.phase === 'downgrading' || state.pending) return
       activeLookup?.abort()
       const controller = typeof AbortController === 'function' ? new AbortController() : undefined
       activeLookup = controller
@@ -231,7 +309,7 @@ export function createPluginDowngrader(
         }
         const wasEnabled = bundle.enabled !== false
 
-        set({ step: 'removing' })
+        set({ step: 'removing', installed: '' })
         const removeReply = await api.removeBundle(packageName)
         if (!removeReply.ok) {
           const selectionRestore = await restoreSelectionIfDropped(api, packageName, wasEnabled)
@@ -269,97 +347,23 @@ export function createPluginDowngrader(
 
         set({ step: 'installing' })
         const requestId = createInstallRequestId() as PluginInstallRequestId
-        const installReply = await api.installBundle(`${packageName}@${choice.version}`, {
-          saveExact: true,
-          enabled: wasEnabled,
-          expected: { name: packageName, version: choice.version },
-          ...(registry !== '' ? { registry } : {}),
-          requestId,
-        })
-        if (!installReply.ok) {
-          set({
-            phase: 'unknown',
-            step: undefined,
-            message: installReply.error.message,
-            revision: state.revision + 1,
+        const pending = { requestId, packageName, from, to: choice.version, wasEnabled, removedFirst }
+        let result: ChangeResult
+        try {
+          const reply = await api.installBundle(`${packageName}@${choice.version}`, {
+            saveExact: true,
+            enabled: wasEnabled,
+            expected: { name: packageName, version: choice.version },
+            ...(registry !== '' ? { registry } : {}),
+            requestId,
           })
-          return
+          if (!reply.ok) throw new Error(reply.error.message)
+          result = reply.value
+        } catch (error) {
+          set({ message: errorMessage(error) })
+          return await recoverInstall(pending)
         }
-
-        const app = installReply.value.application
-        if (app !== 'failed' && app !== 'cancelled') {
-          set({
-            phase: 'done',
-            step: undefined,
-            result: {
-              from,
-              to: choice.version,
-              step: 'install',
-              result: installReply.value,
-            },
-            revision: state.revision + 1,
-          })
-          return
-        }
-
-        if (removedFirst) {
-          set({ step: 'restoring' })
-          if (installReply.value.stage === 'enable') {
-            await api.removeBundle(packageName).catch(() => undefined)
-          }
-          const restoreSpec = `${packageName}@${from}`
-          let restore: ChangeResult
-          try {
-            const restoreReply = await api.installBundle(restoreSpec, {
-              saveExact: true,
-              enabled: wasEnabled,
-              expected: { name: packageName, version: from },
-              ...(registry !== '' ? { registry } : {}),
-            })
-            restore = restoreReply.ok
-              ? restoreReply.value
-              : {
-                  changed: false,
-                  application: 'failed',
-                  stage: 'install',
-                  target: restoreSpec,
-                  error: { code: 'operation-error', diagnostic: restoreReply.error.message },
-                }
-          } catch (restoreError) {
-            restore = {
-              changed: false,
-              application: 'failed',
-              stage: 'install',
-              target: restoreSpec,
-              error: { code: 'operation-error', diagnostic: errorMessage(restoreError) },
-            }
-          }
-          set({
-            phase: 'done',
-            step: undefined,
-            result: {
-              from,
-              to: choice.version,
-              step: 'install',
-              result: installReply.value,
-              restore,
-            },
-            revision: state.revision + 1,
-          })
-          return
-        }
-
-        set({
-          phase: 'done',
-          step: undefined,
-          result: {
-            from,
-            to: choice.version,
-            step: 'install',
-            result: installReply.value,
-          },
-          revision: state.revision + 1,
-        })
+        await finishInstall(api, pending, result)
       } catch (error) {
         set({
           phase: 'unknown',
@@ -369,8 +373,11 @@ export function createPluginDowngrader(
         })
       }
     },
-    close() {
-      if (state.phase === 'downgrading') return
+    async recover() {
+      if (state.phase === 'unknown' && state.pending) await recoverInstall(state.pending)
+    },
+    close(options?: { readonly discardPending: true }) {
+      if (state.phase === 'downgrading' || (state.pending && !options?.discardPending)) return
       activeLookup?.abort()
       activeLookup = undefined
       generation += 1

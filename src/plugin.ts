@@ -476,9 +476,6 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     request => deleteInstalledSkillOnHost(request, profile.home ? { dshHome: profile.home } : {}),
     (packageName, signal) => listRecentNpmVersionsOnHost({
       packageName,
-      profile: profile.name,
-      profileDir: profile.dir,
-      home: profile.home,
       ...(dshVersion !== '' ? { dshVersion } : {}),
       pluginManager: () => safeGet<HostPluginManagerVersionsFace>('pluginManager'),
       signal,

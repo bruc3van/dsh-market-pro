@@ -214,6 +214,11 @@ test('narrow containers stack search above full-width selectors and drop desktop
   assert.match(coarseBlock[1]!, /\.dsh_market_updateSplit\s+button\.dsh_market_updateMoreTrigger\s*\{\s*min-width:\s*32px;\s*\}/)
 })
 
+test('secondary update buttons share a single separator without host inset outlines', () => {
+  assert.match(cssText, /\.dsh_market_updateSplitSecondary button\.dsh_market_button\s*\{[^}]*box-shadow:\s*none;[^}]*border:\s*0\.5px solid var\(--dsw-alias-border-l3\);/)
+  assert.match(cssText, /\.dsh_market_updateSplitSecondary > button\.dsh_market_button:first-child\s*\{\s*border-right:\s*none;/)
+})
+
 test('one overlapping client module cannot remove another module copy\'s stylesheet', async () => {
   type FakeTag = { id: string; textContent: string; setAttribute: (name: string, value: string) => void; remove: () => void }
   const tags = new Map<string, FakeTag>()

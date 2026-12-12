@@ -233,6 +233,7 @@ export interface InstallFeaturedSkillRequest {
 
 /** Structured outcome of installing one curated Agent Skill on the Host. */
 export interface InstallFeaturedSkillResult {
+  readonly backupPath?: string
   readonly ok: boolean
   readonly id: string
   readonly name: string
@@ -1149,6 +1150,7 @@ export const installFeaturedSkillRequestSchema = z.object({
 }).readonly()
 
 export const installFeaturedSkillResultSchema = z.object({
+  backupPath: z.string().optional(),
   ok: z.boolean(),
   id: z.string(),
   name: z.string(),

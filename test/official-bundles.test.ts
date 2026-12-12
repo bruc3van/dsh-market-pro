@@ -154,9 +154,13 @@ test('createOfficialBundlesController loads, toggles, installs on-demand, update
 
   // Update outdated on-demand bundle removes first, then delegates to onInstallOnDemand.
   const claude = controller.getSnapshot().bundles.find(b => b.name === '@deepseek-ai/dsh-subagent-claude-code')!
-  await controller.update(claude, (bundle, enabled) => {
+  const updating = controller.update(claude, (bundle, enabled) => {
+    assert.ok(controller.getSnapshot().busy.includes(bundle.name))
     onDemandCalls.push({ name: bundle.name, enabled })
   })
+  assert.ok(controller.getSnapshot().busy.includes(claude.name))
+  await updating
+  assert.deepEqual(controller.getSnapshot().busy, [])
   assert.equal(calls.includes('remove:@deepseek-ai/dsh-subagent-claude-code'), true)
   assert.deepEqual(onDemandCalls[1], { name: '@deepseek-ai/dsh-subagent-claude-code', enabled: true })
 
