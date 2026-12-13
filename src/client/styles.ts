@@ -93,6 +93,11 @@ export const cssText = `
 }
 .dsh_market_installDiagnostic { margin-top: 10px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
 .dsh_market_installDiagnostic summary { cursor: pointer; width: fit-content; }
+.dsh_market_releaseNotes {
+  max-height: 140px; overflow: auto; padding: 8px 10px;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1);
+}
 .dsh_market_directMessage {
   margin: 8px 0 0; padding: 10px 12px; max-height: 200px; overflow: auto; white-space: pre-wrap;
   border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1);
@@ -3340,7 +3345,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 }
 .dsh_market_bgTaskChipGroup {
   display: inline-flex; align-items: center; max-width: 100%;
-  border-radius: var(--dsw-radius-pill);
+  border-radius: 999px; corner-shape: round;
   border: 0.5px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-soft);
@@ -3372,7 +3377,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .dsh_market_bgTaskDot {
-  flex: none; width: 7px; height: 7px; border-radius: var(--dsw-radius-pill);
+  flex: none; width: 7px; height: 7px; border-radius: 50%; corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
 }
 .dsh_market_bgTaskChipGroup[data-tone="done"] .dsh_market_bgTaskDot {
@@ -3431,7 +3436,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 }
 .dsh_market_toastIcon {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
-  width: 26px; height: 26px; margin-top: 1px; border-radius: var(--dsw-radius-pill);
+  width: 26px; height: 26px; margin-top: 1px; border-radius: 50%; corner-shape: round;
   color: var(--dsw-alias-state-business-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
 }
@@ -3463,7 +3468,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   display: flex; align-items: center; gap: 8px; margin-top: 4px;
 }
 .dsh_market_toastActionBtn {
-  padding: 2px 9px; border: 0; border-radius: var(--dsw-radius-pill);
+  padding: 2px 9px; border: 0; border-radius: 999px; corner-shape: round;
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent);
   color: var(--dsw-alias-link); font: inherit; font-size: 12px; line-height: 18px; font-weight: 500;
   cursor: pointer;

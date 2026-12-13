@@ -1,0 +1,122 @@
+import type { MarketCatalog, MarketInstalledResult, PluginReleaseNotesReader, PluginReleaseNotesResult } from './contract.ts'
+import { parseGitHubInstallSpec, parseGitHubRepoSlug } from './installInfo.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, shortName } from './ownedMatch.ts'
+import { isSafeVersion, PACKAGE_NAME, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN } from './shapes.ts'
+
+const SELF_REPOSITORY = 'bruc3van/dsh-market-pro'
+const RATE_LIMIT_FALLBACK_MS = 60_000
+
+type ReleaseTarget = { repository: string; directory: string; packageName: string; version: string }
+type CacheableNotes = Extract<PluginReleaseNotesResult, { status: 'ready' | 'missing' }>
+
+async function readPluginReleaseNotes(apiBase: URL, target: ReleaseTarget, signal: AbortSignal): Promise<PluginReleaseNotesResult> {
+  const { repository, directory, packageName, version } = target
+  const releaseVersion = version.replace(/^v(?=\d)/i, '')
+  const tags = new Set([
+    ...(directory === '' ? [] : [`${packageName}@${releaseVersion}`, `${shortName(packageName)}@${releaseVersion}`]),
+    `v${releaseVersion}`, releaseVersion,
+  ])
+  const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)])
+  for (const tag of tags) {
+    const encodedTag = encodeURIComponent(tag)
+    const response = await fetch(new URL(`repos/${repository}/releases/tags/${encodedTag}`, apiBase), {
+      headers: { Accept: 'application/vnd.github.text+json' },
+      signal: requestSignal,
+    })
+    if (response.status === 404) {
+      await response.body?.cancel()
+      continue
+    }
+    if (response.status === 403 || response.status === 429) {
+      const remaining = response.headers.get('x-ratelimit-remaining')
+      const retryAfter = Number(response.headers.get('retry-after'))
+      const resetAt = Number(response.headers.get('x-ratelimit-reset')) * 1_000
+      const now = Date.now()
+      const rateLimited = response.status === 429 || remaining === '0' || retryAfter > 0 ||
+        /rate limit/i.test(await response.text())
+      if (rateLimited) {
+        await response.body?.cancel().catch(() => undefined)
+        return {
+          status: 'rate-limited',
+          retryAt: Math.max(
+            retryAfter > 0 ? now + retryAfter * 1_000 : 0,
+            remaining === '0' && resetAt > now ? resetAt : 0,
+            now + (retryAfter > 0 || (remaining === '0' && resetAt > now) ? 0 : RATE_LIMIT_FALLBACK_MS),
+          ),
+        }
+      }
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error(`GitHub returned ${response.status}`)
+    }
+    const release = await response.json() as { body_text?: unknown; body?: unknown; html_url?: unknown }
+    const text = [release.body_text, release.body].find(value => typeof value === 'string' && value.trim() !== '')
+    const url = typeof release.html_url === 'string' && release.html_url.startsWith('https://github.com/')
+      ? release.html_url
+      : `https://github.com/${repository}/releases/tag/${encodedTag}`
+    return { status: 'ready', text: typeof text === 'string' ? text.trim().slice(0, 32_000) : '', url }
+  }
+  return { status: 'missing' }
+}
+
+function resolveReleaseTarget(
+  packages: MarketInstalledResult['packages'],
+  catalog: MarketCatalog | null,
+  packageName: string,
+): Omit<ReleaseTarget, 'version'> | undefined {
+  const plugin = packages.find(item => item.packageName === packageName && item.error === '')
+  if (plugin === undefined) return undefined
+  const declared = plugin.repository.toLowerCase()
+  const directory = plugin.repositoryDirectory ?? ''
+  if (packageName === PACKAGE_NAME && (declared === '' || declared === SELF_REPOSITORY)) {
+    return { packageName, repository: SELF_REPOSITORY, directory: '' }
+  }
+
+  const items = allCatalogPlugins(catalog)
+  if (declared !== '') {
+    const published = items.some(item => item.fullName.toLowerCase() === declared && parseGitHubRepoSlug(item.url).toLowerCase() === declared)
+    return published ? { packageName, repository: declared, directory } : undefined
+  }
+
+  const matched = catalogIndexForInstalled(packages, items).get(packageName)
+  const repository = matched === undefined ? '' : parseGitHubRepoSlug(matched.url).toLowerCase()
+  if (matched === undefined || repository === '' || repository !== matched.fullName.toLowerCase()) return undefined
+  const paths = new Set(matched.installInfo?.targets.flatMap(target => {
+    const locator = parseGitHubInstallSpec(target.install)
+    return locator?.repository.toLowerCase() === repository ? [locator.directory] : []
+  }))
+  return { packageName, repository, directory: directory || (paths.size === 1 ? [...paths][0]! : '') }
+}
+
+export function createPluginReleaseNotesReader(options: {
+  listInstalled: () => Promise<MarketInstalledResult>
+  publicCatalog: () => MarketCatalog | null
+  disposeSignal: AbortSignal
+  apiBase: URL
+}): PluginReleaseNotesReader {
+  const cached = new Map<string, CacheableNotes>()
+  let retryAt = 0
+  return async ({ packageName, version }, callerSignal) => {
+    if (!PACKAGE_NAME_PATTERN.test(packageName) || !isSafeVersion(version)) return { status: 'unavailable' }
+    const signal = AbortSignal.any([callerSignal, options.disposeSignal])
+    signal.throwIfAborted()
+    const installed = await options.listInstalled()
+    signal.throwIfAborted()
+    const target = resolveReleaseTarget(installed.packages, options.publicCatalog(), packageName)
+    if (target === undefined || !REPOSITORY_SLUG_PATTERN.test(target.repository)) return { status: 'unavailable' }
+
+    const key = JSON.stringify([target.repository, target.directory, packageName, version])
+    const previous = cached.get(key)
+    if (previous !== undefined) return previous
+    if (Date.now() < retryAt) return { status: 'rate-limited', retryAt }
+    const notes = await readPluginReleaseNotes(options.apiBase, { ...target, version }, signal)
+    signal.throwIfAborted()
+    if (notes.status === 'rate-limited') retryAt = Math.max(notes.retryAt, retryAt)
+    if (notes.status === 'ready' || notes.status === 'missing') {
+      if (cached.size >= 128) cached.delete(cached.keys().next().value!)
+      cached.set(key, notes)
+    }
+    return notes
+  }
+}

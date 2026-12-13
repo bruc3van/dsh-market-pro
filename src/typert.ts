@@ -31,6 +31,11 @@ export const TYPERT_MANIFEST: TypertContribution = {
           },
           {
             kind: 'method',
+            name: 'getPluginReleaseNotes',
+            signature: 'getPluginReleaseNotes(request: PluginReleaseNotesRequest, signal: AbortSignal): Promise<PluginReleaseNotesResult>',
+          },
+          {
+            kind: 'method',
             name: 'listSkills',
             signature: 'listSkills(sessionId: string, signal: AbortSignal): Promise<MarketSkillsResult>',
           },

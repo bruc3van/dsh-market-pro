@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { IconCloseOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { MarketInstalledPackage, PluginReleaseNotesReader } from '../contract.ts'
 import { PACKAGE_NAME } from '../shapes.ts'
 import type { MarketLocale } from './copy.ts'
 import { blocksHotUpdates } from '../pluginUpdateRecovery.ts'
 import { MarketButton } from './MarketButton.tsx'
+import { pluginReleaseNotesKey, PluginReleaseNotes } from './PluginReleaseNotes.tsx'
 import { useBusyModalGuard } from './modalGuard.ts'
 import { shortName } from './owned.ts'
 import { isBundleInUse, orderBatchTargets, type AvailableUpdate, type BatchItemStatus, type BatchUpdateItem, type PluginUpdater, type UpdateState } from './pluginUpdates.ts'
@@ -46,10 +48,12 @@ function restoreText(t: MarketLocale, restore: BatchUpdateItem['restoreApplicati
 }
 
 /** Three-stage sequential batch updater: confirm list -> run with skip-on-failure -> summary. */
-export function BatchUpdatePanel({ open, state, updater, includePrerelease = false, busy = false, t, onClose, onBackground }: {
+export function BatchUpdatePanel({ open, state, updater, packages, getPluginReleaseNotes, includePrerelease = false, busy = false, t, onClose, onBackground }: {
   open: boolean
   state: UpdateState
   updater: PluginUpdater
+  packages: readonly MarketInstalledPackage[]
+  getPluginReleaseNotes?: PluginReleaseNotesReader | undefined
   includePrerelease?: boolean
   busy?: boolean
   t: MarketLocale
@@ -57,6 +61,7 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
   onBackground?: () => void
 }): ReactElement {
   const { batch } = state
+  const packagesByName = useMemo(() => new Map(packages.map(pkg => [pkg.packageName, pkg])), [packages])
   const candidates = useMemo(
     () => orderBatchTargets(Object.values(state.availableDetails), PACKAGE_NAME),
     [state.availableDetails],
@@ -263,6 +268,8 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
                   const hasDiagnostic = isFailedStatus(item.status) && (item.message || item.result)
                   const restore = restoreText(t, item.restoreApplication)
                   const selection = selectionText(t, item)
+                  const plugin = isSuccessStatus(item.status) ? packagesByName.get(item.packageName) : undefined
+                  const version = item.result?.to || item.to
                   return (
                     <li key={item.packageName}>
                       <div className="dsh_market_batchRowHead">
@@ -280,6 +287,9 @@ export function BatchUpdatePanel({ open, state, updater, includePrerelease = fal
                         {restore !== '' && ` · ${restore}`}
                       </small>
                       {selection !== '' && <small>{selection}</small>}
+                      {open && plugin && getPluginReleaseNotes && (
+                        <PluginReleaseNotes key={pluginReleaseNotesKey(plugin, version)} plugin={plugin} version={version} read={getPluginReleaseNotes} t={t} />
+                      )}
                       {pending.length > 0 && <>
                         <small role="alert">{t('update.buildWarning', { names: pending.join(', ') })}</small>
                         <MarketButton intent="secondary" disabled={busy} onClick={() => { void updater.startBatch([], PACKAGE_NAME, item) }}>

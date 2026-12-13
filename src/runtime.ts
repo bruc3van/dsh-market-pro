@@ -22,6 +22,9 @@ import type {
   MarketEnvironment,
   MarketInstalledResult,
   MarketSkillsResult,
+  PluginReleaseNotesReader,
+  PluginReleaseNotesRequest,
+  PluginReleaseNotesResult,
   RecentNpmVersionsResult,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
@@ -55,6 +58,7 @@ export class SafeMarketRuntime extends TypertRemoteService {
     private readonly installSkill?: (request: InstallFeaturedSkillRequest, signal: AbortSignal) => Promise<InstallFeaturedSkillResult>,
     private readonly deleteSkill?: (request: DeleteInstalledSkillRequest) => Promise<DeleteInstalledSkillResult>,
     private readonly readRecentNpmVersions?: (packageName: string, signal: AbortSignal) => Promise<RecentNpmVersionsResult>,
+    private readonly readReleaseNotes?: PluginReleaseNotesReader,
   ) {
     super(ctx, 'dshMarketPro')
   }
@@ -112,6 +116,12 @@ export class SafeMarketRuntime extends TypertRemoteService {
       throw new Error('DSH Market Pro is disabled in Settings')
     }
     return await this.catalog.read(force, signal)
+  }
+
+  @Remote
+  async getPluginReleaseNotes(request: PluginReleaseNotesRequest, signal: AbortSignal): Promise<PluginReleaseNotesResult> {
+    if (!this.readSettings().enabled || this.readReleaseNotes === undefined) return { status: 'unavailable' }
+    return await this.readReleaseNotes(request, signal)
   }
 
   /**

@@ -216,6 +216,7 @@ test('built market boots, upgrades its catalog cache, and persists settings and 
     assert.equal(installed.packages.length, 1)
     assert.equal(installed.packages[0].packageName, 'test-user-bundle')
     assert.equal(installed.packages[0].entries[0].phase, 'active')
+    assert.deepEqual(await market.getPluginReleaseNotes({ packageName: 'test-user-bundle', version: '2.0.0' }, catalogSignal), { status: 'unavailable' })
     assert.equal(first.get('marketTestDemo'), true)
     const disabled = await market.setInstalledEnabled({ packageName: 'test-user-bundle', enabled: false })
     assert.equal(disabled.error, '')

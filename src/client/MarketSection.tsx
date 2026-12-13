@@ -15,6 +15,7 @@ import type { DirectoryBrowserController } from './directoryBrowser.ts'
 import { DirectoryBrowserPanel } from './DirectoryBrowserPanel.tsx'
 import type { PluginUpdater } from './pluginUpdates.ts'
 import { PluginUpdatePanel } from './PluginUpdatePanel.tsx'
+import { pluginReleaseNotesKey, PluginReleaseNotesTooltip } from './PluginReleaseNotes.tsx'
 import type { PluginDowngrader } from './pluginDowngrade.ts'
 import { PluginDowngradePanel } from './PluginDowngradePanel.tsx'
 import { BatchUpdatePanel } from './BatchUpdatePanel.tsx'
@@ -62,6 +63,7 @@ import type {
   MarketInstalledResult,
   MarketPlugin,
   MarketSkillsResult,
+  PluginReleaseNotesReader,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   TelemetryEcosystemLinkKind,
@@ -168,6 +170,7 @@ export interface MarketSectionInjected {
   loadCatalog: (force: boolean) => Promise<{ catalog: MarketCatalog | null; stale: boolean; error: string }>
   /** Synchronously read the last cached catalog in this client, if any. */
   peekCatalog?: () => { catalog: MarketCatalog | null; stale: boolean; error: string } | null
+  getPluginReleaseNotes?: PluginReleaseNotesReader
   /** Read the skills this deployment resolves. */
   listSkills: () => Promise<MarketSkillsResult>
   skillsSession: SkillsSessionSource
@@ -746,7 +749,7 @@ function WeeklyDownloadsBadge({ downloads, mirror, t }: {
  * stays one grid and the eye does not have to re-learn the layout when the
  * filter changes.
  */
-function InstalledCard({ t, english, item, matched, reason, installed, snapshot, card, installBusy, readiness, onReview, onShare, onCheckUpdate, onOpenDowngrade, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates }: {
+function InstalledCard({ t, english, item, matched, reason, installed, snapshot, card, installBusy, readiness, onReview, onShare, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates }: {
   t: MarketLocale
   english: boolean
   item: MarketInstalledPackage
@@ -759,6 +762,7 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
   readiness: WorkspaceReadiness
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
   onShare?: (plugin: SingleSharePlugin) => void
+  getPluginReleaseNotes?: PluginReleaseNotesReader
   onCheckUpdate?: (packageName: string) => void
   onOpenDowngrade?: (packageName: string, self: boolean) => void
   availableVersion?: string
@@ -928,14 +932,20 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
                   ...(canShowDowngrade ? [{ id: 'downgrade', label: t('downgrade.menuItem') }] : []),
                 ]
                 const primaryIntent = availableVersion ? 'primary' : 'secondary'
+                const updateButton = (
+                  <MarketButton intent={primaryIntent}
+                    disabled={anyBusy || installBusy || item.error !== ''}
+                    onClick={() => { setUpdateMenuOpen(false); onCheckUpdate(item.packageName) }}>
+                    {availableVersion ? t('update.to', { version: availableVersion }) : t('update.check')}
+                  </MarketButton>
+                )
+                const updateAction = getPluginReleaseNotes && availableVersion
+                  ? <PluginReleaseNotesTooltip key={pluginReleaseNotesKey(item, availableVersion)} plugin={item} version={availableVersion} read={getPluginReleaseNotes} t={t} anchor={updateButton} />
+                  : updateButton
                 return menuItems.length > 0
                   ? (
                     <div className={availableVersion ? 'dsh_market_updateSplit' : 'dsh_market_updateSplit dsh_market_updateSplitSecondary'}>
-                      <MarketButton intent={primaryIntent}
-                        disabled={anyBusy || installBusy || item.error !== ''}
-                        onClick={() => { setUpdateMenuOpen(false); onCheckUpdate(item.packageName) }}>
-                        {availableVersion ? t('update.to', { version: availableVersion }) : t('update.check')}
-                      </MarketButton>
+                      {updateAction}
                       <Menu
                         open={updateMenuOpen && !anyBusy && !installBusy && item.error === ''}
                         onClose={() => setUpdateMenuOpen(false)}
@@ -969,13 +979,7 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
                       />
                     </div>
                     )
-                  : (
-                    <MarketButton intent={primaryIntent}
-                      disabled={anyBusy || installBusy || item.error !== ''}
-                      onClick={() => onCheckUpdate(item.packageName)}>
-                      {availableVersion ? t('update.to', { version: availableVersion }) : t('update.check')}
-                    </MarketButton>
-                    )
+                  : updateAction
               })()}
               <MarketButton
                 intent="secondary"
@@ -1150,7 +1154,7 @@ function MarketLoadingState({ t, mode, installedCount = 0, onViewInstalled }: {
 }
 
 /** The installed set as a card grid, with its own status lines above it. */
-function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, onReview, onSharePlugin, onCheckUpdate, onOpenDowngrade, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters }: {
+function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, onReview, onSharePlugin, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters }: {
   t: MarketLocale
   installed: ReturnType<typeof useInstalled>
   needle: string
@@ -1166,6 +1170,7 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
   readiness: WorkspaceReadiness
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
   onSharePlugin?: (plugin: SingleSharePlugin) => void
+  getPluginReleaseNotes?: PluginReleaseNotesReader
   onCheckUpdate?: (packageName: string) => void
   onOpenDowngrade?: (packageName: string, self: boolean) => void
   availableUpdates?: Readonly<Record<string, string>>
@@ -1333,6 +1338,7 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
               onReview={onReview}
               onShare={onSharePlugin}
               onCheckUpdate={onCheckUpdate}
+              getPluginReleaseNotes={getPluginReleaseNotes}
               onOpenDowngrade={onOpenDowngrade}
               availableVersion={availableUpdates?.[item.packageName]}
               ignoredRule={ignoredUpdates?.[item.packageName]}
@@ -1588,10 +1594,11 @@ function OfficialExperimentalCards({
 }
 
 /** The Plugins page. */
-function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, onOpenDowngrade, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onCloseShare, onSharePlugin, onShareTelemetry, getShareNickname, notifications, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
+function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, onOpenBatchUpdate, onOpenBatchUninstall, shareOpen, onCloseShare, onSharePlugin, onShareTelemetry, getShareNickname, notifications, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
   setDirectItem: (item: MarketPlugin) => void
   installedRevision: number
   appliedUpdateRevision: number
+  getPluginReleaseNotes?: PluginReleaseNotesReader
   onCheckUpdate?: (packageName: string) => void
   onOpenDowngrade?: (packageName: string, self: boolean) => void
   onOpenBatchUpdate?: () => void
@@ -2247,6 +2254,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             onReview={reviewInstalledPackage}
             onSharePlugin={onSharePlugin}
             onCheckUpdate={onCheckUpdate}
+            getPluginReleaseNotes={getPluginReleaseNotes}
             onOpenDowngrade={onOpenDowngrade}
             availableUpdates={availableUpdates}
             ignoredUpdates={ignoredUpdates}
@@ -2523,7 +2531,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
 
 /** The Marketplace section. */
 export function MarketSection({
-  useScope, updateSettings, retrySettings, loadCatalog, peekCatalog, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
+  useScope, updateSettings, retrySettings, loadCatalog, peekCatalog, getPluginReleaseNotes, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
   listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, pluginUpdater, pluginDowngrader, batchUninstaller, skillInstaller, notifications, focusTask, subscribeTaskFocus, reportShareCard, reportEcosystemClick, getShareNickname, mcp, close, t,
 }: MarketSectionProps): ReactElement {
   const snapshot = useScope(value => value)
@@ -2740,6 +2748,9 @@ export function MarketSection({
   const activeRefresh = page === 'settings' ? undefined : refreshByPage[page]
   const rawSelfUpdate = updateState?.available[PACKAGE_NAME] ?? ''
   const selfUpdateVersion = isSafeVersion(rawSelfUpdate) ? rawSelfUpdate : ''
+  const installedMarket = installedPackages.find(pkg => pkg.packageName === PACKAGE_NAME)
+  const updatePlugin = installedPackages.find(pkg => pkg.packageName === updateState?.packageName)
+  const releaseNotesSource = snapshot.settingsReady && snapshot.value.enabled ? getPluginReleaseNotes : undefined
   // The background probe fills `available` on entry, long before anyone opens
   // the installed filter: surfacing the count in the header is what makes
   // those updates visible without the tab switch. When more than the market
@@ -2971,20 +2982,25 @@ export function MarketSection({
               {`${t('installed.updateAll')} (${String(totalUpdatableCount)})`}
             </MarketButton>
           )}
-          {!showBatchUpdateEntry && selfUpdateVersion !== '' && checkUpdate && (
-            <MarketButton
-              intent="primary"
-              className="dsh_market_selfUpdate"
-              disabled={installBusy}
-              title={`${t('nav')} · ${t('update.to', { version: selfUpdateVersion })}`}
-              onClick={() => checkUpdate(PACKAGE_NAME)}
-              icon={<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 16V4m-5 5 5-5 5 5M5 20h14" />
-              </svg>}
-            >
-              {t('update.to', { version: selfUpdateVersion })}
-            </MarketButton>
-          )}
+          {!showBatchUpdateEntry && selfUpdateVersion !== '' && checkUpdate && (() => {
+            const button = (
+              <MarketButton
+                intent="primary"
+                className="dsh_market_selfUpdate"
+                disabled={installBusy}
+                title={installedMarket && releaseNotesSource ? undefined : `${t('nav')} · ${t('update.to', { version: selfUpdateVersion })}`}
+                onClick={() => checkUpdate(PACKAGE_NAME)}
+                icon={<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 16V4m-5 5 5-5 5 5M5 20h14" />
+                </svg>}
+              >
+                {t('update.to', { version: selfUpdateVersion })}
+              </MarketButton>
+            )
+            return installedMarket && releaseNotesSource
+              ? <PluginReleaseNotesTooltip key={pluginReleaseNotesKey(installedMarket, selfUpdateVersion)} plugin={installedMarket} version={selfUpdateVersion} read={releaseNotesSource} t={t} anchor={button} />
+              : button
+          })()}
           {snapshot.settingsReady && installedPackages.length > 0 && (
             <button
               type="button"
@@ -3179,7 +3195,7 @@ export function MarketSection({
         onInstalled={handleManualInstalled}
         onReview={reviewInstalled} reviewBusy={directReviewBusy} reviewAvailable={snapshot.profile !== null}
         reviewMessage={reviewResult?.status === 'error' || reviewResult?.status === 'needs-workspace' ? reviewResult.message : ''} />}
-      {pluginUpdater && updateState && <PluginUpdatePanel open={updateOpen} state={updateState} updater={pluginUpdater} includePrerelease={snapshot.value.includePrereleaseUpdates}
+      {pluginUpdater && updateState && <PluginUpdatePanel open={updateOpen} state={updateState} updater={pluginUpdater} plugin={updatePlugin} getPluginReleaseNotes={releaseNotesSource} includePrerelease={snapshot.value.includePrereleaseUpdates}
         onOpenDowngrade={openDowngrade ? (pkg => openDowngrade(pkg)) : undefined} t={t}
         onClose={() => setOverlay(current => (current.kind === 'update' ? { kind: 'none' } : current))}
         onBackground={() => {
@@ -3202,7 +3218,7 @@ export function MarketSection({
             notifyBackgrounded(shortName(downgradeState.packageName) || downgradeState.packageName, 'downgrade')
           }
         }} />}
-      {pluginUpdater && updateState && <BatchUpdatePanel open={batchUpdateOpen} state={updateState} updater={pluginUpdater} includePrerelease={snapshot.value.includePrereleaseUpdates} busy={installBusy} t={t}
+      {pluginUpdater && updateState && <BatchUpdatePanel open={batchUpdateOpen} state={updateState} updater={pluginUpdater} packages={installedPackages} getPluginReleaseNotes={releaseNotesSource} includePrerelease={snapshot.value.includePrereleaseUpdates} busy={installBusy} t={t}
         onClose={() => setOverlay(current => (current.kind === 'batch-update' ? { kind: 'none' } : current))}
         onBackground={() => {
           setOverlay(current => (current.kind === 'batch-update' ? { kind: 'none' } : current))
@@ -3367,6 +3383,7 @@ export function MarketSection({
           installedRevision={installedRevision}
           appliedUpdateRevision={appliedUpdateRevision}
           onCheckUpdate={checkUpdate}
+          getPluginReleaseNotes={releaseNotesSource}
           onOpenDowngrade={openDowngrade ? ((pkg, self) => openDowngrade(pkg, self)) : undefined}
           onOpenBatchUpdate={showBatchUpdateEntry ? undefined : openBatchUpdate}
           onOpenBatchUninstall={openBatchUninstall}

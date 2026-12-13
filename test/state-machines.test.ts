@@ -1133,6 +1133,7 @@ test('SettingsView, PluginUpdatePanel, and BatchUpdatePanel handle includePrerel
   await batchUpdater.probe()
   const batchRenderer = createTestRenderer()
   const renderBatch = () => batchRenderer.render(createElement(BatchUpdatePanel, {
+    packages: [],
     open: true,
     state: batchUpdater.getSnapshot(),
     updater: batchUpdater,
@@ -1425,6 +1426,7 @@ test('BatchUpdatePanel retry button uses current availableDetails rather than st
     resetBatch: () => {},
   }
   const tree = createTestRenderer().render(createElement(BatchUpdatePanel, {
+    packages: [],
     open: true,
     state,
     updater: spyUpdater,

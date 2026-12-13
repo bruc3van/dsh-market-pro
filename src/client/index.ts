@@ -31,6 +31,9 @@ import type {
   MarketEnvironment,
   MarketInstalledResult,
   MarketSkillsResult,
+  PluginReleaseNotesReader,
+  PluginReleaseNotesRequest,
+  PluginReleaseNotesResult,
   RecentNpmVersionsResult,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
@@ -135,6 +138,7 @@ function createMarketStore<T>(initial: T): {
 /** The mounted dshMarketPro namespace service's callable face. */
 interface SafeMarketFace {
   getCatalog(force: boolean, signal?: AbortSignal): Promise<{ ok: true; value: MarketCatalogResult } | { ok: false; error: { code: string; message: string } }>
+  getPluginReleaseNotes?(request: PluginReleaseNotesRequest, signal: AbortSignal): Promise<{ ok: true; value: PluginReleaseNotesResult } | { ok: false; error: { code: string; message: string } }>
   listSkills(sessionId: string, signal?: AbortSignal): Promise<{ ok: true; value: MarketSkillsResult } | { ok: false; error: { code: string; message: string } }>
   describe(): Promise<{ ok: true; value: MarketEnvironment } | { ok: false; error: { code: string; message: string } }>
   getSettings(): Promise<{ ok: true; value: SafeMarketSettings } | { ok: false; error: { code: string; message: string } }>
@@ -291,6 +295,12 @@ export function apply(ctx: ClientContext): void {
   const catalogCache = createClientCatalogCache(fetchCatalog)
   const loadCatalog = (force: boolean): Promise<MarketCatalogResult> => catalogCache.load(force)
   const peekCatalog = (): MarketCatalogResult | null => catalogCache.peek()
+  const getPluginReleaseNotes: PluginReleaseNotesReader = async (request, signal) => {
+    const result = await market?.getPluginReleaseNotes?.(request, signal)
+    if (result === undefined) return { status: 'unavailable' }
+    if (!result.ok) throw new Error(result.error.message)
+    return result.value
+  }
 
   const loadSettings = async (): Promise<void> => {
     const remote = market
@@ -1232,6 +1242,7 @@ export function apply(ctx: ClientContext): void {
     subscribeTaskFocus,
     loadCatalog,
     peekCatalog,
+    getPluginReleaseNotes,
     ...globalSkills,
     installFeaturedSkill,
     deleteInstalledSkill,

@@ -4,13 +4,22 @@
  * Host AI discovery tool (`aiSearch.ts`) so both surfaces agree on installed
  * state with zero drift.
  */
-import type { MarketInstalledPackage, MarketPlugin } from './contract.ts'
+import type { MarketCatalog, MarketInstalledPackage, MarketPlugin } from './contract.ts'
 import {
   normalizeRepoDirectory,
   packageNameFromInstallSpec,
   parseGitHubInstallSpec,
   type InstallInfo,
 } from './installInfo.ts'
+
+export function allCatalogPlugins(catalog: MarketCatalog | null): readonly MarketPlugin[] {
+  if (catalog === null) return []
+  return [
+    ...catalog.items,
+    ...(catalog.featured?.entries.map(entry => entry.item) ?? []),
+    ...(catalog.subscription?.entries.map(entry => entry.item) ?? []),
+  ]
+}
 
 /** `@scope/name` → `name`; a bare name stays itself. */
 export function shortName(packageName: string): string {

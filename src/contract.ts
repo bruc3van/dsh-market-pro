@@ -15,7 +15,7 @@ import { isInstallSpec, MAX_REPO_DIRECTORY_LENGTH, normalizeRepoDirectory, type 
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
 // The dependency-free shapes live in their own module so `./index.ts` and
 // `./catalog.ts` can reach them without evaluating every codec below.
-import { isMarketIcon, isSafeBranchName, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN, TELEMETRY_ERROR_DETAIL_PATTERN } from './shapes.ts'
+import { isMarketIcon, isSafeBranchName, isSafeVersion, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN, TELEMETRY_ERROR_DETAIL_PATTERN } from './shapes.ts'
 export { TELEMETRY_ERROR_DETAIL_PATTERN }
 import { SERVER_NAME_PATTERN } from './mcpShapes.ts'
 
@@ -1200,8 +1200,49 @@ export const deleteInstalledSkillResultSchema = z.object({
   error: z.string(),
 }).readonly()
 
+const pluginReleaseNotesRequestSchema = z.object({
+  packageName: packageNameSchema,
+  version: z.string().refine(isSafeVersion),
+}).readonly()
+
+const pluginReleaseNotesResultSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ready'), text: z.string().max(32_000), url: z.string().startsWith('https://github.com/') }),
+  z.object({ status: z.literal('missing') }),
+  z.object({ status: z.literal('unavailable') }),
+  z.object({ status: z.literal('rate-limited'), retryAt: z.number().int().positive() }),
+]).readonly()
+
+export type PluginReleaseNotesRequest = z.infer<typeof pluginReleaseNotesRequestSchema>
+export type PluginReleaseNotesResult = z.infer<typeof pluginReleaseNotesResultSchema>
+export type PluginReleaseNotesReader = (request: PluginReleaseNotesRequest, signal: AbortSignal) => Promise<PluginReleaseNotesResult>
+
 /** The dshMarketPro Remote namespace's strict invocation descriptors. */
 export const SAFE_MARKET_INVOCATIONS: readonly InvocationDescriptor[] = [
+  {
+    id: 'dsh-market-pro#dshMarketPro/getPluginReleaseNotes',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'getPluginReleaseNotes',
+    invocation: { kind: 'direct' },
+    parameters: [
+      {
+        name: 'request',
+        wire: 'request',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: 'dsh-market-pro#PluginReleaseNotesRequest',
+          create: () => pluginReleaseNotesRequestSchema,
+        },
+      },
+    ],
+    cancellation: { parameter: 'signal' },
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#PluginReleaseNotesResult',
+      create: () => pluginReleaseNotesResultSchema,
+    },
+  },
   {
     id: 'dsh-market-pro#dshMarketPro/getCatalog',
     service: 'dshMarketPro',

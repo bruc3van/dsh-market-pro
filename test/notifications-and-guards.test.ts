@@ -334,6 +334,7 @@ test('running modals block Modal.onClose (backdrop/Escape) and surface busy guar
   }
 
   renderWithGuardCheck(onClose => RealReact.createElement(BatchUpdatePanel, {
+    packages: [],
     open: true,
     state: {
       phase: 'idle', packageName: '', installed: '', choices: [], selected: '', message: '', warnings: [], omitted: 0, revision: 0,
@@ -401,6 +402,7 @@ test('modal close guards block dismissal while busy and trigger background callb
   let batchStopped = 0
   let batchReset = 0
   const batchTree = createTestRenderer().render(RealReact.createElement(BatchUpdatePanel, {
+    packages: [],
     open: true,
     state: {
       phase: 'idle',

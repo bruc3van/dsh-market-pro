@@ -11,17 +11,7 @@
  */
 import { isSafeVersion } from '../shapes.ts'
 import type { MarketCatalog, MarketInstalledPackage, MarketPlugin } from '../contract.ts'
-export { catalogIndexForInstalled, hasRemainingTargets, ownedBy, ownedByTarget, ownedIndexOf, shortName } from '../ownedMatch.ts'
-
-/** Flatten catalog items, featured entries, and subscription entries into one candidate list. */
-export function allCatalogPlugins(catalog: MarketCatalog | null): readonly MarketPlugin[] {
-  if (catalog === null) return []
-  return [
-    ...catalog.items,
-    ...(catalog.featured?.entries.map(entry => entry.item) ?? []),
-    ...(catalog.subscription?.entries.map(entry => entry.item) ?? []),
-  ]
-}
+export { allCatalogPlugins, catalogIndexForInstalled, hasRemainingTargets, ownedBy, ownedByTarget, ownedIndexOf, shortName } from '../ownedMatch.ts'
 
 /** Return the non-empty editorial reason for a matched plugin when it appears in featured entries. */
 export function findFeaturedReason(

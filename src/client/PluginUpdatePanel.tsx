@@ -7,10 +7,12 @@ import type { MarketLocale } from './copy.ts'
 import { isBundleInUse, type PluginUpdater, type UpdateState } from './pluginUpdates.ts'
 import { normalizeIgnoredVersion } from './updateIgnore.ts'
 import { pickDefaultUpdateChoice } from '../updateCandidate.ts'
+import type { MarketInstalledPackage, PluginReleaseNotesReader } from '../contract.ts'
+import { pluginReleaseNotesKey, PluginReleaseNotes } from './PluginReleaseNotes.tsx'
 
 /** Checking is read-only; only the version confirmation invokes updateBundle. */
-export function PluginUpdatePanel({ open, state, updater, includePrerelease = false, onOpenDowngrade, t, onClose, onBackground }: {
-  open: boolean; state: UpdateState; updater: PluginUpdater; includePrerelease?: boolean; onOpenDowngrade?: (packageName: string) => void; t: MarketLocale; onClose: () => void; onBackground?: () => void
+export function PluginUpdatePanel({ open, state, updater, plugin, getPluginReleaseNotes, includePrerelease = false, onOpenDowngrade, t, onClose, onBackground }: {
+  open: boolean; state: UpdateState; updater: PluginUpdater; plugin?: MarketInstalledPackage | undefined; getPluginReleaseNotes?: PluginReleaseNotesReader | undefined; includePrerelease?: boolean; onOpenDowngrade?: (packageName: string) => void; t: MarketLocale; onClose: () => void; onBackground?: () => void
 }) {
   const id = useId()
   const updating = state.phase === 'updating'
@@ -87,6 +89,9 @@ export function PluginUpdatePanel({ open, state, updater, includePrerelease = fa
               </p>
             )}
             <p>{t('update.notice')}</p>
+            {open && plugin && getPluginReleaseNotes && (
+              <PluginReleaseNotes key={pluginReleaseNotesKey(plugin, selected.version)} plugin={plugin} version={selected.version} read={getPluginReleaseNotes} t={t} />
+            )}
           </>
         })()}
       </>}
@@ -99,6 +104,9 @@ export function PluginUpdatePanel({ open, state, updater, includePrerelease = fa
           {t(state.selectionRestore === 'restored' ? 'update.selectionRestored' : 'update.selectionRestoreFailed')}
         </p>}
         {restore && <p>{t(restore.application === 'applied' ? 'update.restored' : restore.application === 'restart-required' ? 'update.restoreRestart' : 'update.restoreFailed')}</p>}
+        {open && plugin && getPluginReleaseNotes && (result.result.application === 'applied' || result.result.application === 'restart-required') && (
+          <PluginReleaseNotes key={pluginReleaseNotesKey(plugin, result.to)} plugin={plugin} version={result.to} read={getPluginReleaseNotes} t={t} />
+        )}
         {pending.length > 0 && <>
           <p role="alert">{t('update.buildWarning', { names: pending.join(', ') })}</p>
           <MarketButton intent="primary" onClick={() => { void updater.confirm(result) }}>{t('update.approveBuilds')}</MarketButton>

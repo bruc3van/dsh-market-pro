@@ -32,6 +32,7 @@ import type {} from '@deepseek-ai/dsh-storage-domain'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import { CATALOG_FORMAT, createCatalogSource, isOfficialCatalogBase, type CatalogCache } from './catalog.ts'
 import { createInstalledManager } from './installed.ts'
+import { createPluginReleaseNotesReader } from './githubReleaseNotes.ts'
 import { SafeMarketRuntime } from './runtime.ts'
 import { registerSafeMarketSettings } from './settings.ts'
 import { readSkills, resolveSessionView } from './skills.ts'
@@ -494,6 +495,12 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
       ...(dshVersion !== '' ? { dshVersion } : {}),
       pluginManager: () => safeGet<HostPluginManagerVersionsFace>('pluginManager'),
       signal,
+    }),
+    createPluginReleaseNotesReader({
+      listInstalled: () => installed.list(),
+      publicCatalog: () => isOfficialCatalogBase(resolved.catalogBase) ? cache.read().catalog : null,
+      disposeSignal: disposeController.signal,
+      apiBase: new URL('https://api.github.com/'),
     }),
   )
 

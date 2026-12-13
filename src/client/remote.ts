@@ -18,6 +18,8 @@ import type {
   MarketEnvironment,
   MarketInstalledResult,
   MarketSkillsResult,
+  PluginReleaseNotesRequest,
+  PluginReleaseNotesResult,
   RecentNpmVersionsResult,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
@@ -42,6 +44,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   /** The `dshMarketPro` namespace face mounted under `ctx.remote.dshMarketPro`. */
   interface TypertRemoteNamespace$6473684d61726b657450726f {
     getCatalog: (force: boolean, signal?: AbortSignal) => Promise<RemoteResult<MarketCatalogResult>>
+    getPluginReleaseNotes: (request: PluginReleaseNotesRequest, signal?: AbortSignal) => Promise<RemoteResult<PluginReleaseNotesResult>>
     // The Session id marshals as the first positional argument (wire field
     // `sessionId`), before the cancellation signal.
     listSkills: (sessionId: string, signal?: AbortSignal) => Promise<RemoteResult<MarketSkillsResult>>
@@ -61,6 +64,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
   interface TypertRemoteMap {
     'dshMarketPro/getCatalog': (force: boolean, signal?: AbortSignal) => Promise<RemoteResult<MarketCatalogResult>>
+    'dshMarketPro/getPluginReleaseNotes': (request: PluginReleaseNotesRequest, signal?: AbortSignal) => Promise<RemoteResult<PluginReleaseNotesResult>>
     'dshMarketPro/listSkills': (sessionId: string, signal?: AbortSignal) => Promise<RemoteResult<MarketSkillsResult>>
     'dshMarketPro/describe': () => Promise<RemoteResult<MarketEnvironment>>
     'dshMarketPro/getSettings': () => Promise<RemoteResult<SafeMarketSettings>>
