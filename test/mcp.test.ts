@@ -22,6 +22,7 @@ import Schema from '@deepseek-ai/schemastery'
 import Settings from '@deepseek-ai/dsh-settings'
 import { parse } from 'yaml'
 import { mcpHostContextSchema, type McpHostContext } from '../src/contract.ts'
+import { compareSemverStrings } from '../src/compatibility.ts'
 import { inspectMcpContext, groupTools, unmanagedOf, type McpLoaderEntry } from '../src/mcp.ts'
 import {
   credentialRefsIn, isSecretField, isSecretUrl, looksSecretValue, malformedTemplate, maskUrl, secretArgIndexes,
@@ -126,7 +127,7 @@ test('the scan names the manager entry, lists static rows and groups live tools'
   assert.doesNotThrow(() => mcpHostContextSchema.parse(result))
 })
 
-if (getDshRuntimeVersion() === '0.3.0-rc.1') {
+if ((compareSemverStrings(getDshRuntimeVersion(), '0.3.0-rc.1') ?? -1) >= 0) {
   test('a custom PTC entry name reports only MCP bindings callable by the viewing scope', async t => {
     const { PtcToolRegistry } = await import('@deepseek-ai/dsh-tool-registry-ptc')
     const { createScope } = await import('@deepseek-ai/dsh-scope')

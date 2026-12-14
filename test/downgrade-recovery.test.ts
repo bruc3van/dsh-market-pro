@@ -16,6 +16,7 @@ import { getPluginManager } from '../src/client/pluginManager.ts'
 import PluginManager from '@deepseek-ai/dsh-plugin-manager'
 import { createPluginDowngrader, type DowngradeHost } from '../src/client/pluginDowngrade.ts'
 import { listRecentNpmVersionsOnHost } from '../src/npmVersions.ts'
+import { compareSemverStrings } from '../src/compatibility.ts'
 
 test('downgrade recovery reconciles lost replies with the running DSH manager and profile', async t => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'dsh-downgrade-')))
@@ -199,7 +200,7 @@ test('downgrade recovery reconciles lost replies with the running DSH manager an
     assert.equal(oldClient.getSnapshot().pending, undefined)
     assert.equal((await inventory())?.version, '1.0.0')
 
-    if (getDshRuntimeVersion() === '0.3.0-rc.1') {
+    if ((compareSemverStrings(getDshRuntimeVersion(), '0.3.0-rc.1') ?? -1) >= 0) {
       const version = '2.1.0'
       const meta = { name, version, scripts: { install: 'node build.cjs' }, dsh: { bundle: { patch: 'cordis.patch.yml' } } }
       await writeFile(join(pkg, 'build.cjs'), 'require("node:fs").writeFileSync("built.txt", "approved")')

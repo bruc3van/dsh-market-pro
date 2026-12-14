@@ -109,15 +109,16 @@ const RC_DESKTOP_ONLY_BUNDLES: ReadonlySet<string> = new Set([
 ])
 
 const RC_EXTENSION_BUNDLES: readonly string[] = [
+  // Retained for DSH 0.3.0-rc.1 hosts; 0.3.0-rc.2 retired dsh-cua-bundle into ui-cua.
   '@deepseek-ai/dsh-cua-bundle',
   '@deepseek-ai/dsh-experimental-voice-input-bundle',
   '@deepseek-ai/dsh-read-aloud-bundle',
   '@deepseek-ai/dsh-experimental-plugin-market-bundle',
+  '@deepseek-ai/dsh-experimental-auto-review',
 ]
 
 const RC_MORE_BUNDLES: readonly string[] = [
   '@deepseek-ai/dsh-experimental-inspector-profile',
-  '@deepseek-ai/dsh-experimental-auto-review',
   '@deepseek-ai/dsh-timeline',
   '@deepseek-ai/dsh-experimental-terminal-bundle',
   '@deepseek-ai/dsh-experimental-cot-translation-bundle',
@@ -132,8 +133,8 @@ const RC_MORE_BUNDLES: readonly string[] = [
 ]
 
 const RC_EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
+  // Retained for DSH 0.3.0-rc.1 hosts; 0.3.0-rc.2 retired dsh-cua-bundle into ui-cua.
   '@deepseek-ai/dsh-cua-bundle',
-  '@deepseek-ai/dsh-cua-mcp',
   '@deepseek-ai/dsh-timeline',
   '@deepseek-ai/dsh-experimental-terminal-bundle',
   '@deepseek-ai/dsh-experimental-voice-input-bundle',

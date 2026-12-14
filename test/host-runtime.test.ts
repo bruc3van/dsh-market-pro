@@ -11,6 +11,7 @@ import SkillRegistry from '@deepseek-ai/dsh-skill'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import * as Market from '../lib/index.js'
 import { CATALOG_FORMAT, deriveMarket } from '../src/catalog.ts'
+import { compareSemverStrings } from '../src/compatibility.ts'
 import { initialDomainState } from '../src/store.ts'
 import { SAFE_MARKET_INVOCATIONS } from '../src/contract.ts'
 
@@ -94,7 +95,7 @@ test('built market boots, upgrades its catalog cache, and persists settings and 
       // Keep both `overlays` (0.2.2-rc.5) and `overlayPaths` (0.2.3-alpha.3+) so both host lanes pass.
       installAnchor: join(home, 'package.json'), cwd: home, home, overlays: [], overlayPaths: [], telemetryDisabledEnv: undefined,
     }
-    const native = getDshRuntimeVersion() === '0.3.0-rc.1'
+    const native = (compareSemverStrings(getDshRuntimeVersion(), '0.3.0-rc.1') ?? -1) >= 0
       ? await import('@deepseek-ai/dsh-tools/pipeline') : undefined
     const start = async () => {
       const registry = native && new native.NativeToolRegistry()

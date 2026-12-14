@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 const LANES = {
   dsh03: {
-    dsh: '0.3.0-rc.1',
+    dsh: '0.3.0-rc.2',
     cordis: '4.2.0',
     loader: '1.2.0',
     schemastery: '3.20.0',
