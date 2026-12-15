@@ -1,6 +1,6 @@
 import { IconChevronDownOutlineRegular, IconCloseOutlineRegular, IconInfoOutlineRegular, Menu, Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import { MarketButton } from './MarketButton.tsx'
-import { MarketDescription } from './MarketDescription.tsx'
+import { MarketCardText, MarketDescription } from './MarketDescription.tsx'
 import type { DirectInstaller } from './directInstall.ts'
 import type { NotificationCenter } from './notifications.ts'
 import type { SkillInstaller } from './skillInstaller.ts'
@@ -876,18 +876,28 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
         )}
       </div>
       {description !== '' && <MarketDescription text={description} />}
-      {item.error !== '' && <p className="dsh_market_cardError">{t('installed.readFailed', { reason: item.error })}</p>}
+      {item.error !== '' && (
+        <MarketCardText
+          text={t('installed.readFailed', { reason: item.error })}
+          className="dsh_market_cardError"
+          maxWidth={420}
+        />
+      )}
       {item.error === '' && item.hostError !== undefined && (
-        <p className="dsh_market_cardError">
-          {formatHostErrorText(item.hostError, t, 'installed', {
+        <MarketCardText
+          text={formatHostErrorText(item.hostError, t, 'installed', {
             hasUpdate: Boolean(availableVersion),
             fallbackRuntimeVersion: snapshot.dshVersion,
           })}
-        </p>
+          className="dsh_market_cardError"
+          maxWidth={420}
+        />
       )}
       {item.heldDown && item.entries.length > 0
         && <p className="dsh_market_cardNotice">{t('installed.heldDown')}</p>}
-      {card?.status === 'error' && <p className="dsh_market_cardError">{card.message}</p>}
+      {card?.status === 'error' && (
+        <MarketCardText text={card.message} className="dsh_market_cardError" maxWidth={420} />
+      )}
       {card?.status === 'needs-workspace' && <p className="dsh_market_cardNotice">{card.message}</p>}
       <div className="dsh_market_foot">
         {uninstalling
@@ -1504,12 +1514,14 @@ function OfficialExperimentalCards({
                   <MarketDescription text={display.description} />
                 )}
                 {bundle.error !== undefined && (
-                  <p className="dsh_market_cardError">
-                    {formatHostErrorText(bundle.error, t, 'official', {
+                  <MarketCardText
+                    text={formatHostErrorText(bundle.error, t, 'official', {
                       hasUpdate: display.updatable,
                       fallbackRuntimeVersion: dshVersion,
                     })}
-                  </p>
+                    className="dsh_market_cardError"
+                    maxWidth={420}
+                  />
                 )}
                 {!!bundle.error?.platforms?.length && <p className="dsh_market_cardNotice">
                   {t('official.platforms', { names: bundle.error.platforms.join(', ') })}

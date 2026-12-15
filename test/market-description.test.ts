@@ -5,7 +5,8 @@ import type { ReactElement } from 'react'
 import { isElementClipped, watchElementClipping } from '../src/client/clipping.ts'
 import { loadClientBundle, withHookDispatcher } from './support/react-test-harness.ts'
 
-const { MarketDescription } = await loadClientBundle("export { MarketDescription } from './src/client/MarketDescription.tsx'") as {
+const { MarketCardText, MarketDescription } = await loadClientBundle("export { MarketCardText, MarketDescription } from './src/client/MarketDescription.tsx'") as {
+  MarketCardText: (props: { text: string; className: string; role?: 'alert' | 'status'; maxWidth?: number }) => ReactElement<any>
   MarketDescription: (props: { text: string }) => ReactElement<any>
 }
 
@@ -224,6 +225,68 @@ test('MarketDescription wires the themed host tooltip, disables native title, an
 
     harness.unmount()
     assert.equal(disconnected, true)
+  })
+})
+
+test('MarketCardText applies role, maxWidth, and re-measures when className changes', async () => {
+  const text = '宿主报错信息'
+  const measurement = { scrollHeight: 54, clientHeight: 54, scrollWidth: 200, clientWidth: 200 }
+  let observeCount = 0
+  let disconnectCount = 0
+  class FakeResizeObserver {
+    constructor(_cb: () => void) {}
+    observe() { observeCount += 1 }
+    disconnect() { disconnectCount += 1 }
+  }
+
+  await withDomGlobals({ document: {}, ResizeObserver: FakeResizeObserver }, () => {
+    const ref = { current: measurement }
+    let clipped = false
+    let pendingEffect: (() => void | (() => void)) | null = null
+    let cleanup: (() => void) | null = null
+    let lastDeps: readonly unknown[] | undefined
+    const render = (props: { text: string; className: string; role?: 'alert' | 'status'; maxWidth?: number }) =>
+      withHookDispatcher({
+        useRef<T>() { return ref as unknown as { current: T } },
+        useState<S>() {
+          return [clipped as unknown as S, (next: S | ((prev: S) => S)) => {
+            const resolved = typeof next === 'function' ? (next as (prev: S) => S)(clipped as unknown as S) : next
+            clipped = resolved as unknown as boolean
+          }]
+        },
+        useLayoutEffect(effect: () => void | (() => void), deps?: readonly unknown[]) {
+          const changed = lastDeps === undefined
+            || deps === undefined
+            || deps.length !== lastDeps.length
+            || deps.some((dep, i) => !Object.is(dep, lastDeps![i]))
+          if (changed) {
+            lastDeps = deps
+            pendingEffect = effect
+          }
+        },
+      }, () => MarketCardText(props))
+
+    let element = render({ text, className: 'dsh_market_cardError', role: 'alert', maxWidth: 420 })
+    assert.equal(element.props.maxWidth, 420)
+    assert.equal((element.props.children as ReactElement<any>).props.role, 'alert')
+    assert.equal((element.props.children as ReactElement<any>).props.className, 'dsh_market_cardError')
+    pendingEffect?.()
+    cleanup = null
+    pendingEffect = null
+    assert.equal(observeCount, 1)
+
+    // Changing className with identical text must trigger re-measurement.
+    measurement.scrollHeight = 90
+    render({ text, className: 'dsh_market_desc', maxWidth: 320 })
+    assert.notEqual(pendingEffect, null)
+    const nextCleanup = pendingEffect!()
+    cleanup = typeof nextCleanup === 'function' ? nextCleanup : null
+    pendingEffect = null
+    assert.equal(observeCount, 2)
+    element = render({ text, className: 'dsh_market_desc', maxWidth: 320 })
+    assert.equal(element.props.disabled, false)
+    cleanup?.()
+    assert.ok(disconnectCount >= 1)
   })
 })
 

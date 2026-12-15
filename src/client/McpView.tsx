@@ -14,7 +14,7 @@ import {
 import { MarketSelector } from './InstallModeSelector.tsx'
 import { MarketButton } from './MarketButton.tsx'
 import { PluginLogo } from './PluginLogo.tsx'
-import { MarketDescription } from './MarketDescription.tsx'
+import { MarketCardText, MarketDescription } from './MarketDescription.tsx'
 import { pageOf } from './rows.ts'
 import { scrollResultsContainerToTop } from './BackToTop.tsx'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactElement } from 'react'
@@ -1530,11 +1530,14 @@ function AdoptErrors({ t, note }: { t: MarketLocale; note: McpAdoptNote | undefi
   return (
     <>
       {failed && (
-        <p className="dsh_market_cardError" role="status">
-          {note.state === 'disable-failed'
+        <MarketCardText
+          text={note.state === 'disable-failed'
             ? t('mcp.adopted.disableFailed', { reason })
             : t('mcp.adopted.enableFailed', { reason })}
-        </p>
+          className="dsh_market_cardError"
+          role="status"
+          maxWidth={420}
+        />
       )}
       {note.dropped.length > 0 && (
         <p className="dsh_market_cardNotice" data-warning="true">{t('mcp.adopted.dropped', { fields: note.dropped.join(', ') })}</p>
@@ -1799,18 +1802,31 @@ function McpCard({ t, row, customDescription, snapshot, controller, writable, to
       </div>
       <MarketDescription text={description} />
       <div className="dsh_market_mcpBody">
-        {kind === 'locked' && row.source !== 'retained' && <p className="dsh_market_cardError">{t('mcp.lockedHint')}</p>}
-        {missing > 0 && (
-          <p className="dsh_market_cardError">
-            {t(editable ? 'mcp.cred.missingEdit' : 'mcp.cred.missingCount', { count: String(missing) })}
-          </p>
+        {kind === 'locked' && row.source !== 'retained' && (
+          <MarketCardText text={t('mcp.lockedHint')} className="dsh_market_cardError" maxWidth={420} />
         )}
-        {showError && <p className="dsh_market_cardError">{t('mcp.lastError', { reason: lastError })}</p>}
+        {missing > 0 && (
+          <MarketCardText
+            text={t(editable ? 'mcp.cred.missingEdit' : 'mcp.cred.missingCount', { count: String(missing) })}
+            className="dsh_market_cardError"
+            maxWidth={420}
+          />
+        )}
+        {showError && (
+          <MarketCardText
+            text={t('mcp.lastError', { reason: lastError })}
+            className="dsh_market_cardError"
+            maxWidth={420}
+          />
+        )}
         <AdoptErrors t={t} note={adoptNote} />
         {actionError !== undefined && (
-          <p className="dsh_market_cardError" role="alert">
-            {/conflict/i.test(actionError) ? t('mcp.conflict') : t('mcp.actionFailed', { reason: reasonText(t, actionError) })}
-          </p>
+          <MarketCardText
+            text={/conflict/i.test(actionError) ? t('mcp.conflict') : t('mcp.actionFailed', { reason: reasonText(t, actionError) })}
+            className="dsh_market_cardError"
+            role="alert"
+            maxWidth={420}
+          />
         )}
       </div>
       <div className="dsh_market_foot">
@@ -1980,11 +1996,20 @@ function StaticCard({ t, server, tools, conflict, snapshot, controller, writable
       </div>
       <MarketDescription text={description} />
       <div className="dsh_market_mcpBody">
-        {conflict && !adoptedStopped && <p className="dsh_market_cardError">{t('mcp.static.conflict', { name: server.serverName })}</p>}
+        {conflict && !adoptedStopped && (
+          <MarketCardText
+            text={t('mcp.static.conflict', { name: server.serverName })}
+            className="dsh_market_cardError"
+            maxWidth={420}
+          />
+        )}
         {error !== undefined && (
-          <p className="dsh_market_cardError" role="alert">
-            {error === 'overridden' ? t('mcp.static.overridden') : t('mcp.actionFailed', { reason: reasonText(t, error) })}
-          </p>
+          <MarketCardText
+            text={error === 'overridden' ? t('mcp.static.overridden') : t('mcp.actionFailed', { reason: reasonText(t, error) })}
+            className="dsh_market_cardError"
+            role="alert"
+            maxWidth={420}
+          />
         )}
       </div>
       {showFoot && (

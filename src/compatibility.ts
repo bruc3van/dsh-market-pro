@@ -426,12 +426,241 @@ export function extractDshEngineFromRequirements(requirements: readonly string[]
   return undefined
 }
 
+interface RangeBound {
+  readonly inclusive: boolean
+  readonly version: ParsedSemver
+}
+
+interface RangeSpan {
+  readonly lower: RangeBound | null
+  readonly upper: RangeBound | null
+}
+
+function formatParsedSemver(version: ParsedSemver): string {
+  const core = `${version.major}.${version.minor}.${version.patch}`
+  return version.prerelease.length === 0 ? core : `${core}-${version.prerelease.join('.')}`
+}
+
+function tightenLower(current: RangeBound | null, candidate: RangeBound): RangeBound {
+  if (current === null) return candidate
+  const cmp = compareSemver(candidate.version, current.version)
+  if (cmp !== 0) return cmp > 0 ? candidate : current
+  return !candidate.inclusive ? candidate : current
+}
+
+function tightenUpper(current: RangeBound | null, candidate: RangeBound): RangeBound {
+  if (current === null) return candidate
+  const cmp = compareSemver(candidate.version, current.version)
+  if (cmp !== 0) return cmp < 0 ? candidate : current
+  return !candidate.inclusive ? candidate : current
+}
+
+function widenUpper(current: RangeBound, candidate: RangeBound): RangeBound {
+  const cmp = compareSemver(candidate.version, current.version)
+  if (cmp !== 0) return cmp > 0 ? candidate : current
+  return candidate.inclusive ? candidate : current
+}
+
+function isEmptySpan(span: RangeSpan): boolean {
+  if (span.lower === null || span.upper === null) return false
+  const cmp = compareSemver(span.lower.version, span.upper.version)
+  return cmp > 0 || (cmp === 0 && (!span.lower.inclusive || !span.upper.inclusive))
+}
+
+function spanOfBranch(branch: readonly Comparator[]): RangeSpan | null {
+  let lower: RangeBound | null = null
+  let upper: RangeBound | null = null
+  for (const comp of branch) {
+    if (comp.op === '=') {
+      lower = tightenLower(lower, { inclusive: true, version: comp.version })
+      upper = tightenUpper(upper, { inclusive: true, version: comp.version })
+    } else if (comp.op === '>=' || comp.op === '>') {
+      lower = tightenLower(lower, { inclusive: comp.op === '>=', version: comp.version })
+    } else {
+      upper = tightenUpper(upper, { inclusive: comp.op === '<=', version: comp.version })
+    }
+  }
+  const span: RangeSpan = { lower, upper }
+  return isEmptySpan(span) ? null : span
+}
+
+function compareLowerBounds(a: RangeBound | null, b: RangeBound | null): number {
+  if (a === null && b === null) return 0
+  if (a === null) return -1
+  if (b === null) return 1
+  const cmp = compareSemver(a.version, b.version)
+  if (cmp !== 0) return cmp
+  if (a.inclusive === b.inclusive) return 0
+  return a.inclusive ? -1 : 1
+}
+
+function spansOverlapOrTouch(left: RangeSpan, right: RangeSpan): boolean {
+  if (left.upper === null || right.lower === null) return true
+  const cmp = compareSemver(left.upper.version, right.lower.version)
+  if (cmp > 0) return true
+  return cmp === 0 && (left.upper.inclusive || right.lower.inclusive)
+}
+
+function normalizeSpans(spans: readonly RangeSpan[]): RangeSpan[] {
+  if (spans.length <= 1) return [...spans]
+  const sorted = [...spans].sort((a, b) => compareLowerBounds(a.lower, b.lower))
+  const merged: RangeSpan[] = [sorted[0]!]
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = merged[merged.length - 1]!
+    const next = sorted[i]!
+    if (spansOverlapOrTouch(prev, next)) {
+      const upper = prev.upper === null || next.upper === null
+        ? null
+        : widenUpper(prev.upper, next.upper)
+      merged[merged.length - 1] = { lower: prev.lower, upper }
+    } else {
+      merged.push(next)
+    }
+  }
+  return merged
+}
+
+function parseRangeSpans(range: string): RangeSpan[] | null {
+  const branches = parseRangeBranches(range)
+  if (branches === null || branches.length === 0) return null
+  const spans = branches.map(spanOfBranch).filter((span): span is RangeSpan => span !== null)
+  if (spans.length === 0) return null
+  return normalizeSpans(spans)
+}
+
+function intersectTwoSpans(a: RangeSpan, b: RangeSpan): RangeSpan | null {
+  const lower = a.lower === null
+    ? b.lower
+    : b.lower === null
+      ? a.lower
+      : tightenLower(a.lower, b.lower)
+  const upper = a.upper === null
+    ? b.upper
+    : b.upper === null
+      ? a.upper
+      : tightenUpper(a.upper, b.upper)
+  const result: RangeSpan = { lower, upper }
+  return isEmptySpan(result) ? null : result
+}
+
+function intersectSpanSets(sets: readonly (readonly RangeSpan[])[]): RangeSpan[] {
+  if (sets.length === 0) return []
+  let current = normalizeSpans(sets[0]!)
+  for (let i = 1; i < sets.length; i += 1) {
+    const nextSet = sets[i]!
+    const next: RangeSpan[] = []
+    for (const a of current) {
+      for (const b of nextSet) {
+        const inter = intersectTwoSpans(a, b)
+        if (inter !== null) next.push(inter)
+      }
+    }
+    current = normalizeSpans(next)
+    if (current.length === 0) return []
+  }
+  return current
+}
+
+function formatSpan(span: RangeSpan): string {
+  if (
+    span.lower !== null
+    && span.upper !== null
+    && span.lower.inclusive
+    && span.upper.inclusive
+    && compareSemver(span.lower.version, span.upper.version) === 0
+  ) {
+    return formatParsedSemver(span.lower.version)
+  }
+  const parts: string[] = []
+  if (span.lower !== null) parts.push(`${span.lower.inclusive ? '>=' : '>'}${formatParsedSemver(span.lower.version)}`)
+  if (span.upper !== null) parts.push(`${span.upper.inclusive ? '<=' : '<'}${formatParsedSemver(span.upper.version)}`)
+  return parts.join(' ')
+}
+
+function formatSpanSet(spans: readonly RangeSpan[]): string {
+  if (spans.length === 0) return ''
+  const formatted = spans.map(formatSpan)
+  if (formatted.some(part => part === '')) return ''
+  if (formatted.length === 1) return formatted[0]!
+  if (formatted.length === 2) {
+    const joined = `${formatted[0]} || ${formatted[1]}`
+    if (joined.length <= 80) return joined
+  }
+  const summary = `${formatted[0]} || … || ${formatted[formatted.length - 1]}`
+  return summary.length <= 80 ? summary : `${summary.slice(0, 79)}…`
+}
+
+function formatCompactRange(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const branches = [...new Set(trimmed.split(/\s*\|\|\s*/).map(part => part.trim()).filter(Boolean))]
+  const deduped = branches.join(' || ')
+  if (branches.length <= 2 && deduped.length <= 64) return deduped
+  const spans = parseRangeSpans(trimmed)
+  if (spans !== null) {
+    const formatted = formatSpanSet(spans)
+    if (formatted !== '') return formatted
+  }
+  if (branches.length >= 3) {
+    const summary = `${branches[0]} || … || ${branches[branches.length - 1]}`
+    return summary.length <= 80 ? summary : `${summary.slice(0, 79)}…`
+  }
+  return deduped.length <= 80 ? deduped : `${deduped.slice(0, 79)}…`
+}
+
+function requirementDisplayName(name: string): string {
+  const normalized = name.trim().toLowerCase()
+  return normalized === 'engines.dsh' || normalized === 'dsh' || normalized === '@deepseek-ai/dsh'
+    ? 'DSH'
+    : name
+}
+
+function capRequirementParts(parts: readonly string[], limit: number, separator: string): string {
+  if (parts.length <= limit) return parts.join(separator)
+  return `${parts.slice(0, limit).join(separator)} (+${parts.length - limit})`
+}
+
+function formatDshRequirementEntries(entries: readonly (readonly [string, string])[]): string {
+  if (entries.length === 0) return ''
+  if (entries.length === 1) {
+    const [name, range] = entries[0]!
+    return `${requirementDisplayName(name)} ${formatCompactRange(range)}`
+  }
+  const uniqueRanges = [...new Set(entries.map(([, range]) => range.trim()).filter(Boolean))]
+  if (uniqueRanges.length === 1) {
+    return `DSH ${formatCompactRange(uniqueRanges[0]!)}`
+  }
+  const spanSets = uniqueRanges.map(parseRangeSpans)
+  if (spanSets.every((set): set is RangeSpan[] => set !== null)) {
+    const merged = intersectSpanSets(spanSets)
+    if (merged.length > 0) {
+      const formatted = formatSpanSet(merged)
+      if (formatted !== '') return `DSH ${formatted}`
+    }
+  }
+  const formatted = [...new Set(entries.map(([name, range]) => `${requirementDisplayName(name)} ${formatCompactRange(range)}`))]
+  return capRequirementParts(formatted, 2, ', ')
+}
+
 /** Format requirement entries into a compact human-readable phrase (`DSH >=0.2.2-rc.1 <0.3.0`). */
 export function formatRequirementsText(requirements: Readonly<Record<string, string>> | undefined): string {
   if (!requirements) return ''
-  return Object.entries(requirements)
-    .map(([name, range]) => `${name === 'engines.dsh' ? 'DSH' : name} ${range}`)
-    .join(', ')
+  const dshEntries: [string, string][] = []
+  const otherEntries: [string, string][] = []
+  for (const [name, rawRange] of Object.entries(requirements)) {
+    const range = rawRange.trim()
+    if (name.trim() === '' || range === '') continue
+    if (isDshVersionRequirementKey(name)) dshEntries.push([name, range])
+    else otherEntries.push([name, range])
+  }
+  const parts: string[] = []
+  const dshSummary = formatDshRequirementEntries(dshEntries)
+  if (dshSummary !== '') parts.push(dshSummary)
+  if (otherEntries.length > 0) {
+    const formattedOther = otherEntries.map(([name, range]) => `${name} ${formatCompactRange(range)}`)
+    parts.push(capRequirementParts(formattedOther, 3, ', '))
+  }
+  return parts.join(', ')
 }
 
 /** Merge multiple incompatibility directions conservatively. */
@@ -484,11 +713,19 @@ export function classifyIncompatibleItems(
   const list = items ?? []
   const directions: CompatibilityDirection[] = []
   const requirementParts: string[] = []
+  const allDshRanges: string[] = []
+  let dshOnly = list.length > 0
   let resolvedRuntime = ''
   for (const item of list) {
     const runtime = item.runtimeVersion || fallbackRuntimeVersion || ''
     if (resolvedRuntime === '' && runtime !== '') resolvedRuntime = runtime
     const reqs = item.requirements ?? item.peers ?? {}
+    const entries = Object.entries(reqs).filter(([key, value]) => key.trim() !== '' && value.trim() !== '')
+    if (entries.length === 0 || entries.some(([key]) => !isDshVersionRequirementKey(key))) {
+      dshOnly = false
+    } else {
+      for (const [, value] of entries) allDshRanges.push(value.trim())
+    }
     const formatted = formatRequirementsText(reqs)
     if (formatted !== '') requirementParts.push(formatted)
     if (runtime !== '' && isValidSemver(runtime)) {
@@ -497,10 +734,26 @@ export function classifyIncompatibleItems(
   }
   if (resolvedRuntime === '' && fallbackRuntimeVersion) resolvedRuntime = fallbackRuntimeVersion
   const uniqueRequirements = [...new Set(requirementParts)]
+  let requirementsText = capRequirementParts(uniqueRequirements, 3, '; ')
+  if (dshOnly && uniqueRequirements.length > 1) {
+    const uniqueDshRanges = [...new Set(allDshRanges)]
+    if (uniqueDshRanges.length === 1) {
+      requirementsText = `DSH ${formatCompactRange(uniqueDshRanges[0]!)}`
+    } else {
+      const spanSets = uniqueDshRanges.map(parseRangeSpans)
+      if (spanSets.every((set): set is RangeSpan[] => set !== null)) {
+        const merged = intersectSpanSets(spanSets)
+        if (merged.length > 0) {
+          const formatted = formatSpanSet(merged)
+          if (formatted !== '') requirementsText = `DSH ${formatted}`
+        }
+      }
+    }
+  }
   return {
     direction: combineDirections(directions),
     runtimeVersion: resolvedRuntime,
-    requirementsText: uniqueRequirements.join('; '),
+    requirementsText,
     items: list,
   }
 }

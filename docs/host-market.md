@@ -4,7 +4,7 @@
 
 ## 宿主适配
 
-本插件的 DSH `peerDependencies` 与 `engines.dsh` 声明为 `>=0.2.2-rc.1 <0.3.0`；开发与测试基线固定到 DSH `0.2.2-rc.5`，Cordis / Loader / Schemastery 使用宿主的 `4.1.0` / `1.1.0` / `3.19.0`，Zod 固定到宿主的 `4.6.6`。
+本插件的 DSH `peerDependencies` 与 `engines.dsh` 声明为 `>=0.2.2-rc.1 <0.4.0`；开发与测试基线固定到 DSH `0.2.2-rc.5`，Cordis / Loader / Schemastery 使用宿主的 `4.1.0` / `1.1.0` / `3.19.0`，Zod 固定到宿主的 `4.6.6`。
 
 已核对 DSH `0.2.2-rc.1` → `0.2.2-rc.5` 的插件页、侧栏插槽、会话控制器、Loader/Settings、官方 MCP 管理器、目录浏览接口（含 DSH-go `"browse"` 能力）和安装/更新 Remote。`plugins.tab` 新增 owner 的 `update` 回调，市场与 owner 的安装、更新回调保持隔离；侧栏仍通过 `sidebar.panellist` 注册。本插件的菜单使用原生 disclosure，未依赖宿主内部浮层定位接口。
 

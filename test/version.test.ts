@@ -24,6 +24,7 @@ const pkg = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')) as
   dsh: { client: { inject: string[] } }
   peerDependencies: Record<string, string>
   devDependencies: Record<string, string>
+  engines: { dsh?: string }
 }
 const plugin = JSON.parse(await readFile(resolve(root, 'dsh.plugin.json'), 'utf8')) as {
   name: string
@@ -31,23 +32,29 @@ const plugin = JSON.parse(await readFile(resolve(root, 'dsh.plugin.json'), 'utf8
   entry: { name: string }
 }
 
+const EXPECTED_DSH_RANGE = '>=0.2.2-rc.1 <0.4.0'
+
 test('the host compatibility evaluator accepts every supported runtime without exemptions', () => {
   for (const version of [
     '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.2', '0.2.3',
-    '0.2.3-alpha.1', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2',
+    '0.2.3-alpha.1', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4',
+    '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.3.1',
+    // Under `<0.4.0` with host `includePrerelease: true`, 0.4.0 prereleases remain testable ahead of GA.
+    '0.4.0-alpha.1', '0.4.0-rc.1',
   ]) {
     assert.equal(evaluatePluginCompatibility(pkg, {}, version), undefined, `runtime ${version} must be accepted`)
   }
-  for (const version of ['0.1.7-rc.2', '0.2.0', '0.2.1-rc.4', '0.2.1-rc.5', '0.3.0']) {
+  for (const version of ['0.1.7-rc.2', '0.2.0', '0.2.1-rc.4', '0.2.1-rc.5', '0.4.0']) {
     assert.ok(evaluatePluginCompatibility(pkg, {}, version), `runtime ${version} must be rejected`)
   }
 })
 
 test('DSH dependencies keep the declared runtime and development baseline', () => {
+  assert.equal(pkg.engines.dsh, EXPECTED_DSH_RANGE, 'engines.dsh must use the DSH baseline')
   const peers = Object.entries(pkg.peerDependencies).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
   assert.ok(peers.length > 0, 'peerDependencies must declare DSH dependencies')
   for (const [name, version] of peers) {
-    assert.equal(version, '>=0.2.2-rc.1 <0.3.0', `peerDependencies.${name} must use the DSH baseline`)
+    assert.equal(version, EXPECTED_DSH_RANGE, `peerDependencies.${name} must use the DSH baseline`)
   }
   // The development lane is one self-consistent host version: every DSH devDependency
   // pins the same release, and that release stays inside the supported peer range.

@@ -168,12 +168,15 @@ export function formatFallbackNoticeText(
   const selected = isSafeVersion(fallback.selectedVersion) ? fallback.selectedVersion : fallback.selectedVersion.replace(/^v/i, '')
   const latest = isSafeVersion(fallback.latestVersion) ? fallback.latestVersion : fallback.latestVersion.replace(/^v/i, '')
   const runtime = dshVersion || '-'
-  return fallback.latestEngine
+  const requirements = fallback.latestEngine
+    ? formatRequirementsText({ 'engines.dsh': fallback.latestEngine })
+    : ''
+  return requirements !== ''
     ? t('compat.fallbackNotice', {
         selected,
         runtime,
         latest,
-        requirements: `DSH ${fallback.latestEngine}`,
+        requirements,
       })
     : t('compat.fallbackNoticeSimple', {
         selected,

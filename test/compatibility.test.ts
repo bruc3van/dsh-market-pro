@@ -343,3 +343,107 @@ test('boundDshEngineRange preserves long multi-branch ranges like dsh-remote and
   assert.equal(isValidDshRange(tight), true)
   assert.equal(evaluateDshEngineRange('0.2.2-rc.5', tight), undefined)
 })
+
+test('formatRequirementsText summarizes multi-package DSH peers and long || ranges', () => {
+  const enumFrom01 = '^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.2-alpha.3 || 0.1.2-rc.1 || 0.1.5-rc.1 || 0.1.7-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.5'
+  const enumFrom02 = '0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.1 || 0.2.2-rc.5'
+  const tuiLike = formatRequirementsText({
+    '@deepseek-ai/dsh-agent': enumFrom01,
+    '@deepseek-ai/dsh-agent-instructions': enumFrom01,
+    '@deepseek-ai/dsh-agent-preset-registry': '0.1.7-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.2-rc.5',
+    '@deepseek-ai/dsh-app-boot': enumFrom02,
+    '@deepseek-ai/dsh-atomic-write': enumFrom01,
+    '@deepseek-ai/dsh-cmdline': enumFrom02,
+  })
+  // Discrete branches stay discrete (never claiming gap versions like 0.2.2-rc.3 are supported).
+  assert.equal(tuiLike, 'DSH 0.2.0-rc.2 || … || 0.2.2-rc.5')
+
+  const singleLongDiscrete = formatRequirementsText({
+    'engines.dsh': '^0.1.0-rc.6 || ^0.1.1-rc.1 || 0.1.7-rc.1 || 0.2.2-rc.5',
+  })
+  assert.equal(singleLongDiscrete, 'DSH >=0.1.0-rc.6 <0.2.0-0 || 0.2.2-rc.5')
+
+  const continuousMultiBranch = formatRequirementsText({
+    'engines.dsh': '>=0.1.0-rc.6 <0.2.0-0 || >=0.1.5-0 <0.2.5 || >=0.2.0-0 <0.3.0',
+  })
+  assert.equal(continuousMultiBranch, 'DSH >=0.1.0-rc.6 <0.3.0')
+
+  const disjointEmpty = formatRequirementsText({
+    '@deepseek-ai/dsh-a': '0.1.0 || 0.3.0',
+    '@deepseek-ai/dsh-b': '0.2.0',
+  })
+  assert.equal(disjointEmpty, '@deepseek-ai/dsh-a 0.1.0 || 0.3.0, @deepseek-ai/dsh-b 0.2.0')
+
+  const disjointRangeEmpty = formatRequirementsText({
+    '@deepseek-ai/dsh-a': '<0.2.0 || >=0.3.0',
+    '@deepseek-ai/dsh-b': '>=0.2.0 <0.3.0',
+  })
+  assert.equal(disjointRangeEmpty, '@deepseek-ai/dsh-a <0.2.0 || >=0.3.0, @deepseek-ai/dsh-b >=0.2.0 <0.3.0')
+
+  const threeConflictingDsh = formatRequirementsText({
+    '@deepseek-ai/dsh-a': '^0.1.0',
+    '@deepseek-ai/dsh-b': '^0.2.0',
+    '@deepseek-ai/dsh-c': '^0.3.0',
+    'cordis': '^4.1.0',
+  })
+  assert.equal(threeConflictingDsh, '@deepseek-ai/dsh-a ^0.1.0, @deepseek-ai/dsh-b ^0.2.0 (+1), cordis ^4.1.0')
+
+  const dedupedBranches = formatRequirementsText({
+    'engines.dsh': '^0.2.0 || ^0.2.0 || ^0.2.0',
+  })
+  assert.equal(dedupedBranches, 'DSH ^0.2.0')
+
+  const identicalDshPeers = formatRequirementsText({
+    '@deepseek-ai/dsh-app': '>=0.2.2-rc.1 <0.3.0',
+    '@deepseek-ai/dsh-settings': '>=0.2.2-rc.1 <0.3.0',
+    'third-party-plugin': '^1.2.0',
+  })
+  assert.equal(identicalDshPeers, 'DSH >=0.2.2-rc.1 <0.3.0, third-party-plugin ^1.2.0')
+
+  const manyNonDsh = formatRequirementsText({
+    'pkg-a': '^1.0.0',
+    'pkg-b': '^2.0.0',
+    'pkg-c': '^3.0.0',
+    'pkg-d': '^4.0.0',
+    'pkg-e': '^5.0.0',
+  })
+  assert.equal(manyNonDsh, 'pkg-a ^1.0.0, pkg-b ^2.0.0, pkg-c ^3.0.0 (+2)')
+
+  const multiItem = classifyIncompatibleItems([
+    { name: 'dsh-tui', version: '0.20.2', runtimeVersion: '0.3.0-rc.2', peers: { '@deepseek-ai/dsh-agent': enumFrom01 } },
+    { name: 'dsh-tui', version: '0.20.2', runtimeVersion: '0.3.0-rc.2', peers: { '@deepseek-ai/dsh-app-boot': enumFrom02 } },
+  ])
+  assert.equal(multiItem.direction, 'plugin-too-old')
+  assert.equal(multiItem.requirementsText, 'DSH 0.2.0-rc.2 || … || 0.2.2-rc.5')
+
+  const multiItemSameDiscrete = classifyIncompatibleItems([
+    { name: 'a', version: '1.0.0', runtimeVersion: '0.2.5', peers: { '@deepseek-ai/dsh-a': '>=0.1.0 <0.2.0 || >=0.3.0 <0.4.0' } },
+    { name: 'b', version: '1.0.0', runtimeVersion: '0.2.5', peers: { '@deepseek-ai/dsh-b': '>=0.1.0 <0.2.0 || >=0.3.0 <0.4.0' } },
+  ])
+  assert.equal(multiItemSameDiscrete.requirementsText, 'DSH >=0.1.0 <0.2.0 || >=0.3.0 <0.4.0')
+
+  const multiItemSameCaret = classifyIncompatibleItems([
+    { name: 'a', version: '1.0.0', runtimeVersion: '0.2.5', peers: { '@deepseek-ai/dsh-a': '^0.1.0' } },
+    { name: 'b', version: '1.0.0', runtimeVersion: '0.2.5', peers: { '@deepseek-ai/dsh-b': '^0.1.0' } },
+  ])
+  assert.equal(multiItemSameCaret.requirementsText, 'DSH ^0.1.0')
+
+  const blankFallback = formatFallbackNoticeText({ selectedVersion: '1.7.0', latestVersion: '1.17.0', latestEngine: '   ' }, '0.2.1', tZh)
+  assert.equal(blankFallback, formatFallbackNoticeText({ selectedVersion: '1.7.0', latestVersion: '1.17.0' }, '0.2.1', tZh))
+
+  const hostErrorSummary = formatHostErrorText({
+    code: 'incompatible-version',
+    incompatible: [{
+      name: 'dsh-tui',
+      version: '0.20.2',
+      runtimeVersion: '0.3.0-rc.2',
+      peers: {
+        '@deepseek-ai/dsh-agent': enumFrom01,
+        '@deepseek-ai/dsh-app-boot': enumFrom02,
+      },
+    }],
+  }, tZh, 'installed')
+  assert.match(hostErrorSummary, /0\.3\.0-rc\.2/)
+  assert.match(hostErrorSummary, /DSH 0\.2\.0-rc\.2 \|\| … \|\| 0\.2\.2-rc\.5/)
+  assert.ok(hostErrorSummary.length < 160)
+})

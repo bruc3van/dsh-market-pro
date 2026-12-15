@@ -1590,11 +1590,10 @@ export const cssText = `
   padding: 0;
   list-style: none;
 }
-/* Every card grid gives each card the tallest card's height: equal rows read
-   as one list, the verbs line up along each card's bottom edge, and a short
-   description leaves space rather than a ragged edge. */
+/* Keep cards within the same row equal height without letting a single tall
+   card (such as one showing an error or uninstall prompt) stretch every other row. */
 .dsh_market_cardsUniform {
-  grid-auto-rows: 1fr;
+  grid-auto-rows: auto;
   align-items: stretch;
 }
 .dsh_market_card {
@@ -1825,6 +1824,21 @@ export const cssText = `
 .dsh_market_installedCard .dsh_market_cardError,
 .dsh_market_installedCard .dsh_market_cardNotice {
   margin: 0; font-size: 12px; line-height: 18px; overflow-wrap: anywhere;
+}
+.dsh_market_installedCard .dsh_market_cardError,
+.dsh_market_mcpCard .dsh_market_cardError {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dsh_market_cardError[data-clipped="true"] {
+  cursor: help;
+}
+.dsh_market_cardError:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+  border-radius: var(--dsw-radius-xs);
 }
 .dsh_market_installedCard .dsh_market_repoIcon { margin-left: auto; vertical-align: 0; }
 .dsh_market_installedCard .dsh_market_hint { margin-left: 4px; vertical-align: 0; }
