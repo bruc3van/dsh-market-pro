@@ -129,8 +129,8 @@ test('the stylesheet takes every hue from the shared design platform', () => {
   }
   assert.ok(cssText.includes('var(--dsw-alias-'), 'the sheet should read the platform tokens')
   // Colors come only from semantic aliases; geometry, focus, elevation, motion and
-  // scrollbar rebinding come from the host theme's own shared variables.
-  const shared = /^var\(--(?:dsw-alias-|dsw-radius-|dsw-focus-ring-|dsw-elevation-|dsh-scrollbar-|ds-transition-duration|ds-ease-)/
+  // scrollbar/frame-overlay rebinding come from the host theme's own shared variables.
+  const shared = /^var\(--(?:dsw-alias-|dsw-radius-|dsw-focus-ring-|dsw-elevation-|dsh-scrollbar-|dsh-frame-|ds-transition-duration|ds-ease-)/
   for (const token of cssText.match(/var\(--[a-z0-9-]+/g) ?? []) {
     assert.match(token, shared, `${token} is not a shared design token`)
   }
@@ -184,6 +184,7 @@ test('narrow containers stack search above full-width selectors and drop desktop
   assert.match(cssText, /\.dsh_market_card\.dsh_market_installedCard\s*\{[^}]*min-height:\s*212px/)
   assert.match(cssText, /\.dsh_market_cardsUniform\s*\{\s*grid-auto-rows:\s*auto;\s*align-items:\s*stretch;\s*\}/)
   assert.match(cssText, /\.dsh_market_installedCard\s+\.dsh_market_cardError,\s*\.dsh_market_mcpCard\s+\.dsh_market_cardError\s*\{[^}]*-webkit-line-clamp:\s*3/)
+  assert.match(cssText, /\.dsh_market_toastStack\s*\{[^}]*top:\s*max\(16px,\s*var\(--dsh-frame-overlay-top,/)
   assert.match(cssText, /\.dsh_market_headerActions\s*>\s*a\.dsh_market_headerAction\s*\{[^}]*height:\s*auto;\s*min-height:\s*32px;\s*align-self:\s*stretch/)
   assert.match(block, /\.dsh_market_headerActions\s*>\s*a\.dsh_market_headerAction\s*\{[^}]*height:\s*auto;\s*min-height:\s*30px/)
   assert.match(cssText, /\.dsh_market_link\s*\{[^}]*height:\s*auto;\s*min-height:\s*28px/)

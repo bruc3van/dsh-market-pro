@@ -3423,15 +3423,19 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   50% { opacity: 0.45; transform: scale(0.82); }
 }
 
-/* Global macOS-style top-right notification stack */
+/* Global top-right notification stack; clears the host desktop titlebar via --dsh-frame-overlay-top. */
 .dsh_market_toastStack {
-  position: fixed; top: 16px; right: 16px; z-index: 1200;
+  position: fixed;
+  top: max(16px, var(--dsh-frame-overlay-top, calc(env(titlebar-area-height, 0px) + 16px)));
+  right: 16px;
+  z-index: 1200;
   display: flex; flex-direction: column; gap: 10px;
   width: min(368px, calc(100vw - 32px));
   pointer-events: none;
 }
 .dsh_market_toast {
   pointer-events: auto;
+  -webkit-app-region: no-drag;
   display: flex; align-items: flex-start; gap: 11px;
   padding: 12px 14px;
   border-radius: var(--dsw-radius-xl);
