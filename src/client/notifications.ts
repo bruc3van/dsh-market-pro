@@ -228,6 +228,7 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
     const stack = document.createElement('div')
     stack.id = TOAST_STACK_ID
     stack.className = 'dsh_market_toastStack'
+    if (/Windows/i.test(navigator.userAgent)) stack.setAttribute('data-platform', 'windows')
     stack.setAttribute('role', 'region')
     stack.setAttribute('aria-live', 'polite')
     stack.setAttribute('aria-label', mountOptions?.ariaLabel ?? 'Notifications')

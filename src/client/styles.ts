@@ -3433,6 +3433,10 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   width: min(368px, calc(100vw - 32px));
   pointer-events: none;
 }
+/* Windows 窗口控制按钮（最小化/最大化/关闭）为原生叠加层，env() 不一定可用，需保证至少下移 48px */
+.dsh_market_toastStack[data-platform="windows"] {
+  top: max(48px, var(--dsh-frame-overlay-top, calc(env(titlebar-area-height, 0px) + 16px)));
+}
 .dsh_market_toast {
   pointer-events: auto;
   -webkit-app-region: no-drag;
