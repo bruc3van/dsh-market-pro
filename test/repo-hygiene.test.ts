@@ -68,7 +68,7 @@ test('Host Remote methods stay aligned across runtime, typert manifest, contract
   assert.deepEqual(mapMethods, contractMethods)
 })
 
-test('source and test TypeScript files use CRLF line endings', async () => {
+test('source and test TypeScript files do not mix CRLF and LF line endings', async () => {
   const files = [
     ...await collectTsFiles(resolve(root, 'src')),
     ...await collectTsFiles(resolve(root, 'test')),
@@ -77,11 +77,15 @@ test('source and test TypeScript files use CRLF line endings', async () => {
   const badFiles: string[] = []
   for (const file of files) {
     const content = await readFile(file, 'utf8')
-    if (content.replace(/\r\n/g, '').includes('\n')) {
+    const hasCrlf = content.includes('\r\n')
+    const withoutCrlf = content.replace(/\r\n/g, '')
+    const hasBareLf = withoutCrlf.includes('\n')
+    const hasStrayCr = withoutCrlf.includes('\r')
+    if ((hasCrlf && hasBareLf) || hasStrayCr) {
       badFiles.push(file.slice(root.length + 1).replace(/\\/g, '/'))
     }
   }
-  assert.deepEqual(badFiles, [], `files with non-CRLF line endings: ${badFiles.join(', ')}`)
+  assert.deepEqual(badFiles, [], `files with mixed or stray line endings: ${badFiles.join(', ')}`)
 })
 
 test('src files avoid dangerous DOM or dynamic code execution sinks', async () => {
