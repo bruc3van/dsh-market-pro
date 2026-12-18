@@ -119,7 +119,7 @@ Only six event shapes can ever leave your machine:
   "hostKind": "desktop",
   "os": "darwin",
   "locale": "zh",
-  "target": "bruc3van/dsh-desktop-pro",
+  "target": "bruc3van/dsmatrix",
   "linkKind": "github",
   "source": "plugin"
 }
@@ -237,7 +237,7 @@ DSH Market Pro 内置极简、可关闭的遥测，仅用于统计公共安装�
   "hostKind": "desktop",
   "os": "darwin",
   "locale": "zh",
-  "target": "bruc3van/dsh-desktop-pro",
+  "target": "bruc3van/dsmatrix",
   "linkKind": "github",
   "source": "plugin"
 }

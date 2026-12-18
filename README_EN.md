@@ -68,7 +68,7 @@ Do not load `dsh-doc`, fetch npm, run terminal commands, or read local config fi
 
 ### Ecosystem Directory (`Ecosystem` Tab)
 
-- **Curated DSH Ecosystem Projects**: Browse non-plugin projects in the DSH ecosystem (such as mobile client `dsh-Go`, desktop apps `dsh-desktop-pro` / `dsh-desktop`, terminal client `dsh-TUI`, VS Code extension, and multi-bot platforms) with platform tags, licenses, star counts, direct links to GitHub/homepages, and a built-in fallback baseline when offline.
+- **Curated DSH Ecosystem Projects**: Browse non-plugin projects in the DSH ecosystem (such as mobile client `dsh-Go`, desktop apps DSMatrix / `dsh-desktop`, terminal client `dsh-TUI`, VS Code extension, and multi-bot platforms) with platform tags, licenses, star counts, direct links to GitHub/homepages, and a built-in fallback baseline when offline.
 
 ### Marketplace Settings & Controls
 
@@ -281,7 +281,7 @@ Toggle the AI discovery assistant, community catalog, randomized featured home p
 ## Related Projects
 
 - **[DSH Market Pro Web Directory](https://dsh-market-pro.com/en/)**: Browse all 30,000+ verified DSH plugins, 500 curated Agent Skills, 500 curated MCP servers, and the Discover subscription feed online.
-- **[DSH Desktop Pro](https://github.com/bruc3van/dsh-desktop-pro)**: Standalone DeepSeek Harness desktop client.
+- **[DSMatrix](https://dsmatrix.app/en/)**: An open-source DeepSeek Harness desktop client and enterprise management platform that bundles DSH Market Pro.
 - **[awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro)**: Verified DSH community plugin catalog and data source for this market.
 - **[deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)**: Official DeepSeek Harness repository.
 

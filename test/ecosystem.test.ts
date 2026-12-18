@@ -12,7 +12,11 @@ test('ECOSYSTEM_FALLBACK satisfies wire schema and carries the 6 curated project
   assert.equal(parsed.entries.length, 6)
   const bySlug = new Map(parsed.entries.map(entry => [entry.fullName, entry]))
   assert.equal(bySlug.get('ccch1mneyyy/dsh-Go')?.license, 'AGPL-3.0')
-  assert.equal(bySlug.get('bruc3van/dsh-desktop-pro')?.license, 'Apache-2.0')
+  const dsmatrix = bySlug.get('bruc3van/dsmatrix')
+  assert.ok(dsmatrix)
+  assert.equal(dsmatrix.license, 'Apache-2.0')
+  assert.equal(dsmatrix.name, 'DSMatrix')
+  assert.equal(dsmatrix.homepage, 'https://dsmatrix.app/')
   assert.equal(bySlug.get('anywhere-labs/dsh-desktop')?.license, 'MIT')
   assert.equal(bySlug.get('ccch1mneyyy/dsh-TUI')?.license, 'MIT')
   assert.equal(bySlug.get('skymecode/deepseek-harness-for-vscode')?.license, 'MIT')
@@ -117,11 +121,11 @@ test('EcosystemView reports github and homepage link clicks through onEcosystemC
 
   const desktopHomepage = findAll(
     tree,
-    node => node.type === 'a' && node.props.href === 'https://bruc3van.com/dsh-desktop/',
+    node => node.type === 'a' && node.props.href === 'https://dsmatrix.app/',
   )[0]!
   const desktopGithub = findAll(
     tree,
-    node => node.type === 'a' && node.props.href === 'https://github.com/bruc3van/dsh-desktop-pro',
+    node => node.type === 'a' && node.props.href === 'https://github.com/bruc3van/dsmatrix',
   )[0]!
 
   desktopHomepage.props.onClick()
@@ -130,8 +134,8 @@ test('EcosystemView reports github and homepage link clicks through onEcosystemC
   desktopGithub.props.onAuxClick({ button: 0 })
 
   assert.deepEqual(clicks, [
-    { target: 'bruc3van/dsh-desktop-pro', linkKind: 'homepage' },
-    { target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' },
-    { target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' },
+    { target: 'bruc3van/dsmatrix', linkKind: 'homepage' },
+    { target: 'bruc3van/dsmatrix', linkKind: 'github' },
+    { target: 'bruc3van/dsmatrix', linkKind: 'github' },
   ])
 })

@@ -70,7 +70,7 @@
 
 ### 生态目录（`生态` 页签）
 
-- **DSH 生态精选项目索引**：集中展示非插件形态的 DSH 生态项目（如移动端客户端 `dsh-Go`、桌面客户端 `dsh-desktop-pro` / `dsh-desktop`、终端 `dsh-TUI`、VS Code 扩展、多 Bot 协作平台等），标明平台支持、开源协议与 Star 数，支持直达官网或 GitHub 仓库，并在离线时自动回退内置精选基线。
+- **DSH 生态精选项目索引**：集中展示非插件形态的 DSH 生态项目（如移动端客户端 `dsh-Go`、桌面客户端 DSMatrix / `dsh-desktop`、终端 `dsh-TUI`、VS Code 扩展、多 Bot 协作平台等），标明平台支持、开源协议与 Star 数，支持直达官网或 GitHub 仓库，并在离线时自动回退内置精选基线。
 
 ### 市场设置与隐私控制
 
@@ -283,7 +283,7 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 ## 相关项目
 
 - **[DSH Market Pro 官网与全量目录](https://dsh-market-pro.com)**：在线浏览全部 30,000+ DSH 社区插件、500 个精选技能、500 个精选 MCP 与官方发现页订阅源。
-- **[DSH Desktop Pro](https://github.com/bruc3van/dsh-desktop-pro)**：让 Agent 安全常驻桌面的独立 DeepSeek Harness 客户端。
+- **[DSMatrix](https://dsmatrix.app/)**：内置 DSH Market Pro 的开源 DeepSeek Harness 桌面客户端与企业管理平台。
 - **[awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro)**：经过每日核实的 DSH 社区插件目录，也是本市场的数据来源。
 - **[deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)**：DeepSeek Harness 官方仓库。
 

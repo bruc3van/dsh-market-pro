@@ -8,7 +8,7 @@ import type { MarketEcosystem } from './contract.ts'
 export const ECOSYSTEM_FALLBACK: MarketEcosystem = {
   titleZh: 'DSH 生态项目',
   titleEn: 'DSH Ecosystem',
-  updatedAt: '2026-12-09',
+  updatedAt: '2026-12-18',
   categories: [
     { id: 'mobile', zh: '移动端', en: 'Mobile' },
     { id: 'desktop', zh: '桌面端', en: 'Desktop' },
@@ -32,18 +32,18 @@ export const ECOSYSTEM_FALLBACK: MarketEcosystem = {
       platforms: ['iOS', 'Android'],
     },
     {
-      fullName: 'bruc3van/dsh-desktop-pro',
+      fullName: 'bruc3van/dsmatrix',
       owner: 'bruc3van',
-      name: 'dsh-desktop-pro',
-      url: 'https://github.com/bruc3van/dsh-desktop-pro',
+      name: 'DSMatrix',
+      url: 'https://github.com/bruc3van/dsmatrix',
       category: 'desktop',
       roleZh: '企业桌面端',
       roleEn: 'Enterprise Desktop',
       summaryZh: '面向团队与企业场景的 DSH 桌面端：模型、插件、Skill 与工具权限统一下发，内置管理控制台、模型网关与防篡改审计，个人也可直接使用。',
       summaryEn: 'Enterprise-ready DSH desktop client with unified model, plugin, skill, and permission governance, admin console, model gateway, and tamper-evident audit logs.',
-      stars: 111,
+      stars: 114,
       license: 'Apache-2.0',
-      homepage: 'https://bruc3van.com/dsh-desktop/',
+      homepage: 'https://dsmatrix.app/',
       platforms: ['Windows', 'macOS', 'Linux'],
     },
     {
