@@ -55,3 +55,7 @@ export function MarketDescription({ text }: { text: string }): ReactElement {
     </Tooltip>
   )
 }
+
+export function MarketFullDescription({ text }: { text: string }): ReactElement {
+  return <p className="dsh_market_desc">{text}</p>
+}

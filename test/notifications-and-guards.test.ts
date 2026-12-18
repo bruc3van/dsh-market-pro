@@ -836,6 +836,104 @@ test('notifications keep toast paused while focused after pointer leaves, and re
   }
 })
 
+test('notifications mountDom marks Windows desktop only and tolerates missing navigator', () => {
+  const makeNode = (tagName: string) => {
+    const attrs = new Map<string, string>()
+    const children: any[] = []
+    const node: any = {
+      tagName: tagName.toUpperCase(),
+      id: '',
+      className: '',
+      type: '',
+      textContent: '',
+      children,
+      parentNode: null as any,
+      setAttribute(name: string, value: string) { attrs.set(name, String(value)) },
+      getAttribute(name: string) { return attrs.get(name) ?? null },
+      appendChild(child: any) {
+        if (child.parentNode) child.parentNode.removeChild(child)
+        child.parentNode = node
+        children.push(child)
+        return child
+      },
+      insertBefore(child: any, ref: any) {
+        if (child.parentNode) child.parentNode.removeChild(child)
+        child.parentNode = node
+        const idx = ref === null ? -1 : children.indexOf(ref)
+        if (idx >= 0) children.splice(idx, 0, child)
+        else children.push(child)
+        return child
+      },
+      removeChild(child: any) {
+        const idx = children.indexOf(child)
+        if (idx >= 0) children.splice(idx, 1)
+        child.parentNode = null
+      },
+      remove() { node.parentNode?.removeChild(node) },
+      contains(target: any) {
+        if (target === node) return true
+        return children.some((c: any) => c.contains?.(target))
+      },
+      addEventListener() {},
+    }
+    return node
+  }
+
+  const prevDocument = (globalThis as any).document
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const body = makeNode('body')
+  ;(globalThis as any).document = {
+    body,
+    createElement: (tag: string) => makeNode(tag),
+    createElementNS: (_ns: string, tag: string) => makeNode(tag),
+    getElementById: (id: string) => body.children.find((c: any) => c.id === id) ?? null,
+  }
+  const setNavigator = (value: unknown) => {
+    Object.defineProperty(globalThis, 'navigator', {
+      value,
+      configurable: true,
+      writable: true,
+      enumerable: true,
+    })
+  }
+  try {
+    const center = createNotificationCenter()
+
+    // 1. Missing navigator must not throw
+    setNavigator(undefined)
+    let dispose = center.mountDom()
+    assert.equal(body.children[0].getAttribute('data-platform'), null)
+    dispose()
+
+    // 2. Windows Web browser (desktop: false) must not shift toast stack
+    setNavigator({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' })
+    dispose = center.mountDom({ desktop: false })
+    assert.equal(body.children[0].getAttribute('data-platform'), null)
+    dispose()
+
+    // 3. Windows desktop (desktop: true) marks data-platform="windows"
+    dispose = center.mountDom({ desktop: true })
+    assert.equal(body.children[0].getAttribute('data-platform'), 'windows')
+    dispose()
+
+    // 4. Windows Electron UA without explicit override still marks data-platform="windows"
+    setNavigator({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Electron/33.0.0' })
+    dispose = center.mountDom()
+    assert.equal(body.children[0].getAttribute('data-platform'), 'windows')
+    dispose()
+
+    // 5. macOS desktop must not set data-platform="windows"
+    setNavigator({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Electron/33.0.0' })
+    dispose = center.mountDom({ desktop: true })
+    assert.equal(body.children[0].getAttribute('data-platform'), null)
+    dispose()
+  } finally {
+    ;(globalThis as any).document = prevDocument
+    if (prevNavigatorDesc) Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc)
+    else delete (globalThis as any).navigator
+  }
+})
+
 test('MarketSection routes background toast via focusTask with unified dedupeKey and ignores idle reopen', async () => {
   const { MarketSection } = await loadClientBundle(`
     export { MarketSection } from './src/client/MarketSection.tsx'

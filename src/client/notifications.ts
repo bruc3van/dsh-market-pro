@@ -8,6 +8,7 @@
  * restricted to the Host's shared module seeds.
  * @module dsh-market-pro/client/notifications
  */
+import { isWindowsDesktopHost } from './hostPlatform.ts'
 
 export type NotificationTone = 'success' | 'info' | 'warning' | 'error'
 
@@ -123,7 +124,7 @@ export interface NotificationCenter {
   clear(): void
   pause(id: string): void
   resume(id: string): void
-  mountDom(options?: { readonly ariaLabel?: string; readonly closeLabel?: string }): () => void
+  mountDom(options?: { readonly ariaLabel?: string; readonly closeLabel?: string; readonly desktop?: boolean }): () => void
 }
 
 /** Create a macOS-style notification center with deduplication, stack limit, and hover/focus timer pause. */
@@ -220,7 +221,11 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
     emit()
   }
 
-  const mountDom = (mountOptions?: { readonly ariaLabel?: string; readonly closeLabel?: string }): (() => void) => {
+  const mountDom = (mountOptions?: {
+    readonly ariaLabel?: string
+    readonly closeLabel?: string
+    readonly desktop?: boolean
+  }): (() => void) => {
     if (typeof document === 'undefined' || !document.body) {
       return () => { clear() }
     }
@@ -228,7 +233,7 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
     const stack = document.createElement('div')
     stack.id = TOAST_STACK_ID
     stack.className = 'dsh_market_toastStack'
-    if (/Windows/i.test(navigator.userAgent)) stack.setAttribute('data-platform', 'windows')
+    if (isWindowsDesktopHost(mountOptions?.desktop)) stack.setAttribute('data-platform', 'windows')
     stack.setAttribute('role', 'region')
     stack.setAttribute('aria-live', 'polite')
     stack.setAttribute('aria-label', mountOptions?.ariaLabel ?? 'Notifications')

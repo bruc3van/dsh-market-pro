@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -769,7 +769,7 @@ test('copy fallback respects overwrite:false on concurrent EPERM, avoids symlink
     await mkdir(externalDir, { recursive: true })
     await writeFile(join(externalDir, 'keep.txt'), 'do-not-delete\n', 'utf8')
     await rm(targetPath, { recursive: true, force: true })
-    await symlink(externalDir, targetPath)
+    await symlink(externalDir, targetPath, process.platform === 'win32' ? 'junction' : 'dir')
 
     const alwaysEpermRename: typeof rename = async () => {
       throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
@@ -782,6 +782,10 @@ test('copy fallback respects overwrite:false on concurrent EPERM, avoids symlink
     assert.equal(symlinkOverwrite.ok, true, symlinkOverwrite.error)
     assert.equal(await readFile(join(externalDir, 'keep.txt'), 'utf8'), 'do-not-delete\n')
     assert.equal(await readFile(join(targetPath, 'SKILL.md'), 'utf8'), '# safe\n')
+    const replacedStat = await lstat(targetPath)
+    assert.equal(replacedStat.isSymbolicLink(), false)
+    assert.equal(replacedStat.isDirectory(), true)
+    assert.equal((await readdir(externalDir)).includes('SKILL.md'), false)
 
     // Case 3: move-to-backup succeeds, second rename + restore both fail, copy fallback succeeds and cleans backup
     let phase = 0
@@ -861,7 +865,14 @@ test('copy fallback handles read-only roots and restores files and symlinks with
   await mkdir(external)
   await writeFile(join(external, 'SKILL.md'), 'untouched')
   await symlink(external, target, process.platform === 'win32' ? 'junction' : 'dir')
-  await assert.rejects(copyStageIntoTarget(target, files, undefined, 'next', options))
+  await assert.rejects(
+    copyStageIntoTarget(target, files, undefined, 'next', options),
+    (error: unknown) => {
+      const code = (error as { code?: unknown } | null | undefined)?.code
+      return error instanceof Error && (code === 'EEXIST' || code === 'ENOTDIR')
+    },
+  )
+  assert.equal((await lstat(target)).isSymbolicLink(), true)
   assert.equal(await realpath(target), await realpath(external))
   assert.equal(await readFile(join(external, 'SKILL.md'), 'utf8'), 'untouched')
   assert.deepEqual((await readdir(root)).sort(), ['external', 'skill'])

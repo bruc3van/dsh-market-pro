@@ -32,7 +32,7 @@ const FOOTER_INSTRUCTION_GAP = 9
 const FOOTER_INSTRUCTION_TEXT_Y = 32
 const FOOTER_INSTRUCTION_LINE_HEIGHT = 16
 
-// The Desktop Pro tray glyph from dsh-desktop-pro/resources/icon.svg.
+// The tray glyph originally sourced from DSMatrix (formerly dsh-desktop-pro).
 const DESKTOP_WHALE_PATH =
   'M5.655 25.716C5.628 25.738 5.633 25.777 5.645 25.806C8.387 29.707 12.723 32.368 17.358 33.299'
   + 'C17.403 33.310 17.455 33.310 17.492 33.280C16.882 32.477 16.270 31.670 15.659 30.869'

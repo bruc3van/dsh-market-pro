@@ -11,7 +11,7 @@
  * - `project-dsh`: `<projectDir>/.dsh/skills/<name>` (project-scoped)
  */
 import { randomBytes } from 'node:crypto'
-import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type {
@@ -347,12 +347,15 @@ export async function copyStageIntoTarget(
   }
 
   // Windows may lock the directory itself while allowing its children to move.
-  const keepRoot = existing?.isDirectory() === true
+  const isSymlink = existing?.isSymbolicLink() === true
+  const keepRoot = !isSymlink && existing?.isDirectory() === true
   const renameOptions = { retryDelayMs, renameFn: options.renameImpl }
   const copyOptions = { verbatimSymlinks: true, force: false, errorOnExist: true }
-  const backup = existing ? await mkdtemp(join(options.stagingRoot, '.dsh-skill-bak-')) : undefined
+  const backup = existing && !isSymlink ? await mkdtemp(join(options.stagingRoot, '.dsh-skill-bak-')) : undefined
   const moved: string[] = []
   let replacedFile = false
+  let savedSymlink: { readonly target: string; readonly isDir: boolean } | undefined
+  let replacedSymlink = false
   let writing = false
   try {
     if (backup && keepRoot) {
@@ -365,6 +368,14 @@ export async function copyStageIntoTarget(
       await cp(targetPath, join(backup, 'original'), copyOptions)
       await rmWithRetry(targetPath, { retryDelayMs })
       replacedFile = true
+    } else if (isSymlink) {
+      const linkTarget = await readlink(targetPath)
+      const isDir = process.platform === 'win32'
+        ? await stat(targetPath).then(info => info.isDirectory(), () => false)
+        : false
+      savedSymlink = { target: linkTarget, isDir }
+      await rmWithRetry(targetPath, { retryDelayMs })
+      replacedSymlink = true
     }
     if (!keepRoot) await mkdir(targetPath)
     writing = true
@@ -380,6 +391,17 @@ export async function copyStageIntoTarget(
         await rmWithRetry(path, { recursive: true, force: true, retryDelayMs }).catch(error => {
           console.warn('[dsh-market-pro] could not remove partial skill entry', path, error)
         })
+      }
+    }
+    if (replacedSymlink && savedSymlink) {
+      try {
+        await symlink(
+          savedSymlink.target,
+          targetPath,
+          process.platform === 'win32' && savedSymlink.isDir ? 'junction' : undefined,
+        )
+      } catch (rollbackError) {
+        console.warn('[dsh-market-pro] could not restore skill symlink', targetPath, savedSymlink.target, rollbackError)
       }
     }
     if (backup) {

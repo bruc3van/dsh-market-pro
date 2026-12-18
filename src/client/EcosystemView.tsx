@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from 'rea
 import type { MarketCatalog, TelemetryEcosystemLinkKind } from '../contract.ts'
 import { ECOSYSTEM_FALLBACK } from '../ecosystemFallback.ts'
 import type { MarketLocale } from './copy.ts'
-import { MarketDescription } from './MarketDescription.tsx'
+import { MarketFullDescription } from './MarketDescription.tsx'
 import type { HeaderRefreshAction } from './MarketSection.tsx'
 import { PluginLogo } from './PluginLogo.tsx'
 import { buildRefreshTooltip } from './refreshTooltip.ts'
@@ -129,7 +129,7 @@ export function EcosystemView({
                   {metaParts.length > 0 && <span>{metaParts.join(' · ')}</span>}
                 </p>
 
-                <MarketDescription text={summary} />
+                <MarketFullDescription text={summary} />
 
                 {entry.notice && (
                   <p

@@ -710,14 +710,14 @@ test('createTelemetryReporter reports share_card closed enums safely and isolate
   assert.equal(sent.length, 5)
 
   // ecosystem_click validates official slugs, canonicalizes casing, drops unknown/custom targets, and isolates daily backoff.
-  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' }).success, true)
-  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bruc3van/dsh-desktop-pro', linkKind: 'homepage' }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bruc3van/dsmatrix', linkKind: 'github' }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bruc3van/dsmatrix', linkKind: 'homepage' }).success, true)
   assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bad slug', linkKind: 'github' }).success, false)
-  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bruc3van/dsh-desktop-pro', linkKind: 'other' }).success, false)
+  assert.equal(telemetryClientEventSchema.safeParse({ kind: 'ecosystem_click', target: 'bruc3van/dsmatrix', linkKind: 'other' }).success, false)
 
   assert.equal(
-    sanitizeEcosystemTarget('BRUC3VAN/dsh-desktop-pro', c => (c.toLowerCase() === 'bruc3van/dsh-desktop-pro' ? 'bruc3van/dsh-desktop-pro' : null)),
-    'bruc3van/dsh-desktop-pro',
+    sanitizeEcosystemTarget('BRUC3VAN/dsmatrix', c => (c.toLowerCase() === 'bruc3van/dsmatrix' ? 'bruc3van/dsmatrix' : null)),
+    'bruc3van/dsmatrix',
   )
   assert.equal(sanitizeEcosystemTarget('unknown/repo', () => null), null)
   assert.equal(sanitizeEcosystemTarget('not-a-slug'), null)
@@ -735,7 +735,7 @@ test('createTelemetryReporter reports share_card closed enums safely and isolate
     env: {},
     isEnabled: () => ecoEnabled,
     resolvePublicEcosystemTarget: candidate =>
-      candidate.toLowerCase() === 'bruc3van/dsh-desktop-pro' ? 'bruc3van/dsh-desktop-pro' : null,
+      candidate.toLowerCase() === 'bruc3van/dsmatrix' ? 'bruc3van/dsmatrix' : null,
     storage: {
       isDurable: () => ecoDurable,
       read: () => storageState,
@@ -749,31 +749,31 @@ test('createTelemetryReporter reports share_card closed enums safely and isolate
       return new Response(JSON.stringify({ ok: true }), { status: 202 })
     }) as typeof fetch,
   })
-  ecoReporter.handleClientEvent({ kind: 'ecosystem_click', target: 'BRUC3VAN/dsh-desktop-pro', linkKind: 'homepage' })
+  ecoReporter.handleClientEvent({ kind: 'ecosystem_click', target: 'BRUC3VAN/dsmatrix', linkKind: 'homepage' })
   ecoReporter.handleClientEvent({ kind: 'ecosystem_click', target: 'private/unofficial', linkKind: 'github' })
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal(ecoSent.length, 1)
   assert.equal(ecoSent[0]?.event, 'ecosystem_click')
-  assert.equal(ecoSent[0]?.target, 'bruc3van/dsh-desktop-pro')
+  assert.equal(ecoSent[0]?.target, 'bruc3van/dsmatrix')
   assert.equal(ecoSent[0]?.linkKind, 'homepage')
   assert.equal(ecoSent[0]?.source, 'plugin')
 
   ecoEnabled = false
-  ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' })
+  ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsmatrix', linkKind: 'github' })
   ecoEnabled = true
   ecoDurable = false
-  ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' })
+  ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsmatrix', linkKind: 'github' })
   await new Promise(resolve => setTimeout(resolve, 15))
   assert.equal(ecoSent.length, 1)
 
   ecoDurable = true
   failEco = true
   for (let i = 0; i < 4; i++) {
-    ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' })
+    ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsmatrix', linkKind: 'github' })
   }
   await new Promise(resolve => setTimeout(resolve, 20))
   failEco = false
-  ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' })
+  ecoReporter.reportEcosystemClick({ target: 'bruc3van/dsmatrix', linkKind: 'github' })
   await new Promise(resolve => setTimeout(resolve, 15))
   assert.equal(ecoSent.length, 1)
   ecoReporter.dispose()

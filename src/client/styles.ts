@@ -1725,6 +1725,8 @@ export const cssText = `
 }
 .dsh_market_ecosystemCard .dsh_market_desc {
   display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
   overflow-wrap: anywhere;
 }
 .dsh_market_desc[data-clipped="true"] { cursor: help; }
@@ -3437,7 +3439,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   width: min(368px, calc(100vw - 32px));
   pointer-events: none;
 }
-/* Windows 窗口控制按钮（最小化/最大化/关闭）为原生叠加层，env() 不一定可用，需保证至少下移 48px */
+/* Native Windows window controls overlay the top-right corner; reserve at least 48px when env() is unavailable. */
 .dsh_market_toastStack[data-platform="windows"] {
   top: max(48px, var(--dsh-frame-overlay-top, calc(env(titlebar-area-height, 0px) + 16px)));
 }

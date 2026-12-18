@@ -101,6 +101,9 @@ const SCHEMA_VERSION = 2
  */
 export const CATALOG_FORMAT = 17
 
+/** Earliest cached format still safe as cold-start fallback; raise to CATALOG_FORMAT on breaking row changes. */
+export const MIN_COMPATIBLE_CATALOG_FORMAT = 12
+
 /** The editorial list is capped. Published subscription packages are not. */
 const FEATURED_LIMIT = 1000
 

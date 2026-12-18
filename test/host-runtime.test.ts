@@ -507,3 +507,144 @@ test('built market preserves format-13 catalog cache offline and upgrades it to 
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('built market preserves previous-format catalog cache offline and upgrades it to current CATALOG_FORMAT on refresh', async t => {
+  const previousFormat = CATALOG_FORMAT - 1
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'safe-market-prev-format-')))
+  const previousHome = process.env.DSH_HOME
+  const previousTelemetry = process.env.DSH_MARKET_TELEMETRY
+  const contexts: Array<{ fiber: { dispose(): Promise<void> } }> = []
+  const catalogBase = 'https://example.com/feed-v4.json'
+  const cachedFeed = {
+    schema_version: 4,
+    category_table: [['dev', '开发工具', 'Developer Tools']],
+    entries: [{ n: 'owner/plugin', d: 'A catalog plugin', s: 12, c: 0, a: '2026-11-18' }],
+    subscription: {
+      format: 1,
+      plugins: [{
+        name: 'dsh-test-plugin',
+        repository: { url: 'https://github.com/owner/plugin' },
+        versions: [{ version: '1.0.0', source: { type: 'npm' } }],
+      }],
+    },
+    ecosystem: {
+      title_zh: 'DSH 生态项目',
+      title_en: 'DSH Ecosystem',
+      updated_at: '2026-12-18',
+      categories: [{ id: 'desktop', zh: '桌面端', en: 'Desktop' }],
+      entries: [{
+        full_name: 'bruc3van/dsmatrix',
+        name: 'DSMatrix',
+        category: 'desktop',
+        role_zh: '企业桌面端',
+        role_en: 'Enterprise Desktop',
+        summary_zh: '开源桌面端',
+        summary_en: 'Open-source desktop client',
+        stars: 114,
+      }],
+    },
+  }
+  const freshIcon = 'https://cdn.jsdelivr.net/gh/bruc3van/dsmatrix@v2.0.0/resources/icon-app.png'
+  const freshFeed = {
+    ...cachedFeed,
+    ecosystem: {
+      ...cachedFeed.ecosystem,
+      entries: [{
+        ...cachedFeed.ecosystem.entries[0],
+        icon: freshIcon,
+      }],
+    },
+  }
+  let diskState: typeof initialDomainState = {
+    ...initialDomainState,
+    catalog: deriveMarket(cachedFeed, 1000),
+    catalogBase,
+    activeBase: catalogBase,
+    catalogFormat: previousFormat,
+    marketEtag: '"same-eco-feed"',
+    marketSize: 1000,
+    dshVersion: getDshRuntimeVersion(),
+  }
+  let feedStatus = 503
+  const validators: Array<string | null> = []
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(String(input), catalogBase)
+    validators.push(new Headers(init?.headers).get('if-none-match'))
+    if (feedStatus !== 200) return new Response(null, { status: feedStatus })
+    return Response.json(freshFeed, { headers: { etag: '"same-eco-feed"' } })
+  })
+  process.env.DSH_HOME = home
+  process.env.DSH_MARKET_TELEMETRY = '0'
+  try {
+    const dir = join(home, 'application-profile', 'test')
+    initProfile(dir, ['test-market-bundle'])
+    const bundle = join(dir, 'node_modules', 'test-market-bundle')
+    await mkdir(bundle, { recursive: true })
+    await writeFile(join(home, 'package.json'), '{"name":"market-test"}\n')
+    await writeFile(join(bundle, 'package.json'), JSON.stringify({
+      name: 'test-market-bundle', version: '1.0.0', dsh: { bundle: { patch: 'cordis.patch.yml' } },
+    }))
+    await writeFile(join(bundle, 'cordis.patch.yml'), JSON.stringify([{ insert: [
+      { id: 'config-editor', name: 'cordis:editor' },
+      { id: 'settings', name: 'cordis:settings' },
+      { id: 'skills', name: 'cordis:skills' },
+      { id: 'typert', name: 'cordis:typert' },
+      { id: 'market', name: 'cordis:market', config: { profile: 'web', catalogBase } },
+    ] }]))
+    await writeFile(join(dir, 'cordis.yml'), '[]\n')
+    const profile = {
+      name: 'test', startedBundles: ['test-market-bundle'], dir, patchPath: join(dir, 'cordis.patch.yml'),
+      installAnchor: join(home, 'package.json'), cwd: home, home, overlays: [], overlayPaths: [], telemetryDisabledEnv: undefined,
+    }
+    const ctx = await boot('test', join(dir, 'cordis.yml'), readProfilePatches('test', profile), bootCtx => {
+      bootCtx.provide('profileContext', profile)
+      bootCtx.provide('appReady', { onReady: listener => { listener(); return () => {} } })
+      bootCtx.provide('tools', { register: () => () => {} })
+      bootCtx.provide('storageDomain', { open: async () => ({
+        global: { get: () => diskState, set: async next => { diskState = next } }, close: async () => {},
+      }) })
+      Object.assign(bootCtx.loader.builtins, {
+        editor: ConfigEditor, settings: Settings, skills: SkillRegistry, typert: TypertRegistry, market: Market,
+      })
+    })
+    contexts.push(ctx)
+    await ctx.loader.await()
+    const market = ctx.get('dshMarketPro')
+    const catalogSignal = new AbortController().signal
+
+    const cached = await market.getCatalog(false, catalogSignal)
+    assert.equal(cached.catalog?.items[0]?.fullName, 'owner/plugin')
+    assert.equal(cached.catalog?.ecosystem?.entries[0]?.icon, undefined)
+    assert.equal(cached.stale, true)
+    assert.ok(validators.length > 0, 'a cached previous-format snapshot must trigger an unconditional refresh')
+
+    const offline = await market.getCatalog(true, catalogSignal)
+    assert.equal(offline.catalog?.items[0]?.fullName, 'owner/plugin')
+    assert.equal(offline.stale, true)
+    assert.equal(diskState.catalogFormat, previousFormat)
+    assert.ok(validators.every(validator => validator === null))
+
+    feedStatus = 304
+    const unchanged = await market.getCatalog(true, catalogSignal)
+    assert.equal(unchanged.stale, true)
+    assert.equal(diskState.catalogFormat, previousFormat)
+
+    feedStatus = 200
+    const upgraded = await market.getCatalog(true, catalogSignal)
+    assert.equal(upgraded.stale, false)
+    assert.equal(upgraded.catalog?.ecosystem?.entries[0]?.icon, freshIcon)
+    assert.equal(diskState.catalogFormat, CATALOG_FORMAT)
+    assert.equal(validators.at(-1), null)
+
+    feedStatus = 304
+    assert.equal((await market.getCatalog(true, catalogSignal)).stale, false)
+    assert.equal(validators.at(-1), '"same-eco-feed"')
+  } finally {
+    for (const ctx of contexts.reverse()) await ctx.fiber.dispose()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    if (previousTelemetry === undefined) delete process.env.DSH_MARKET_TELEMETRY
+    else process.env.DSH_MARKET_TELEMETRY = previousTelemetry
+    await rm(home, { recursive: true, force: true })
+  }
+})

@@ -5,8 +5,5 @@ node_modules/
 .mimosa
 .verification/
 .playwright-cli/
-output/playwright/catalog-*
-output/imagegen/
-output/xiaohongshu/
-output/promo/
+output/
 lib/

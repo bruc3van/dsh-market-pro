@@ -72,7 +72,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'dshMarketPro/listInstalled': () => Promise<RemoteResult<MarketInstalledResult>>
     'dshMarketPro/setInstalledEnabled': (update: SetInstalledEnabledUpdate) => Promise<RemoteResult<MarketInstalledResult>>
     'dshMarketPro/uninstallInstalled': (update: UninstallInstalledUpdate) => Promise<RemoteResult<MarketInstalledResult>>
-    'dshMarketPro/inspectMcp': () => Promise<RemoteResult<McpHostContext>>
+    'dshMarketPro/inspectMcp': (sessionId: string | null) => Promise<RemoteResult<McpHostContext>>
     'dshMarketPro/probeMcp': (name: string, signal?: AbortSignal) => Promise<RemoteResult<McpProbeResult>>
     'dshMarketPro/adoptMcp': (request: { loaderId: string }) => Promise<RemoteResult<McpAdoptResult>>
     'dshMarketPro/installFeaturedSkill': (request: InstallFeaturedSkillRequest, signal?: AbortSignal) => Promise<RemoteResult<InstallFeaturedSkillResult>>

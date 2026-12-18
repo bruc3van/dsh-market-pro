@@ -30,7 +30,7 @@ import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 // Type-only: brings the `ctx.loader` Context merge in.
 import type {} from '@deepseek-ai/cordis-plugin-loader'
-import { CATALOG_FORMAT, createCatalogSource, isOfficialCatalogBase, type CatalogCache } from './catalog.ts'
+import { CATALOG_FORMAT, MIN_COMPATIBLE_CATALOG_FORMAT, createCatalogSource, isOfficialCatalogBase, type CatalogCache } from './catalog.ts'
 import { createInstalledManager } from './installed.ts'
 import { createPluginReleaseNotesReader } from './githubReleaseNotes.ts'
 import { SafeMarketRuntime } from './runtime.ts'
@@ -213,11 +213,12 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     seat = { status: 'disposed', data: seat.data }
   }
 
-  // Formats 12–15 have the same catalog rows except for optional fields
-  // and range-bound fixes. Keep them available until a fresh feed has been parsed.
+  // Formats MIN_COMPATIBLE_CATALOG_FORMAT through CATALOG_FORMAT share compatible catalog rows with optional fields;
+  // keep them available as fallback until a fresh feed is rebuilt.
   const usable = (candidate: SafeMarketDomainState): boolean =>
     candidate.catalog !== null
-    && (candidate.catalogFormat === CATALOG_FORMAT || candidate.catalogFormat === 15 || candidate.catalogFormat === 14 || candidate.catalogFormat === 13 || candidate.catalogFormat === 12)
+    && candidate.catalogFormat >= MIN_COMPATIBLE_CATALOG_FORMAT
+    && candidate.catalogFormat <= CATALOG_FORMAT
     && candidate.marketSize === resolved.marketSize && candidate.catalogBase === resolved.catalogBase
     && candidate.dshVersion === dshVersion
   const cache: CatalogCache = {

@@ -5,7 +5,7 @@ import { deriveMarket } from '../src/catalog.ts'
 import { marketCatalogSchema, marketEcosystemSchema } from '../src/contract.ts'
 import { ECOSYSTEM_FALLBACK } from '../src/ecosystemFallback.ts'
 import { en, type SafeMarketLocaleKey } from '../src/client/locales.ts'
-import { createTestRenderer, findAll, loadClientBundle } from './support/react-test-harness.ts'
+import { createTestRenderer, findAll, loadClientBundle, textOf } from './support/react-test-harness.ts'
 
 test('ECOSYSTEM_FALLBACK satisfies wire schema and carries the 6 curated projects', () => {
   const parsed = marketEcosystemSchema.parse(ECOSYSTEM_FALLBACK)
@@ -22,6 +22,60 @@ test('ECOSYSTEM_FALLBACK satisfies wire schema and carries the 6 curated project
   assert.equal(bySlug.get('ccch1mneyyy/dsh-TUI')?.license, 'MIT')
   assert.equal(bySlug.get('skymecode/deepseek-harness-for-vscode')?.license, 'MIT')
   assert.equal(bySlug.get('Fei-Craft/DS-Bot')?.license, 'Apache-2.0')
+
+  const roundTrip = deriveMarket({
+    schema_version: 4,
+    source_fetched_at: '2026-12-18T00:00:00Z',
+    source_repo_count: 1,
+    category_table: [['utilities', '实用工具', 'Utilities']],
+    entries: [{ n: 'owner/sample-plugin', d: 'Sample plugin', s: 10, c: 0 }],
+    subscription: {
+      format: 1,
+      metadata: { categories: {} },
+      plugins: [{
+        name: 'sample-plugin',
+        repository: { url: 'https://github.com/owner/sample-plugin' },
+        title: { zh: '示例插件', en: 'Sample Plugin' },
+        description: { zh: '示例描述', en: 'Sample description' },
+        versions: [{ version: '1.0.0', source: { type: 'npm', package: 'sample-plugin' } }],
+      }],
+    },
+    ecosystem: {
+      title_zh: ECOSYSTEM_FALLBACK.titleZh,
+      title_en: ECOSYSTEM_FALLBACK.titleEn,
+      updated_at: ECOSYSTEM_FALLBACK.updatedAt,
+      categories: ECOSYSTEM_FALLBACK.categories,
+      entries: ECOSYSTEM_FALLBACK.entries.map(entry => ({
+        full_name: entry.fullName,
+        name: entry.name,
+        category: entry.category,
+        role_zh: entry.roleZh,
+        role_en: entry.roleEn,
+        summary_zh: entry.summaryZh,
+        summary_en: entry.summaryEn,
+        stars: entry.stars,
+        license: entry.license,
+        language: entry.language,
+        pushed_at: entry.pushedAt,
+        homepage: entry.homepage,
+        icon: entry.icon,
+        platforms: entry.platforms,
+        archived: entry.archived,
+        notice: entry.notice,
+      })),
+    },
+  }, 100)
+  assert.ok(roundTrip.ecosystem)
+  assert.equal(roundTrip.ecosystem.entries.length, ECOSYSTEM_FALLBACK.entries.length)
+  for (const [index, expected] of ECOSYSTEM_FALLBACK.entries.entries()) {
+    const actual = roundTrip.ecosystem.entries[index]
+    assert.ok(actual)
+    assert.equal(actual.summaryZh, expected.summaryZh, `${expected.fullName} summaryZh must fit deriveEcosystem limit`)
+    assert.equal(actual.summaryEn, expected.summaryEn, `${expected.fullName} summaryEn must fit deriveEcosystem limit`)
+    assert.equal(actual.icon, expected.icon)
+    assert.equal(actual.homepage, expected.homepage ? new URL(expected.homepage).toString() : undefined)
+    assert.deepEqual(actual.notice, expected.notice)
+  }
 })
 
 test('deriveMarket parses ecosystem block, rebuilds GitHub URLs, and drops unsafe entries or homepages', () => {
@@ -125,6 +179,13 @@ test('EcosystemView reports github and homepage link clicks through onEcosystemC
   }))
 
   assert.equal(findAll(tree, node => node.type === 'img' && node.props.src === 'https://cdn.jsdelivr.net/gh/bruc3van/dsmatrix@v2.0.0/resources/icon-app.png').length, 1)
+  const dsmatrixEntry = ECOSYSTEM_FALLBACK.entries.find(entry => entry.fullName === 'bruc3van/dsmatrix')!
+  const dsmatrixDesc = findAll(
+    tree,
+    node => node.type === 'p' && node.props.className === 'dsh_market_desc' && textOf(node) === dsmatrixEntry.summaryEn,
+  )[0]
+  assert.ok(dsmatrixDesc, 'expected full untruncated DSMatrix description paragraph')
+  assert.equal(dsmatrixDesc.props['data-clipped'], undefined)
   const desktopHomepage = findAll(
     tree,
     node => node.type === 'a' && node.props.href === 'https://dsmatrix.app/',

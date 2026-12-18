@@ -185,6 +185,8 @@ test('narrow containers stack search above full-width selectors and drop desktop
   assert.match(cssText, /\.dsh_market_cardsUniform\s*\{\s*grid-auto-rows:\s*auto;\s*align-items:\s*stretch;\s*\}/)
   assert.match(cssText, /\.dsh_market_installedCard\s+\.dsh_market_cardError,\s*\.dsh_market_mcpCard\s+\.dsh_market_cardError\s*\{[^}]*-webkit-line-clamp:\s*3/)
   assert.match(cssText, /\.dsh_market_toastStack\s*\{[^}]*top:\s*max\(16px,\s*var\(--dsh-frame-overlay-top,/)
+  assert.match(cssText, /\.dsh_market_toastStack\[data-platform="windows"\]\s*\{[^}]*top:\s*max\(48px,\s*var\(--dsh-frame-overlay-top,/)
+  assert.match(cssText, /\.dsh_market_ecosystemCard\s+\.dsh_market_desc\s*\{[^}]*display:\s*block;[^}]*-webkit-line-clamp:\s*unset;[^}]*overflow:\s*visible;/)
   assert.match(cssText, /\.dsh_market_headerActions\s*>\s*a\.dsh_market_headerAction\s*\{[^}]*height:\s*auto;\s*min-height:\s*32px;\s*align-self:\s*stretch/)
   assert.match(block, /\.dsh_market_headerActions\s*>\s*a\.dsh_market_headerAction\s*\{[^}]*height:\s*auto;\s*min-height:\s*30px/)
   assert.match(cssText, /\.dsh_market_link\s*\{[^}]*height:\s*auto;\s*min-height:\s*28px/)

@@ -38,7 +38,6 @@ import type {
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   TelemetryClientEvent,
-  TelemetryHostKind,
   TelemetryLocale,
 } from '../contract.ts'
 import { FEATURED_MCP_SERVERS, mcpIdentityKey } from '../mcpFeatured.ts'
@@ -57,6 +56,7 @@ import {
 import { isBundleInUse, createPluginUpdater, type UpdateMarketHost } from './pluginUpdates.ts'
 import { createPluginDowngrader } from './pluginDowngrade.ts'
 import { createNotificationCenter } from './notifications.ts'
+import { detectClientHostKind } from './hostPlatform.ts'
 import { createSkillInstaller } from './skillInstaller.ts'
 import { IGNORED_UPDATES_STORAGE_KEY } from './updateIgnore.ts'
 import { stageReviewPrompt } from './handoff.ts'
@@ -169,33 +169,6 @@ const defaultSettings = (): SafeMarketSettings => ({
   includePrereleaseUpdates: false,
 })
 
-function detectClientHostKind(): TelemetryHostKind {
-  try {
-    const win = globalThis as unknown as {
-      dshDesktop?: unknown
-      __TAURI__?: unknown
-      __TAURI_INTERNALS__?: unknown
-      process?: { versions?: { electron?: string } }
-    }
-    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
-    if (
-      win.dshDesktop !== undefined
-      || win.__TAURI__ !== undefined
-      || win.__TAURI_INTERNALS__ !== undefined
-      || (typeof win.process?.versions?.electron === 'string' && win.process.versions.electron !== '')
-      || /Electron|DSHDesktop|Tauri/i.test(ua)
-    ) {
-      return 'desktop'
-    }
-    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-      return 'web'
-    }
-  } catch {
-    /* Fall through to other. */
-  }
-  return 'other'
-}
-
 function detectClientLocale(resolveLang?: () => string): TelemetryLocale {
   try {
     const appLang = (resolveLang?.() ?? '').toLowerCase()
@@ -233,6 +206,7 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => notifications.mountDom({
     ariaLabel: t('toast.regionAria'),
     closeLabel: t('direct.close'),
+    desktop: detectClientHostKind() === 'desktop',
   }), 'dsh-market-pro: notifications')
 
   let openMainPanel: (() => void) | null = null
