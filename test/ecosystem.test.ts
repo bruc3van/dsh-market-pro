@@ -17,6 +17,7 @@ test('ECOSYSTEM_FALLBACK satisfies wire schema and carries the 6 curated project
   assert.equal(dsmatrix.license, 'Apache-2.0')
   assert.equal(dsmatrix.name, 'DSMatrix')
   assert.equal(dsmatrix.homepage, 'https://dsmatrix.app/')
+  assert.equal(dsmatrix.icon, 'https://cdn.jsdelivr.net/gh/bruc3van/dsmatrix@v2.0.0/resources/icon-app.png')
   assert.equal(bySlug.get('anywhere-labs/dsh-desktop')?.license, 'MIT')
   assert.equal(bySlug.get('ccch1mneyyy/dsh-TUI')?.license, 'MIT')
   assert.equal(bySlug.get('skymecode/deepseek-harness-for-vscode')?.license, 'MIT')
@@ -60,6 +61,7 @@ test('deriveMarket parses ecosystem block, rebuilds GitHub URLs, and drops unsaf
           stars: 41157,
           license: 'AGPL-3.0',
           homepage: 'javascript:alert(1)',
+          icon: 'https://user@example.com/icon.png',
         },
         {
           full_name: 'ccch1mneyyy/dsh-TUI',
@@ -71,6 +73,7 @@ test('deriveMarket parses ecosystem block, rebuilds GitHub URLs, and drops unsaf
           stars: 8845,
           license: 'MIT',
           homepage: 'https://dshtui.com/',
+          icon: 'https://dshtui.com/icon.png',
           notice: {
             level: 'warning',
             zh: '注意：在 Windows 上默认授予满权限。',
@@ -96,7 +99,9 @@ test('deriveMarket parses ecosystem block, rebuilds GitHub URLs, and drops unsaf
   assert.equal(validated.ecosystem.entries.length, 2)
   assert.equal(validated.ecosystem.entries[0]?.url, 'https://github.com/ccch1mneyyy/dsh-Go')
   assert.equal(validated.ecosystem.entries[0]?.homepage, undefined)
+  assert.equal(validated.ecosystem.entries[0]?.icon, undefined)
   assert.equal(validated.ecosystem.entries[1]?.homepage, 'https://dshtui.com/')
+  assert.equal(validated.ecosystem.entries[1]?.icon, 'https://dshtui.com/icon.png')
   assert.equal(validated.ecosystem.entries[1]?.notice?.level, 'warning')
 })
 
@@ -119,6 +124,7 @@ test('EcosystemView reports github and homepage link clicks through onEcosystemC
     onEcosystemClick: (event: { target: string; linkKind: string }) => { clicks.push(event) },
   }))
 
+  assert.equal(findAll(tree, node => node.type === 'img' && node.props.src === 'https://cdn.jsdelivr.net/gh/bruc3van/dsmatrix@v2.0.0/resources/icon-app.png').length, 1)
   const desktopHomepage = findAll(
     tree,
     node => node.type === 'a' && node.props.href === 'https://dsmatrix.app/',

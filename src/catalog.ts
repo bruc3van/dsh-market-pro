@@ -97,8 +97,9 @@ const SCHEMA_VERSION = 2
  * 14 — V4 weekly download totals (`dw`) and npmmirror breakdown (`dm`) across all catalog npm packages.
  * 15 — Curated non-plugin DSH ecosystem showcase (`ecosystem`) carried in the catalog envelope.
  * 16 — Preserve long multi-branch `engines.dsh` ranges (`MAX_DSH_ENGINE_LENGTH = 2000`, `||`-boundary bounded).
+ * 17 — Preserve custom icons for ecosystem entries.
  */
-export const CATALOG_FORMAT = 16
+export const CATALOG_FORMAT = 17
 
 /** The editorial list is capped. Published subscription packages are not. */
 const FEATURED_LIMIT = 1000
@@ -359,6 +360,7 @@ function deriveEcosystem(raw: unknown): MarketEcosystem | undefined {
       language?: unknown
       pushed_at?: unknown
       homepage?: unknown
+      icon?: unknown
       platforms?: unknown
       archived?: unknown
       notice?: unknown
@@ -382,6 +384,7 @@ function deriveEcosystem(raw: unknown): MarketEcosystem | undefined {
     const language = clipCatalogText(item.language, 40)
     const pushedAt = addedDay(item.pushed_at)
     const homepage = safeEcosystemHttpsUrl(item.homepage)
+    const icon = safeEcosystemHttpsUrl(item.icon)
     const platforms = Array.isArray(item.platforms)
       ? [...new Set(item.platforms.map(value => clipCatalogText(value, 24)).filter(Boolean))].slice(0, 8)
       : []
@@ -408,6 +411,7 @@ function deriveEcosystem(raw: unknown): MarketEcosystem | undefined {
       ...(language ? { language } : {}),
       ...(pushedAt ? { pushedAt } : {}),
       ...(homepage ? { homepage } : {}),
+      ...(icon ? { icon } : {}),
       ...(platforms.length > 0 ? { platforms } : {}),
       ...(item.archived === true ? { archived: true } : {}),
       ...(notice !== undefined ? { notice } : {}),

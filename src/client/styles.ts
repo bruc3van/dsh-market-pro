@@ -1723,6 +1723,10 @@ export const cssText = `
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
 }
+.dsh_market_ecosystemCard .dsh_market_desc {
+  display: block;
+  overflow-wrap: anywhere;
+}
 .dsh_market_desc[data-clipped="true"] { cursor: help; }
 .dsh_market_desc:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));

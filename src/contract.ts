@@ -123,6 +123,7 @@ export interface MarketEcosystemEntry {
   readonly language?: string
   readonly pushedAt?: string
   readonly homepage?: string
+  readonly icon?: string
   readonly platforms?: readonly string[]
   readonly archived?: boolean
   readonly notice?: MarketEcosystemNotice
@@ -663,6 +664,7 @@ export const marketEcosystemEntrySchema = z.object({
   language: z.string().optional(),
   pushedAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   homepage: z.string().refine(isHttpsUrl, 'homepage must be an https URL').optional(),
+  icon: z.string().refine(isHttpsUrl, 'icon must be an https URL').optional(),
   platforms: z.array(z.string().min(1)).readonly().optional(),
   archived: z.boolean().optional(),
   notice: marketEcosystemNoticeSchema.optional(),

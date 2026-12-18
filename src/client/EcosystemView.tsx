@@ -112,9 +112,9 @@ export function EcosystemView({
               entry.archived ? t('repository.archived') : '',
             ].filter(part => part !== '')
             return (
-              <li key={entry.fullName} className="dsh_market_card dsh_market_catalogCard">
+              <li key={entry.fullName} className="dsh_market_card dsh_market_catalogCard dsh_market_ecosystemCard">
                 <div className="dsh_market_head">
-                  <PluginLogo name={entry.name} fullName={entry.fullName} />
+                  <PluginLogo src={entry.icon} name={entry.name} fullName={entry.fullName} />
                   <div className="dsh_market_identity">
                     <span className="dsh_market_name" title={entry.name}>{entry.name}</span>
                     <span className="dsh_market_packageName" title={entry.fullName}>{entry.fullName}</span>
