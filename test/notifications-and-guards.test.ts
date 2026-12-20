@@ -1078,3 +1078,587 @@ test('MarketSection routes background toast via focusTask with unified dedupeKey
     ;(globalThis as any).window = prevWindow
   }
 })
+
+test('MarketSection hides header chips for clean outcomes while keeping attention chips and view-result focus', async () => {
+  const { MarketSection } = await loadClientBundle(`
+    export { MarketSection } from './src/client/MarketSection.tsx'
+  `)
+  const skillItem = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+  const makeStore = <T>(initial: T) => {
+    let snap = initial
+    const listeners = new Set<() => void>()
+    return {
+      getSnapshot: () => snap,
+      setSnapshot(next: T) {
+        snap = next
+        for (const listener of listeners) listener()
+      },
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+    }
+  }
+
+  const idleDirect: any = {
+    phase: 'idle', origin: 'catalog', spec: '', message: '', pendingBuilds: [], recovering: false, queue: [],
+  }
+  const idleUpdate: any = {
+    phase: 'idle', packageName: '', installed: '', choices: [], selected: '', message: '', warnings: [], omitted: 0, revision: 0,
+    available: {}, availableDetails: {}, ignored: {},
+    batch: { phase: 'idle', items: [], currentIndex: -1, stopRequested: false },
+  }
+  const idleDowngrade: any = {
+    phase: 'idle', packageName: '', installed: '', registry: '', isSelf: false,
+    choices: [], selected: '', totalVersions: 0, message: '', revision: 0,
+  }
+  const idleBatchUninstall: any = {
+    phase: 'idle', items: [], currentIndex: -1, stopRequested: false, revision: 0,
+  }
+  const idleSkill: any = {
+    phase: 'idle', item: null, scope: 'user-dsh', projectDir: '', message: '', cancelled: false, revision: 0,
+  }
+
+  const directStore = makeStore(idleDirect)
+  const updateStore = makeStore(idleUpdate)
+  const downgradeStore = makeStore(idleDowngrade)
+  const batchUninstallStore = makeStore(idleBatchUninstall)
+  const skillStore = makeStore(idleSkill)
+
+  let directReset = 0
+  let updateClosed = 0
+  let downgradeClosed = 0
+  let batchUpdateReset = 0
+  let batchUninstallReset = 0
+  let skillReset = 0
+  let taskFocusListener: ((target: any) => void) | undefined
+
+  const directInstaller = {
+    ...directStore,
+    listRegistries: async () => null,
+    start: async () => {},
+    startManual: async () => {},
+    approve: async () => {},
+    cancel: async () => {},
+    retry: async () => {},
+    recover: async () => {},
+    reset: () => { directReset += 1 },
+  }
+  const pluginUpdater = {
+    ...updateStore,
+    check: async () => {}, select: () => {}, confirm: async () => {}, close: () => { updateClosed += 1 },
+    ignoreVersion: () => {}, ignoreAllUpdates: () => {}, unignore: () => {},
+    resetBatch: () => { batchUpdateReset += 1 }, requestStopBatch: () => {},
+    probe: async () => {},
+    pendingBuilds: () => [],
+  }
+  const pluginDowngrader = {
+    ...downgradeStore, open: async () => {}, select: () => {}, confirm: async () => {}, close: () => { downgradeClosed += 1 },
+  }
+  const batchUninstaller = {
+    ...batchUninstallStore, requestStop: () => {}, reset: () => { batchUninstallReset += 1 },
+  }
+  const skillInstaller = {
+    ...skillStore, start: async () => {}, cancel: () => {}, reset: () => { skillReset += 1 },
+  }
+
+  const catalogPlugin = {
+    fullName: 'owner/dsh-new',
+    owner: 'owner',
+    name: 'dsh-new',
+    packageName: 'dsh-new',
+    url: 'https://github.com/owner/dsh-new',
+    description: 'Demo installable plugin',
+    stars: 42,
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: '2026-12-01',
+    defaultBranch: 'main',
+    category: 'tools',
+    categoryZh: '工具',
+    categoryEn: 'Tools',
+    featured: true,
+    installStatus: 'command' as const,
+    installInfo: {
+      mode: 'command' as const,
+      targets: [{ install: 'dsh-new@1.0.0', profile: 'dsh', note: '' }],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  }
+  const installedPkg = {
+    packageName: 'dsh-demo',
+    version: '1.0.0',
+    description: 'Demo installed package',
+    repository: '',
+    enabled: true,
+    bundleEnabled: true,
+    self: false,
+    inBox: false,
+    unregistered: false,
+    error: '',
+    entries: [],
+    installKind: 'registry' as const,
+    heldDown: false,
+  }
+
+  const renderer = createTestRenderer()
+  const element = RealReact.createElement(MarketSection, {
+    useScope: (select: (snap: unknown) => unknown) => select({
+      value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false },
+      settingsReady: true,
+      profile: 'web',
+      version: '1.29.1',
+      dshVersion: '0.3.0',
+    }),
+    loadCatalog: async () => ({
+      catalog: {
+        items: [catalogPlugin],
+        categories: [{ key: 'tools', zh: '工具', en: 'Tools', count: 1 }],
+        fetchedAt: '2026-12-01T00:00:00Z',
+      },
+      stale: false,
+      error: '',
+    }),
+    peekCatalog: () => null,
+    listSkills: async () => ({ skills: [], complete: true, error: '' }),
+    skillsSession: { getSnapshot: () => 'ready', subscribe: () => () => {} },
+    canOpenFolder: async () => false,
+    openFolder: async () => {},
+    install: async () => ({ ok: true as const }),
+    installIntoNewWorkspace: async () => ({ ok: true as const }),
+    chooseWorkspace: async () => ({ ok: false as const, reason: 'cancelled' as const }),
+    workspaceReadiness: { getSnapshot: () => 'present' as const, subscribe: () => () => {} },
+    listInstalled: async () => ({ packages: [installedPkg], profile: 'web', error: '' }),
+    setInstalledEnabled: async () => ({ packages: [], profile: 'web', error: '' }),
+    uninstallInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+    directInstaller,
+    pluginUpdater,
+    pluginDowngrader,
+    batchUninstaller,
+    skillInstaller,
+    subscribeTaskFocus: (listener: (target: any) => void) => {
+      taskFocusListener = listener
+      return () => { taskFocusListener = undefined }
+    },
+    close: () => {},
+    t,
+  })
+
+  const prevWindow = (globalThis as any).window
+  ;(globalThis as any).window = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+  }
+  try {
+    const chipGroups = () => findAll(renderer.render(element), n => n.props.className === 'dsh_market_bgTaskChipGroup')
+    const chipDismisses = () => findAll(renderer.render(element), n => n.props.className === 'dsh_market_bgTaskDismiss')
+
+    renderer.render(element)
+    renderer.flushEffects()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    renderer.flushEffects()
+    await new Promise<void>(resolve => setImmediate(resolve))
+
+    // 1. Clean outcomes across all 6 task types must not render any header chip
+    directStore.setSnapshot({
+      ...idleDirect, phase: 'done', spec: 'demo-a@1.0.0', application: 'applied',
+      queue: [{ spec: 'demo-a@1.0.0', phase: 'done', application: 'applied', message: '' }],
+    })
+    assert.equal(chipGroups().length, 0)
+
+    directStore.setSnapshot({
+      ...idleDirect, phase: 'done', spec: 'demo-a@1.0.0', application: 'cancelled',
+      queue: [{ spec: 'demo-a@1.0.0', phase: 'done', application: 'cancelled', message: '' }],
+    })
+    assert.equal(chipGroups().length, 0)
+
+    updateStore.setSnapshot({
+      ...idleUpdate,
+      phase: 'done',
+      packageName: 'dsh-notify-me',
+      available: { 'dsh-demo': '1.1.0' },
+      availableDetails: {
+        'dsh-demo': { packageName: 'dsh-demo', installed: '1.0.0', version: '1.1.0', kind: 'registry', source: { registry: '' } },
+      },
+      result: { from: '1.28.13', to: '1.28.15', step: 'install', result: { application: 'applied' } },
+      batch: {
+        phase: 'done', currentIndex: 0, stopRequested: false,
+        items: [{ packageName: 'dsh-notify-me', from: '1.28.13', to: '1.28.15', kind: 'registry', source: { registry: '' }, prerelease: false, self: false, status: 'applied' }],
+      },
+    })
+    downgradeStore.setSnapshot({
+      ...idleDowngrade,
+      phase: 'done',
+      packageName: 'dsh-demo',
+      result: { from: '2.0.0', to: '1.0.0', step: 'install', result: { application: 'applied' } },
+    })
+    batchUninstallStore.setSnapshot({
+      ...idleBatchUninstall,
+      phase: 'done',
+      items: [{ packageName: 'dsh-old', version: '1.0.0', self: false, inBox: false, unregistered: false, status: 'removed' }],
+    })
+    skillStore.setSnapshot({
+      ...idleSkill,
+      phase: 'done',
+      item: skillItem,
+      result: { ok: true, id: skillItem.id, name: skillItem.name, scope: 'user-dsh', targetPath: '/tmp/s', fileCount: 2, hasScripts: false },
+    })
+    assert.equal(chipGroups().length, 0, 'clean success outcomes must not duplicate toast with persistent header chips')
+
+    // Clean skill cancel without backupPath must not render a chip
+    skillStore.setSnapshot({
+      ...idleSkill,
+      phase: 'error',
+      cancelled: true,
+      item: skillItem,
+      result: { ok: false, id: skillItem.id, name: skillItem.name, scope: 'user-dsh', targetPath: '', fileCount: 0, hasScripts: false, code: 'cancelled', error: '' },
+    })
+    assert.equal(chipGroups().length, 0)
+
+    // Clicking "View result" on the toast must NOT reset and must still open the update result modal
+    taskFocusListener?.('update')
+    const reopenedUpdate = renderer.render(element)
+    assert.equal(updateClosed, 0)
+    assert.ok(findAll(reopenedUpdate, n => textOf(n).includes(zh['update.applied'])).length > 0)
+    const closeBtn = findAll(reopenedUpdate, n => n.type === 'button' && n.props['aria-label'] === zh['direct.close'])[0]
+    assert.ok(closeBtn)
+    closeBtn.props.onClick()
+    assert.equal(updateClosed, 1)
+
+    // 2. Normal entry points must clear stale clean outcomes so users land on fresh forms
+    const batchUpdateBtn = findAll(renderer.render(element), n => n.type === 'button' && textOf(n).includes(zh['installed.updateAll']))[0]
+    assert.ok(batchUpdateBtn, 'expected header batch update button')
+    batchUpdateBtn.props.onClick()
+    assert.equal(batchUpdateReset, 1)
+    findAll(renderer.render(element), n => n.type === 'button' && n.props['aria-label'] === zh['direct.close'])[0]?.props.onClick()
+
+    const manualBtn = findAll(renderer.render(element), n => n.type === 'button' && textOf(n).includes(zh['manual.open']))[0]
+    assert.ok(manualBtn, 'expected manual install button')
+    manualBtn.props.onClick()
+    assert.equal(directReset, 1)
+    findAll(renderer.render(element), n => n.type === 'button' && n.props['aria-label'] === zh['direct.close'])[0]?.props.onClick()
+
+    directStore.setSnapshot({
+      ...idleDirect, phase: 'done', origin: 'catalog', spec: 'dsh-new@1.0.0', application: 'cancelled',
+      queue: [{ spec: 'dsh-new@1.0.0', phase: 'done', application: 'cancelled', message: '' }],
+    })
+    const directCardBtn = findAll(renderer.render(element), n => n.type === 'button' && textOf(n) === zh['direct.install'])[0]
+    assert.ok(directCardBtn, 'expected catalog direct install button')
+    directCardBtn.props.onClick()
+    assert.equal(directReset, 2)
+    findAll(renderer.render(element), n => n.type === 'button' && n.props['aria-label'] === zh['direct.close'])[0]?.props.onClick()
+
+    const installedTab = findAll(renderer.render(element), n => n.type === 'button' && textOf(n).includes(zh['installed.chip']))[0]
+    assert.ok(installedTab, 'expected installed tab chip')
+    installedTab.props.onClick()
+    const batchUninstallBtn = findAll(renderer.render(element), n => n.type === 'button' && textOf(n) === zh['installed.batchUninstall'])[0]
+    assert.ok(batchUninstallBtn, 'expected batch uninstall button')
+    batchUninstallBtn.props.onClick()
+    assert.equal(batchUninstallReset, 1)
+    findAll(renderer.render(element), n => n.type === 'button' && n.props['aria-label'] === zh['direct.close'])[0]?.props.onClick()
+
+    const skillsTab = findAll(renderer.render(element), n => n.type === 'button' && n.props.role === 'tab' && String(n.props.id ?? '').endsWith('-tab-skills'))[0]
+    assert.ok(skillsTab, 'expected skills tab')
+    skillsTab.props.onClick()
+    renderer.flushEffects()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const skillInstallBtn = findAll(renderer.render(element), n => n.type === 'button' && textOf(n) === zh['direct.install'])[0]
+    assert.ok(skillInstallBtn, 'expected featured skill install button')
+    skillInstallBtn.props.onClick()
+    assert.equal(skillReset, 1)
+    findAll(renderer.render(element), n => n.type === 'button' && n.props['aria-label'] === zh['direct.close'])[0]?.props.onClick()
+
+    // Switch back to plugins tab and reset counters before attention assertions
+    const pluginsTab = findAll(renderer.render(element), n => n.type === 'button' && n.props.role === 'tab' && String(n.props.id ?? '').endsWith('-tab-plugins'))[0]
+    pluginsTab?.props.onClick()
+    directStore.setSnapshot(idleDirect)
+    downgradeStore.setSnapshot(idleDowngrade)
+    batchUninstallStore.setSnapshot(idleBatchUninstall)
+    skillStore.setSnapshot(idleSkill)
+    updateStore.setSnapshot(idleUpdate)
+    directReset = 0
+    updateClosed = 0
+    downgradeClosed = 0
+    batchUpdateReset = 0
+    batchUninstallReset = 0
+    skillReset = 0
+
+    // 3. Attention outcomes must keep dismissible warn/error chips (and never short-circuit on cancelled)
+    // 3a. Direct queue: earlier restart-required + later cancelled must still show warn chip
+    directStore.setSnapshot({
+      ...idleDirect,
+      phase: 'done',
+      origin: 'catalog',
+      spec: 'demo-b@1.0.0',
+      application: 'cancelled',
+      queue: [
+        { spec: 'demo-a@1.0.0', phase: 'done', application: 'restart-required', message: '' },
+        { spec: 'demo-b@1.0.0', phase: 'done', application: 'cancelled', message: '' },
+      ],
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+    chipDismisses()[0]!.props.onClick()
+    assert.equal(directReset, 1)
+    directStore.setSnapshot(idleDirect)
+
+    // 3b. Single update: restart-required, cancelled + selectionRestore failed, cancelled + restore failed/restart, bundle-in-use
+    updateStore.setSnapshot({
+      ...idleUpdate,
+      phase: 'done',
+      packageName: 'dsh-notify-me',
+      result: { from: '1.28.13', to: '1.28.15', step: 'install', result: { application: 'restart-required' } },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+    chipDismisses()[0]!.props.onClick()
+    assert.equal(updateClosed, 1)
+
+    updateStore.setSnapshot({
+      ...idleUpdate,
+      phase: 'done',
+      packageName: 'dsh-notify-me',
+      selectionRestore: 'failed',
+      result: { from: '1.28.13', to: '1.28.15', step: 'remove', result: { application: 'cancelled' } },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+
+    updateStore.setSnapshot({
+      ...idleUpdate,
+      phase: 'done',
+      packageName: 'dsh-notify-me',
+      result: { from: '1.28.13', to: '1.28.15', step: 'install', result: { application: 'cancelled' }, restore: { application: 'failed' } },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'error')
+
+    updateStore.setSnapshot({
+      ...idleUpdate,
+      phase: 'done',
+      packageName: 'dsh-notify-me',
+      result: { from: '1.28.13', to: '1.28.15', step: 'install', result: { application: 'cancelled' }, restore: { application: 'restart-required' } },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+
+    updateStore.setSnapshot({
+      ...idleUpdate,
+      phase: 'done',
+      packageName: 'dsh-notify-me',
+      result: { from: '1.28.13', to: '1.28.15', step: 'remove', result: { application: 'failed', error: { code: 'bundle-in-use' } } },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+
+    // 3c. Batch update: skipped and restart-required
+    updateStore.setSnapshot({
+      ...idleUpdate,
+      batch: {
+        phase: 'done', currentIndex: 0, stopRequested: false,
+        items: [{ packageName: 'dsh-skip', from: '1.0.0', to: '1.1.0', kind: 'registry', source: { registry: '' }, prerelease: false, self: false, status: 'skipped' }],
+      },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+    chipDismisses()[0]!.props.onClick()
+    assert.equal(batchUpdateReset, 1)
+
+    updateStore.setSnapshot({
+      ...idleUpdate,
+      batch: {
+        phase: 'done', currentIndex: 0, stopRequested: false,
+        items: [{ packageName: 'dsh-restart', from: '1.0.0', to: '1.1.0', kind: 'registry', source: { registry: '' }, prerelease: false, self: false, status: 'restart-required' }],
+      },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+    updateStore.setSnapshot(idleUpdate)
+
+    // 3d. Downgrade: pending recovery (no dismiss), cancelled + selectionRestore failed, cancelled + restore failed, bundle-in-use
+    downgradeStore.setSnapshot({
+      ...idleDowngrade,
+      phase: 'unknown',
+      packageName: 'dsh-demo',
+      pending: { packageName: 'dsh-demo', requestId: 'req-1', from: '2.0.0', to: '1.0.0', removedFirst: true, wasEnabled: true },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+    assert.equal(chipDismisses().length, 0)
+
+    downgradeStore.setSnapshot({
+      ...idleDowngrade,
+      phase: 'done',
+      packageName: 'dsh-demo',
+      selectionRestore: 'failed',
+      result: { from: '2.0.0', to: '1.0.0', step: 'remove', result: { application: 'cancelled' } },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+    chipDismisses()[0]!.props.onClick()
+    assert.equal(downgradeClosed, 1)
+
+    downgradeStore.setSnapshot({
+      ...idleDowngrade,
+      phase: 'done',
+      packageName: 'dsh-demo',
+      result: { from: '2.0.0', to: '1.0.0', step: 'install', result: { application: 'cancelled' }, restore: { application: 'failed' } },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'error')
+
+    downgradeStore.setSnapshot({
+      ...idleDowngrade,
+      phase: 'done',
+      packageName: 'dsh-demo',
+      result: { from: '2.0.0', to: '1.0.0', step: 'remove', result: { application: 'failed', error: { code: 'bundle-in-use' } } },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+    downgradeStore.setSnapshot(idleDowngrade)
+
+    // 3e. Batch uninstall: removed-with-faults (warn + dismiss) and failed (error)
+    batchUninstallStore.setSnapshot({
+      ...idleBatchUninstall,
+      phase: 'done',
+      items: [{ packageName: 'dsh-old', version: '1.0.0', self: false, inBox: false, unregistered: false, status: 'removed-with-faults' }],
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+    chipDismisses()[0]!.props.onClick()
+    assert.equal(batchUninstallReset, 1)
+
+    batchUninstallStore.setSnapshot({
+      ...idleBatchUninstall,
+      phase: 'done',
+      items: [{ packageName: 'dsh-old', version: '1.0.0', self: false, inBox: false, unregistered: false, status: 'failed' }],
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'error')
+    batchUninstallStore.setSnapshot(idleBatchUninstall)
+
+    // 3f. Skill install: exists (warn + dismiss) and cancelled with rollback backupPath (error)
+    skillStore.setSnapshot({ ...idleSkill, phase: 'exists', item: skillItem })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'warn')
+    chipDismisses()[0]!.props.onClick()
+    assert.equal(skillReset, 1)
+
+    skillStore.setSnapshot({
+      ...idleSkill,
+      phase: 'error',
+      cancelled: true,
+      item: skillItem,
+      result: { ok: false, id: skillItem.id, name: skillItem.name, scope: 'user-dsh', targetPath: '/tmp/s', fileCount: 0, hasScripts: false, code: 'cancelled', error: 'rolled back', backupPath: '/tmp/bak' },
+    })
+    assert.equal(chipGroups()[0]?.props['data-tone'], 'error')
+  } finally {
+    ;(globalThis as any).window = prevWindow
+  }
+})
+
+test('notifications resume success toast timer on pointercancel and window blur, and remove blur listener on dispose', async () => {
+  const makeNode = (tagName: string) => {
+    const attrs = new Map<string, string>()
+    const listeners = new Map<string, Array<(e?: any) => void>>()
+    const children: any[] = []
+    const node: any = {
+      tagName: tagName.toUpperCase(),
+      id: '',
+      className: '',
+      type: '',
+      textContent: '',
+      children,
+      parentNode: null as any,
+      setAttribute(name: string, value: string) { attrs.set(name, String(value)) },
+      getAttribute(name: string) { return attrs.get(name) ?? null },
+      appendChild(child: any) {
+        if (child.parentNode) child.parentNode.removeChild(child)
+        child.parentNode = node
+        children.push(child)
+        return child
+      },
+      insertBefore(child: any, ref: any) {
+        if (child.parentNode) child.parentNode.removeChild(child)
+        child.parentNode = node
+        const idx = ref === null ? -1 : children.indexOf(ref)
+        if (idx >= 0) children.splice(idx, 0, child)
+        else children.push(child)
+        return child
+      },
+      removeChild(child: any) {
+        const idx = children.indexOf(child)
+        if (idx >= 0) children.splice(idx, 1)
+        child.parentNode = null
+      },
+      remove() { node.parentNode?.removeChild(node) },
+      contains(target: any) {
+        if (target === node) return true
+        return children.some((c: any) => c.contains?.(target))
+      },
+      addEventListener(type: string, fn: (e?: any) => void) {
+        const list = listeners.get(type) ?? []
+        list.push(fn)
+        listeners.set(type, list)
+      },
+      dispatch(type: string, event: any = {}) {
+        for (const fn of listeners.get(type) ?? []) fn(event)
+      },
+    }
+    return node
+  }
+
+  const prevDocument = (globalThis as any).document
+  const prevWindow = (globalThis as any).window
+  const body = makeNode('body')
+  const windowListeners = new Map<string, Set<(e?: any) => void>>()
+  ;(globalThis as any).document = {
+    body,
+    createElement: (tag: string) => makeNode(tag),
+    createElementNS: (_ns: string, tag: string) => makeNode(tag),
+    getElementById: (id: string) => body.children.find((c: any) => c.id === id) ?? null,
+  }
+  ;(globalThis as any).window = {
+    addEventListener(type: string, fn: (e?: any) => void) {
+      let set = windowListeners.get(type)
+      if (!set) { set = new Set(); windowListeners.set(type, set) }
+      set.add(fn)
+    },
+    removeEventListener(type: string, fn: (e?: any) => void) {
+      windowListeners.get(type)?.delete(fn)
+    },
+  }
+  const dispatchWindow = (type: string) => {
+    for (const fn of [...(windowListeners.get(type) ?? [])]) fn({})
+  }
+  try {
+    const center = createNotificationCenter()
+    const dispose = center.mountDom()
+    assert.equal(windowListeners.get('blur')?.size, 1)
+
+    // pointercancel releases hover and lets the success toast auto-dismiss
+    center.push({ tone: 'success', title: 'CancelHover', durationMs: 50 })
+    const toast1 = body.children[0].children[0]
+    toast1.dispatch('pointerenter')
+    await new Promise(resolve => setTimeout(resolve, 75))
+    assert.equal(center.getSnapshot().length, 1, 'toast must stay paused while hovered before pointercancel')
+    toast1.dispatch('pointercancel')
+    await new Promise(resolve => setTimeout(resolve, 75))
+    assert.equal(center.getSnapshot().length, 0, 'success toast must dismiss after pointercancel')
+
+    // window blur releases hover when not focused
+    center.push({ tone: 'success', title: 'BlurHover', durationMs: 50 })
+    const toast2 = body.children[0].children[0]
+    toast2.dispatch('pointerenter')
+    await new Promise(resolve => setTimeout(resolve, 75))
+    assert.equal(center.getSnapshot().length, 1, 'toast must stay paused while hovered before window blur')
+    dispatchWindow('blur')
+    await new Promise(resolve => setTimeout(resolve, 75))
+    assert.equal(center.getSnapshot().length, 0, 'success toast must dismiss after window blur releases hover')
+
+    // window blur keeps toast paused if focused until focusout
+    center.push({ tone: 'success', title: 'BlurWithFocus', durationMs: 50 })
+    const toast3 = body.children[0].children[0]
+    toast3.dispatch('pointerenter')
+    toast3.dispatch('focusin')
+    dispatchWindow('blur')
+    await new Promise(resolve => setTimeout(resolve, 75))
+    assert.equal(center.getSnapshot().length, 1, 'toast must stay paused while focused after window blur')
+    toast3.dispatch('focusout', { relatedTarget: null })
+    await new Promise(resolve => setTimeout(resolve, 75))
+    assert.equal(center.getSnapshot().length, 0, 'toast must dismiss after focusout')
+
+    dispose()
+    assert.equal(windowListeners.get('blur')?.size ?? 0, 0, 'dispose must remove window blur listener')
+  } finally {
+    ;(globalThis as any).document = prevDocument
+    ;(globalThis as any).window = prevWindow
+  }
+})

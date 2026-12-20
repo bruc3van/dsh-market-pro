@@ -241,6 +241,7 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
 
     const closeLabel = mountOptions?.closeLabel ?? 'Close'
     const renderedById = new Map<string, HTMLElement>()
+    const hoverReleasers = new Map<string, () => void>()
 
     const buildCard = (item: NotificationItem): HTMLElement => {
       const card = document.createElement('div')
@@ -251,14 +252,18 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
 
       let hovered = false
       let focused = false
+      const releaseHover = () => {
+        if (!hovered) return
+        hovered = false
+        if (!focused) resume(item.id)
+      }
+      hoverReleasers.set(item.id, releaseHover)
       card.addEventListener('pointerenter', () => {
         hovered = true
         pause(item.id)
       })
-      card.addEventListener('pointerleave', () => {
-        hovered = false
-        if (!focused) resume(item.id)
-      })
+      card.addEventListener('pointerleave', releaseHover)
+      card.addEventListener('pointercancel', releaseHover)
       card.addEventListener('focusin', () => {
         focused = true
         pause(item.id)
@@ -327,6 +332,7 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
         if (!liveIds.has(id)) {
           node.remove()
           renderedById.delete(id)
+          hoverReleasers.delete(id)
         }
       }
       for (let i = 0; i < items.length; i += 1) {
@@ -343,11 +349,23 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
       }
     }
 
+    const onWindowBlur = () => {
+      for (const release of [...hoverReleasers.values()]) release()
+    }
+    const listenWindowBlur = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+    if (listenWindowBlur) {
+      window.addEventListener('blur', onWindowBlur)
+    }
+
     reconcile()
     const unsubscribe = subscribe(reconcile)
 
     return () => {
       unsubscribe()
+      if (listenWindowBlur && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('blur', onWindowBlur)
+      }
+      hoverReleasers.clear()
       clear()
       renderedById.clear()
       stack.remove()

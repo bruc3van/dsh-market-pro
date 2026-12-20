@@ -3375,10 +3375,6 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 36%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, var(--dsw-alias-bg-layer-2));
 }
-.dsh_market_bgTaskChipGroup[data-tone="done"] {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 36%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 8%, var(--dsw-alias-bg-layer-2));
-}
 .dsh_market_bgTaskChipGroup[data-tone="warn"] {
   border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 38%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-layer-2));
@@ -3399,9 +3395,6 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 .dsh_market_bgTaskDot {
   flex: none; width: 7px; height: 7px; border-radius: 50%; corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
-}
-.dsh_market_bgTaskChipGroup[data-tone="done"] .dsh_market_bgTaskDot {
-  background: var(--dsw-alias-state-success-primary);
 }
 .dsh_market_bgTaskChipGroup[data-tone="warn"] .dsh_market_bgTaskDot {
   background: var(--dsw-alias-state-warn-primary);

@@ -641,9 +641,8 @@ export function apply(ctx: ClientContext): void {
     const target: MarketTaskTarget = snap.origin === 'manual' ? 'manual-install' : 'direct-install'
     if (wasActive && snap.phase === 'done') {
       if (snap.application !== 'cancelled' && snap.queue.some(entry => entry.phase === 'idle')) return
-      if (snap.application === 'cancelled') {
-        notifications.push({ tone: 'info', title: t('toast.installCancelledTitle'), detail: label, dedupeKey: 'direct-install' })
-      } else if (snap.application === 'restart-required') {
+      const queueNeedsAttention = snap.queue.some(entry => entry.application === 'restart-required' || entry.application === 'overridden')
+      if (snap.application === 'restart-required' || snap.application === 'overridden' || queueNeedsAttention) {
         notifications.push({
           tone: 'warning',
           title: t('toast.installRestartTitle'),
@@ -651,6 +650,8 @@ export function apply(ctx: ClientContext): void {
           action: { label: t('task.viewResult'), onClick: () => focusTask(target) },
           dedupeKey: 'direct-install',
         })
+      } else if (snap.application === 'cancelled') {
+        notifications.push({ tone: 'info', title: t('toast.installCancelledTitle'), detail: label, dedupeKey: 'direct-install' })
       } else {
         notifications.push({
           tone: 'success',
@@ -766,7 +767,16 @@ export function apply(ctx: ClientContext): void {
       const transition = snap.result ? `${name} v${snap.result.from} → v${snap.result.to}` : name
       if (snap.phase === 'done' && snap.result) {
         const app = snap.result.result.application
-        if (isBundleInUse(snap.result) || app === 'overridden') {
+        const restoreApp = snap.result.restore?.application
+        if (restoreApp === 'failed') {
+          notifications.push({
+            tone: 'error',
+            title: t('toast.updateFailedTitle'),
+            detail: transition,
+            action: { label: t('task.viewResult'), onClick: () => focusTask('update') },
+            dedupeKey: 'plugin-update',
+          })
+        } else if (isBundleInUse(snap.result) || app === 'overridden') {
           notifications.push({
             tone: 'warning',
             title: t('toast.updateRestartTitle'),
@@ -782,9 +792,11 @@ export function apply(ctx: ClientContext): void {
             action: { label: t('task.viewResult'), onClick: () => focusTask('update') },
             dedupeKey: 'plugin-update',
           })
-        } else if (app === 'cancelled') {
-          notifications.push({ tone: 'info', title: t('update.cancelled'), detail: name, dedupeKey: 'plugin-update' })
-        } else if (app === 'restart-required' || snap.selectionRestore === 'failed') {
+        } else if (
+          app === 'restart-required'
+          || snap.selectionRestore === 'failed'
+          || (restoreApp !== undefined && restoreApp !== 'applied')
+        ) {
           notifications.push({
             tone: 'warning',
             title: t('toast.updateRestartTitle'),
@@ -792,6 +804,8 @@ export function apply(ctx: ClientContext): void {
             action: { label: t('task.viewResult'), onClick: () => focusTask('update') },
             dedupeKey: 'plugin-update',
           })
+        } else if (app === 'cancelled') {
+          notifications.push({ tone: 'info', title: t('update.cancelled'), detail: name, dedupeKey: 'plugin-update' })
         } else {
           notifications.push({
             tone: 'success',
@@ -818,7 +832,7 @@ export function apply(ctx: ClientContext): void {
       const succeeded = items.filter(item => item.status === 'applied' || item.status === 'restart-required').length
       const failed = items.filter(item => item.status === 'failed' || item.status === 'unknown' || item.status === 'overridden' || item.status === 'cancelled').length
       const skipped = items.filter(item => item.status === 'skipped').length
-      const hasRestart = items.some(item => item.status === 'restart-required' || item.restoreApplication === 'restart-required' || isBundleInUse(item.result))
+      const hasRestart = items.some(item => item.status === 'restart-required' || (item.restoreApplication !== undefined && item.restoreApplication !== 'applied') || item.selectionRestore === 'failed' || isBundleInUse(item.result))
       const detail = skipped > 0
         ? t('batchUpdate.summarySkipped', { total: String(total), succeeded: String(succeeded), failed: String(failed), skipped: String(skipped) })
         : t('batchUpdate.summary', { total: String(total), succeeded: String(succeeded), failed: String(failed) })
@@ -854,7 +868,16 @@ export function apply(ctx: ClientContext): void {
     const transition = snap.result ? `${name} v${snap.result.from} → v${snap.result.to}` : name
     if (snap.phase === 'done' && snap.result) {
       const app = snap.result.result.application
-      if (isBundleInUse(snap.result) || app === 'restart-required' || app === 'overridden' || snap.selectionRestore === 'failed') {
+      const restoreApp = snap.result.restore?.application
+      if (restoreApp === 'failed') {
+        notifications.push({
+          tone: 'error',
+          title: t('toast.downgradeFailedTitle'),
+          detail: transition,
+          action: { label: t('task.viewResult'), onClick: () => focusTask('downgrade') },
+          dedupeKey: 'plugin-downgrade',
+        })
+      } else if (isBundleInUse(snap.result) || app === 'overridden') {
         notifications.push({
           tone: 'warning',
           title: t('toast.downgradeRestartTitle'),
@@ -866,6 +889,18 @@ export function apply(ctx: ClientContext): void {
         notifications.push({
           tone: 'error',
           title: t('toast.downgradeFailedTitle'),
+          detail: transition,
+          action: { label: t('task.viewResult'), onClick: () => focusTask('downgrade') },
+          dedupeKey: 'plugin-downgrade',
+        })
+      } else if (
+        app === 'restart-required'
+        || snap.selectionRestore === 'failed'
+        || (restoreApp !== undefined && restoreApp !== 'applied')
+      ) {
+        notifications.push({
+          tone: 'warning',
+          title: t('toast.downgradeRestartTitle'),
           detail: transition,
           action: { label: t('task.viewResult'), onClick: () => focusTask('downgrade') },
           dedupeKey: 'plugin-downgrade',
