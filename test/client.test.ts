@@ -1056,7 +1056,7 @@ test('refreshTooltip helpers normalize versions, timestamps, and middle-dot labe
       timestamp: '2026-11-28T10:02:28.547Z',
       timestampKind: 'updated',
     }),
-    `社区插件目录 v0.20261128.4 · 更新于 ${expectedLocal}`,
+    `dsh-market-pro.com 插件目录 v0.20261128.4 · 更新于 ${expectedLocal}`,
   )
   assert.equal(
     buildRefreshTooltip(t, {
