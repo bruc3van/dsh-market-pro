@@ -214,6 +214,26 @@ test('classifyInstallError maps arbitrary error strings and structured hints to 
   assert.equal(classifyInstallError('ERR_PNPM_GIT_RESOLVE_FAILED', { stage: 'install', errorCode: 'network', packageKind: 'network' }), 'git_failed')
   assert.equal(classifyInstallError('Command failed with ENOENT: pnpm add https://github.com/a/b.git', { stage: 'install' }), 'pnpm_missing')
   assert.equal(classifyInstallError('Command failed with ENOENT: git clone https://github.com/a/pnpm-plugin', { stage: 'install' }), 'git_failed')
+
+  // Narrowed compat guard: generic peer dep warnings must not hide operation errors.
+  assert.equal(classifyInstallError('ERR_PNPM_ENOENT: warning unmet peer dependency', { stage: 'install' }), 'operation_error')
+  assert.equal(classifyInstallError('ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION: peer dep check skipped', { stage: 'install' }), 'operation_error')
+  assert.equal(classifyInstallError('warning: unmet peer dep react@19', { stage: 'enable', errorCode: 'operation-error' }), 'operation_error')
+  assert.equal(classifyInstallError('ERR_PNPM_PEER_DEP_ISSUES: strict peer deps', { stage: 'install' }), 'compat')
+
+  // Skill download-failed: hard structural/TLS errors take precedence over earlier timeout attempts.
+  assert.equal(
+    classifyInstallError('download timed out; jsDelivr fallback: skill directory exceeds maximum 200 files limit', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'invalid_spec',
+  )
+  assert.equal(
+    classifyInstallError('download timed out; jsDelivr fallback: UNABLE_TO_VERIFY_LEAF_SIGNATURE', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'tls_error',
+  )
+  assert.equal(
+    classifyInstallError('fetch failed (ECONNRESET); jsDelivr fallback: HTTP 403 from jsDelivr (abc): jsDelivr 50MB limit', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'network',
+  )
 })
 
 test('extractInstallErrorDetail returns strictly whitelisted <stage>:<machineCode> without leaking sensitive text', () => {
@@ -244,6 +264,22 @@ test('extractInstallErrorDetail returns strictly whitelisted <stage>:<machineCod
   assert.equal(
     extractInstallErrorDetail('completely unknown prose without stage'),
     undefined,
+  )
+  assert.equal(
+    extractInstallErrorDetail('unexpected eof while installing tarball', { stage: 'install' }),
+    'install:UNEXPECTED_EOF',
+  )
+  assert.equal(
+    extractInstallErrorDetail('connection closed by remote host', { stage: 'install' }),
+    'install:CONNECTION_CLOSED',
+  )
+  assert.equal(
+    extractInstallErrorDetail('connection closed', { stage: 'connect', mcpReason: 'gave-up' }),
+    'connect:MCP_CONNECTION_CLOSED',
+  )
+  assert.equal(
+    extractInstallErrorDetail('HTTP 403 from jsDelivr (abc): jsDelivr 50MB limit', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'connect:JSDELIVR_SIZE_403',
   )
 
   // Privacy invariant: arbitrary paths, tokens, private URLs, and package names must never leak.

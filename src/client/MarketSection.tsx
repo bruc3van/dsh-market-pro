@@ -2984,7 +2984,12 @@ export function MarketSection({
     const profile = snapshot.profile
     if (profile === null || !item.fullName) return
     void runReview(SELF_CARD_KEY, buildInstallPrompt(t, { profile, repo: item.fullName, name: item.name }),
-      workspaceReadiness.getSnapshot() === 'none').then(ok => { if (ok) closeInstallPanel() })
+      workspaceReadiness.getSnapshot() === 'none').then(ok => {
+      if (ok) {
+        directInstaller?.reset()
+        closeInstallPanel()
+      }
+    })
   }
   const aiPickCard = cards[AI_PICK_CARD_KEY]
   const tryAiAssistant = (): void => {

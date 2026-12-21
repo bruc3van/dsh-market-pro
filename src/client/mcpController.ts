@@ -218,7 +218,18 @@ const initial: McpSnapshot = {
 /** Credential descriptions travel in batches of at most this many references. */
 const CREDENTIAL_BATCH = 64
 
-const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
+const message = (error: unknown): string => {
+  const base = error instanceof Error ? error.message : String(error)
+  const record = error !== null && typeof error === 'object' ? error as { code?: unknown; cause?: unknown } : undefined
+  const directCode = typeof record?.code === 'string' ? record.code.trim() : ''
+  const causeRecord = record?.cause !== null && typeof record?.cause === 'object'
+    ? record.cause as { code?: unknown }
+    : undefined
+  const causeCode = typeof causeRecord?.code === 'string' ? causeRecord.code.trim() : ''
+  const code = directCode || causeCode
+  if (code !== '' && !base.includes(code)) return `${base} (${code})`
+  return base
+}
 const failure = (reply: { error: { code: string; message: string } }): string => `${reply.error.code}: ${reply.error.message}`
 
 const statusErrorOf = (status: McpStatus): string => {

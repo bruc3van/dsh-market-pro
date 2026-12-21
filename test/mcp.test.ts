@@ -1295,3 +1295,36 @@ test('inspectMcpContext groups standalone serverRows containing __ without manag
   const result = inspectMcpContext(ctx, [row])
   assert.deepEqual(result.tools, [{ server: 'my__srv', tools: [{ name: 'mcp__my__srv__lookup', description: 'Lookup' }] }])
 })
+
+test('MCP controller preserves error.code and error.cause.code on thrown save failures', async () => {
+  const savedOutcomes: Array<{ ok: boolean; message: string }> = []
+  let mode: 'direct' | 'cause' = 'direct'
+  const { hosts } = fakeHosts({
+    mutate: () => {
+      if (mode === 'direct') {
+        throw Object.assign(new Error('request failed'), { code: 'ETIMEDOUT' })
+      }
+      throw new Error('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) })
+    },
+  })
+  const controller = createMcpController({
+    ...hosts,
+    onSaveOutcome: ({ ok, message }) => { savedOutcomes.push({ ok, message }) },
+  }, { debounceMs: 1 })
+  const detach = controller.attach()
+  await settle()
+
+  const first = await controller.save({ ...emptyDraft(), name: 'srv-a', command: 'npx', args: ['srv-a'] })
+  assert.equal(first.ok, false)
+  assert.equal(first.message, 'request failed (ETIMEDOUT)')
+
+  mode = 'cause'
+  const second = await controller.save({ ...emptyDraft(), name: 'srv-b', command: 'npx', args: ['srv-b'] })
+  assert.equal(second.ok, false)
+  assert.equal(second.message, 'fetch failed (ECONNRESET)')
+  assert.deepEqual(savedOutcomes, [
+    { ok: false, message: 'request failed (ETIMEDOUT)' },
+    { ok: false, message: 'fetch failed (ECONNRESET)' },
+  ])
+  detach()
+})

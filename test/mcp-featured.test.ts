@@ -577,3 +577,18 @@ test('featuredForServer resolves curated servers by launch target and optional t
     undefined,
   )
 })
+
+test('all package-launcher stdio featured MCP servers configure startupTimeoutMs >= 120s', () => {
+  const launchers = new Set(['npx', 'uvx', 'bunx', 'pipx', 'docker'])
+  for (const item of FEATURED_MCP_SERVERS) {
+    if (item.transport !== 'stdio') continue
+    if (!launchers.has((item.command ?? '').trim().toLowerCase())) continue
+    assert.ok(
+      typeof item.startupTimeoutMs === 'number' && item.startupTimeoutMs >= 120_000,
+      `${item.id} (${item.command}) must set startupTimeoutMs >= 120000`,
+    )
+  }
+  assert.equal(byId('playwright').startupTimeoutMs, 120_000)
+  assert.equal(byId('12306').startupTimeoutMs, 120_000)
+  assert.equal(byId('markitdown').startupTimeoutMs, 120_000)
+})

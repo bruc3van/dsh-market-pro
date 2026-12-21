@@ -125,17 +125,84 @@ export async function readInstalledSkillFeaturedId(
   return undefined
 }
 
-const DEFAULT_FETCH_TIMEOUT_MS = 12_000
+const DEFAULT_HEADER_TIMEOUT_MS = 10_000
+const DEFAULT_IDLE_TIMEOUT_MS = 15_000
+const DEFAULT_TOTAL_TIMEOUT_MS = 60_000
+const DEFAULT_HEDGE_DELAY_MS = 2_500
+const DEFAULT_BODY_HEDGE_DELAY_MS = 8_000
 const JSDELIVR_DATA_API_BASE = 'https://data.jsdelivr.com/v1/packages/gh'
-const JSDELIVR_FILE_HOSTS = ['fastly.jsdelivr.net', 'cdn.jsdelivr.net'] as const
+const JSDELIVR_FILE_HOSTS = [
+  'fastly.jsdelivr.net',
+  'gcore.jsdelivr.net',
+  'testingcf.jsdelivr.net',
+  'cdn.jsdelivr.net',
+] as const
 const JSDELIVR_CONCURRENCY = 6
 const MAX_JSDELIVR_MANIFEST_BYTES = 4 * 1024 * 1024
 const DEFAULT_EXTRACT_LIMITS: SubdirExtractLimits = {
-  maxCompressedBytes: 64 * 1024 * 1024,
-  maxDecompressedBytes: 192 * 1024 * 1024,
-  maxExtractedBytes: 10 * 1024 * 1024,
-  maxFileBytes: 2 * 1024 * 1024,
-  maxFiles: 200,
+  maxCompressedBytes: 256 * 1024 * 1024,
+  maxDecompressedBytes: 512 * 1024 * 1024,
+  maxExtractedBytes: 48 * 1024 * 1024,
+  maxFileBytes: 4 * 1024 * 1024,
+  maxFiles: 2_000,
+}
+
+interface RequestTimeouts {
+  readonly headerTimeoutMs: number
+  readonly idleTimeoutMs: number
+  readonly totalTimeoutMs: number
+}
+
+function resolveRequestTimeouts(timeoutMs?: number): RequestTimeouts {
+  if (timeoutMs !== undefined) {
+    return {
+      headerTimeoutMs: timeoutMs,
+      idleTimeoutMs: timeoutMs,
+      totalTimeoutMs: Math.max(timeoutMs * 4, timeoutMs),
+    }
+  }
+  return {
+    headerTimeoutMs: DEFAULT_HEADER_TIMEOUT_MS,
+    idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+    totalTimeoutMs: DEFAULT_TOTAL_TIMEOUT_MS,
+  }
+}
+
+function createRequestDeadline(parentSignal: AbortSignal, timeouts: RequestTimeouts): {
+  readonly signal: AbortSignal
+  markProgress(): void
+  dispose(): void
+} {
+  const controller = new AbortController()
+  const onParentAbort = (): void => { controller.abort(parentSignal.reason) }
+  if (parentSignal.aborted) {
+    controller.abort(parentSignal.reason)
+  } else {
+    parentSignal.addEventListener('abort', onParentAbort, { once: true })
+  }
+  let stageTimer: ReturnType<typeof setTimeout> | undefined
+  const totalTimer = setTimeout(() => {
+    controller.abort(new Error('download timed out'))
+  }, timeouts.totalTimeoutMs)
+  const resetStageTimer = (ms: number): void => {
+    if (stageTimer !== undefined) clearTimeout(stageTimer)
+    if (controller.signal.aborted) return
+    stageTimer = setTimeout(() => {
+      controller.abort(new Error('download timed out'))
+    }, ms)
+  }
+  resetStageTimer(timeouts.headerTimeoutMs)
+  return {
+    signal: controller.signal,
+    markProgress() {
+      resetStageTimer(timeouts.idleTimeoutMs)
+    },
+    dispose() {
+      if (stageTimer !== undefined) clearTimeout(stageTimer)
+      clearTimeout(totalTimer)
+      parentSignal.removeEventListener('abort', onParentAbort)
+    },
+  }
 }
 
 const SCRIPT_PATH_PATTERN = /(^|\/)scripts?\//i
@@ -443,6 +510,7 @@ export interface InstallFeaturedSkillOptions {
   readonly fetchImpl?: typeof fetch
   readonly archiveUrls?: (source: string, commit: string) => readonly string[]
   readonly timeoutMs?: number
+  readonly hedgeDelayMs?: number
   readonly limits?: SubdirExtractLimits
   /** Enable jsDelivr GitHub CDN failover when direct GitHub tarball URLs fail (default true). */
   readonly jsDelivrFallback?: boolean
@@ -452,7 +520,12 @@ export interface InstallFeaturedSkillOptions {
   readonly renameImpl?: typeof rename
 }
 
-async function readResponseWithLimit(response: Response, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+async function readResponseWithLimit(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal,
+  onProgress?: () => void,
+): Promise<Buffer> {
   if (signal?.aborted) {
     void response.body?.cancel().catch(() => undefined)
     throw signal.reason instanceof Error ? signal.reason : new Error('download aborted')
@@ -473,6 +546,7 @@ async function readResponseWithLimit(response: Response, maxBytes: number, signa
       }
       if (done) break
       if (value === undefined || value.byteLength === 0) continue
+      onProgress?.()
       total += value.byteLength
       if (total > maxBytes) {
         throw new Error(`downloaded file exceeded ${maxBytes} bytes limit`)
@@ -483,6 +557,47 @@ async function readResponseWithLimit(response: Response, maxBytes: number, signa
   } finally {
     signal?.removeEventListener('abort', onAbort)
     void reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
+}
+
+async function readResponseSnippet(
+  response: Response,
+  maxBytes: number,
+  signal?: AbortSignal,
+  onProgress?: () => void,
+): Promise<Buffer> {
+  if (signal?.aborted) {
+    void response.body?.cancel().catch(() => undefined)
+    throw signal.reason instanceof Error ? signal.reason : new Error('download aborted')
+  }
+  if (response.body === null) return Buffer.alloc(0)
+  const reader = response.body.getReader()
+  const onAbort = (): void => {
+    void reader.cancel(signal?.reason).catch(() => undefined)
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const chunks: Buffer[] = []
+  let total = 0
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read()
+      if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error('download aborted')
+      }
+      if (done) break
+      if (value === undefined || value.byteLength === 0) continue
+      onProgress?.()
+      const remaining = maxBytes - total
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value
+      chunks.push(Buffer.from(slice))
+      total += slice.byteLength
+    }
+    return Buffer.concat(chunks, total)
+  } finally {
+    signal?.removeEventListener('abort', onAbort)
+    void reader.cancel().catch(() => undefined)
+    reader.releaseLock()
   }
 }
 
@@ -542,39 +657,43 @@ async function fetchBufferWithLimit(
   url: string,
   headers: Record<string, string>,
   signal: AbortSignal,
-  timeoutMs: number,
+  timeouts: RequestTimeouts,
   maxBytes: number,
-): Promise<{ readonly ok: true; readonly buffer: Buffer } | { readonly ok: false; readonly status: number }> {
-  const attemptController = new AbortController()
-  const onAbort = (): void => { attemptController.abort(signal.reason) }
-  if (signal.aborted) {
-    attemptController.abort(signal.reason)
-  } else {
-    signal.addEventListener('abort', onAbort, { once: true })
-  }
-  const timer = setTimeout(() => { attemptController.abort(new Error('download timed out')) }, timeoutMs)
+): Promise<{ readonly ok: true; readonly buffer: Buffer } | { readonly ok: false; readonly status: number; readonly errorBody: string }> {
+  const deadline = createRequestDeadline(signal, timeouts)
   try {
     const response = await fetchImpl(url, {
       headers,
       redirect: 'follow',
-      signal: attemptController.signal,
+      signal: deadline.signal,
     })
     if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined)
-      return { ok: false, status: response.status }
+      let errorBody = ''
+      if (response.status === 403 && response.body !== null) {
+        try {
+          const buf = await readResponseSnippet(response, 2048, deadline.signal, () => deadline.markProgress())
+          errorBody = buf.toString('utf8')
+        } catch (error) {
+          if (signal.aborted) throw error
+          void response.body?.cancel().catch(() => undefined)
+        }
+      } else {
+        void response.body?.cancel().catch(() => undefined)
+      }
+      return { ok: false, status: response.status, errorBody }
     }
-    const buffer = await readResponseWithLimit(response, maxBytes, attemptController.signal)
+    deadline.markProgress()
+    const buffer = await readResponseWithLimit(response, maxBytes, deadline.signal, () => deadline.markProgress())
     return { ok: true, buffer }
   } finally {
-    clearTimeout(timer)
-    signal.removeEventListener('abort', onAbort)
+    deadline.dispose()
   }
 }
 
 /**
  * China-friendly fallback using jsDelivr's official GitHub package file tree
- * (`data.jsdelivr.com`) and Fastly/CDN edges (`fastly.jsdelivr.net`,
- * `cdn.jsdelivr.net`) when `codeload.github.com` and `api.github.com` fail.
+ * (`data.jsdelivr.com`) and Fastly/GCore/TestingCF/CDN edges when
+ * `codeload.github.com` and `api.github.com` fail or stall.
  */
 export async function fetchSkillSubdirFromJsDelivr(
   source: string,
@@ -587,10 +706,11 @@ export async function fetchSkillSubdirFromJsDelivr(
     readonly limits?: SubdirExtractLimits
     readonly dataApiBase?: string
     readonly fileHosts?: readonly string[]
+    readonly onHeaders?: () => void
   } = {},
 ): Promise<{ readonly ok: true; readonly files: ReadonlyMap<string, Buffer> } | { readonly ok: false; readonly error: string }> {
   const fetchImpl = options.fetchImpl ?? fetch
-  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
+  const timeouts = resolveRequestTimeouts(options.timeoutMs)
   const limits = options.limits ?? DEFAULT_EXTRACT_LIMITS
   const dataApiBase = (options.dataApiBase ?? JSDELIVR_DATA_API_BASE).replace(/\/+$/, '')
   const fileHosts = options.fileHosts ?? JSDELIVR_FILE_HOSTS
@@ -604,12 +724,17 @@ export async function fetchSkillSubdirFromJsDelivr(
       manifestUrl,
       { 'user-agent': 'dsh-market-pro', accept: 'application/json' },
       signal,
-      timeoutMs,
+      timeouts,
       MAX_JSDELIVR_MANIFEST_BYTES,
     )
     if (!manifestFetch.ok) {
+      const lowerBody = manifestFetch.errorBody.toLowerCase()
+      if (manifestFetch.status === 403 && (lowerBody.includes('50 mb') || lowerBody.includes('size exceeded'))) {
+        return { ok: false, error: `HTTP 403 from jsDelivr (${ref}): jsDelivr 50MB limit` }
+      }
       return { ok: false, error: `HTTP ${String(manifestFetch.status)} from jsDelivr (${ref})` }
     }
+    options.onHeaders?.()
     manifestJson = JSON.parse(manifestFetch.buffer.toString('utf8'))
   } catch (error) {
     if (signal.aborted) return { ok: false, error: 'installation cancelled' }
@@ -668,7 +793,7 @@ export async function fetchSkillSubdirFromJsDelivr(
           fileUrl,
           { 'user-agent': 'dsh-market-pro' },
           signal,
-          timeoutMs,
+          timeouts,
           limits.maxFileBytes,
         )
         if (!fileFetch.ok) {
@@ -770,25 +895,35 @@ export async function installFeaturedSkillOnHost(
 
   const fetchImpl = options.fetchImpl ?? fetch
   const urls = (options.archiveUrls ?? skillArchiveUrls)(item.source, item.commit)
-  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
+  const timeouts = resolveRequestTimeouts(options.timeoutMs)
   const limits = options.limits ?? DEFAULT_EXTRACT_LIMITS
+  const hedgeDelayMs = options.hedgeDelayMs ?? (
+    options.timeoutMs !== undefined
+      ? Math.min(DEFAULT_HEDGE_DELAY_MS, Math.max(50, Math.floor(options.timeoutMs / 2)))
+      : DEFAULT_HEDGE_DELAY_MS
+  )
+  const bodyHedgeDelayMs = options.timeoutMs !== undefined
+    ? Math.min(DEFAULT_BODY_HEDGE_DELAY_MS, Math.max(hedgeDelayMs, options.timeoutMs))
+    : DEFAULT_BODY_HEDGE_DELAY_MS
 
-  let executeBits: ReadonlyMap<string, number> | undefined
-  let files: ReadonlyMap<string, Buffer> | undefined
-  const attemptErrors: string[] = []
-  const recordAttemptError = (msg: string): void => {
-    const clean = msg.trim()
-    if (clean !== '' && !attemptErrors.includes(clean)) attemptErrors.push(clean)
-  }
+  type SourceCandidate =
+    | { readonly kind: 'archive'; readonly url: string }
+    | { readonly kind: 'jsdelivr' }
+  type SourceOutcome =
+    | { readonly ok: true; readonly files: ReadonlyMap<string, Buffer>; readonly executeBits?: ReadonlyMap<string, number> }
+    | { readonly ok: false; readonly error: string }
 
-  for (const url of urls) {
-    if (signal.aborted) {
-      return failResult(item.id, item.name, request.scope, targetPath, 'cancelled', 'installation cancelled')
-    }
-    const attemptController = new AbortController()
-    const onAbort = (): void => { attemptController.abort(signal.reason) }
-    signal.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => { attemptController.abort(new Error('download timed out')) }, timeoutMs)
+  const candidates: SourceCandidate[] = [
+    ...urls.map(url => ({ kind: 'archive' as const, url })),
+    ...(options.jsDelivrFallback !== false ? [{ kind: 'jsdelivr' as const }] : []),
+  ]
+
+  const fetchArchiveCandidate = async (
+    url: string,
+    raceSignal: AbortSignal,
+    onHeaders: () => void,
+  ): Promise<SourceOutcome> => {
+    const deadline = createRequestDeadline(raceSignal, timeouts)
     try {
       const response = await fetchImpl(url, {
         headers: {
@@ -796,51 +931,160 @@ export async function installFeaturedSkillOnHost(
           accept: 'application/gzip, application/octet-stream, */*',
         },
         redirect: 'follow',
-        signal: attemptController.signal,
+        signal: deadline.signal,
       })
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined)
-        recordAttemptError(`HTTP ${String(response.status)} from ${new URL(url).hostname}`)
-        continue
+        return { ok: false, error: `HTTP ${String(response.status)} from ${new URL(url).hostname}` }
       }
-      const extracted = await extractSubdirFromTgzResponse(response, item.path, limits)
-      files = extracted.files
-      executeBits = extracted.executeBits
-      break
+      deadline.markProgress()
+      onHeaders()
+      const extracted = await extractSubdirFromTgzResponse(response, item.path, limits, {
+        signal: deadline.signal,
+        onProgress: () => deadline.markProgress(),
+      })
+      return { ok: true, files: extracted.files, executeBits: extracted.executeBits }
     } catch (error) {
-      if (signal.aborted) {
-        return failResult(item.id, item.name, request.scope, targetPath, 'cancelled', 'installation cancelled')
-      }
-      recordAttemptError(describeErrorWithCode(error))
+      if (raceSignal.aborted) return { ok: false, error: 'installation cancelled' }
+      return { ok: false, error: describeErrorWithCode(error) }
     } finally {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
+      deadline.dispose()
     }
   }
 
-  let lastError = attemptErrors.length > 0 ? attemptErrors.join('; ') : 'could not download skill archive'
+  const raceResult = await new Promise<
+    | { readonly ok: true; readonly files: ReadonlyMap<string, Buffer>; readonly executeBits?: ReadonlyMap<string, number> }
+    | { readonly ok: false; readonly cancelled: true }
+    | { readonly ok: false; readonly cancelled: false; readonly error: string }
+  >((resolveRace) => {
+    if (candidates.length === 0) {
+      resolveRace({ ok: false, cancelled: false, error: 'could not download skill archive' })
+      return
+    }
+    const raceController = new AbortController()
+    const combinedSignal = AbortSignal.any([raceController.signal, signal])
+    const errors: Array<string | undefined> = Array.from({ length: candidates.length }, () => undefined)
+    let nextIndex = 0
+    let active = 0
+    let settled = false
+    let hedgeTimer: ReturnType<typeof setTimeout> | undefined
 
-  if (files === undefined && options.jsDelivrFallback !== false && !signal.aborted) {
-    const mirror = await fetchSkillSubdirFromJsDelivr(item.source, item.commit, item.path, signal, {
-      fetchImpl,
-      timeoutMs,
-      limits,
-      ...(options.jsDelivrDataApiBase !== undefined ? { dataApiBase: options.jsDelivrDataApiBase } : {}),
-      ...(options.jsDelivrFileHosts !== undefined ? { fileHosts: options.jsDelivrFileHosts } : {}),
-    })
+    const clearHedge = (): void => {
+      if (hedgeTimer !== undefined) {
+        clearTimeout(hedgeTimer)
+        hedgeTimer = undefined
+      }
+    }
+
+    const settle = (value:
+      | { readonly ok: true; readonly files: ReadonlyMap<string, Buffer>; readonly executeBits?: ReadonlyMap<string, number> }
+      | { readonly ok: false; readonly cancelled: true }
+      | { readonly ok: false; readonly cancelled: false; readonly error: string },
+    ): void => {
+      if (settled) return
+      settled = true
+      clearHedge()
+      signal.removeEventListener('abort', onExternalAbort)
+      raceController.abort()
+      resolveRace(value)
+    }
+
+    const onExternalAbort = (): void => {
+      settle({ ok: false, cancelled: true })
+    }
     if (signal.aborted) {
+      settle({ ok: false, cancelled: true })
+      return
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true })
+
+    const scheduleHedge = (delayMs: number): void => {
+      clearHedge()
+      if (settled || nextIndex >= candidates.length) return
+      hedgeTimer = setTimeout(() => {
+        hedgeTimer = undefined
+        if (!settled) launchNext()
+      }, delayMs)
+    }
+
+    const finishIfExhausted = (): void => {
+      if (settled || active > 0 || nextIndex < candidates.length) return
+      const archiveErrors: string[] = []
+      let jsDelivrError = ''
+      for (let i = 0; i < candidates.length; i += 1) {
+        const msg = (errors[i] ?? '').trim()
+        if (msg === '') continue
+        if (candidates[i]!.kind === 'jsdelivr') {
+          jsDelivrError = msg
+        } else if (!archiveErrors.includes(msg)) {
+          archiveErrors.push(msg)
+        }
+      }
+      const baseError = archiveErrors.length > 0 ? archiveErrors.join('; ') : 'could not download skill archive'
+      const combined = jsDelivrError !== '' ? `${baseError}; jsDelivr fallback: ${jsDelivrError}` : baseError
+      settle({ ok: false, cancelled: false, error: combined })
+    }
+
+    const launchNext = (): void => {
+      if (settled || nextIndex >= candidates.length) return
+      const idx = nextIndex
+      const candidate = candidates[idx]!
+      nextIndex += 1
+      active += 1
+      let extended = false
+      scheduleHedge(hedgeDelayMs)
+
+      const onHeaders = (): void => {
+        if (!settled && !extended && idx === nextIndex - 1 && nextIndex < candidates.length) {
+          extended = true
+          scheduleHedge(bodyHedgeDelayMs)
+        }
+      }
+
+      const promise: Promise<SourceOutcome> = candidate.kind === 'archive'
+        ? fetchArchiveCandidate(candidate.url, combinedSignal, onHeaders)
+        : fetchSkillSubdirFromJsDelivr(item.source, item.commit, item.path, combinedSignal, {
+          fetchImpl,
+          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+          limits,
+          ...(options.jsDelivrDataApiBase !== undefined ? { dataApiBase: options.jsDelivrDataApiBase } : {}),
+          ...(options.jsDelivrFileHosts !== undefined ? { fileHosts: options.jsDelivrFileHosts } : {}),
+          onHeaders,
+        })
+
+      void promise.then((outcome) => {
+        if (settled) return
+        if (signal.aborted) {
+          settle({ ok: false, cancelled: true })
+          return
+        }
+        if (outcome.ok) {
+          settle({ ok: true, files: outcome.files, executeBits: outcome.executeBits })
+          return
+        }
+        active -= 1
+        errors[idx] = outcome.error
+        if ((active === 0 || idx === nextIndex - 1) && nextIndex < candidates.length) {
+          clearHedge()
+          launchNext()
+          return
+        }
+        finishIfExhausted()
+      })
+    }
+
+    launchNext()
+  })
+
+  if (!raceResult.ok) {
+    if (raceResult.cancelled) {
       return failResult(item.id, item.name, request.scope, targetPath, 'cancelled', 'installation cancelled')
     }
-    if (mirror.ok) {
-      files = mirror.files
-    } else {
-      lastError = `${lastError}; jsDelivr fallback: ${mirror.error}`
-    }
+    return failResult(item.id, item.name, request.scope, targetPath, 'download-failed', raceResult.error)
   }
 
-  if (files === undefined) {
-    return failResult(item.id, item.name, request.scope, targetPath, 'download-failed', lastError)
-  }
+  const files = raceResult.files
+  const executeBits = raceResult.executeBits
 
   const hasSkillDoc = [...files.keys()].some(rel => !rel.includes('/') && rel.toLowerCase() === 'skill.md')
   if (files.size === 0 || !hasSkillDoc) {

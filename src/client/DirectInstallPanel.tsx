@@ -139,9 +139,18 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
       : typeof remembered?.registry === 'string' && remembered.registry.trim() !== ''
         ? { registry: remembered.registry.trim() }
         : undefined
-    void installer.start(chosen.map(target => target.install), registryOption)
+    const autoFallbackRegistry = remembered === null || remembered.kind === 'offered'
+    void installer.start(chosen.map(target => target.install), {
+      ...registryOption,
+      ...(autoFallbackRegistry ? { autoFallbackRegistry: true } : {}),
+    })
   }
   const reviewTargets = showResult && !busy ? installedReviewTargets(state) : []
+  const showAgentFallback = showResult
+    && state.phase === 'failed'
+    && (failureHint === 'git-network' || failureHint === 'git-missing')
+    && Boolean(visibleItem?.fullName)
+    && onAgentInstall !== undefined
   const reviewButton = reviewTargets.length > 0 ? <MarketButton
     size="md"
     intent="secondary"
@@ -262,7 +271,7 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
         {manual && <p>{manual}</p>}
       </div>
     </details>}
-    {reviewTargets.length > 0 && reviewMessage && <p role="status">{reviewMessage}</p>}
+    {(reviewTargets.length > 0 || showAgentFallback) && reviewMessage && <p role="status">{reviewMessage}</p>}
     {guardHintVisible && (
       <p className="dsh_market_modalGuardHint" role="status">
         {t(onBackground && busy && state.phase !== 'unknown' ? 'modal.busyGuardBackground' : 'modal.busyGuard')}
@@ -307,12 +316,26 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
                     && latest.phase === 'done'
                     && (latest.application === 'applied' || latest.application === 'restart-required')
                   ) {
-                    writeStoredRegistry({ kind: 'offered', registry: targetRegistry })
+                    const settledRegistry = typeof latest.registry === 'string' && latest.registry.trim() !== ''
+                      ? latest.registry.trim()
+                      : targetRegistry
+                    writeStoredRegistry({ kind: 'offered', registry: settledRegistry })
                   }
                 })
               }}
             >
               {t(isNpmmirrorRegistryUrl(alternateRegistry) ? 'direct.retryNpmmirror' : 'direct.retryOfficial')}
+            </MarketButton>
+          )}
+          {showAgentFallback && (
+            <MarketButton
+              size="md"
+              intent="secondary"
+              disabled={reviewBusy || !reviewAvailable}
+              title={!reviewAvailable ? t('install.profilePending') : undefined}
+              onClick={() => { if (canDismiss) onAgentInstall!() }}
+            >
+              {reviewBusy ? t('installing') : t('direct.agentInstall')}
             </MarketButton>
           )}
           {!isIncompatFailure && (

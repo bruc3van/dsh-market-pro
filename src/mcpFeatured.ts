@@ -4576,11 +4576,21 @@ const BASE_FEATURED_MCP_SERVERS: readonly FeaturedMcpServer[] = [
   },
 ]
 
+const DEFAULT_STDIO_LAUNCHER_STARTUP_TIMEOUT_MS = 120_000
+const PACKAGE_LAUNCHER_COMMANDS = new Set(['npx', 'uvx', 'bunx', 'pipx', 'docker'])
+
+function withDefaultStartupTimeout(server: FeaturedMcpServer): FeaturedMcpServer {
+  if (server.transport !== 'stdio' || server.startupTimeoutMs !== undefined) return server
+  const cmd = (server.command ?? '').trim().toLowerCase()
+  if (!PACKAGE_LAUNCHER_COMMANDS.has(cmd)) return server
+  return { ...server, startupTimeoutMs: DEFAULT_STDIO_LAUNCHER_STARTUP_TIMEOUT_MS }
+}
+
 /** Curated 500 MCP servers verified for DSH's `stdio` and `streamable-http` manager. */
 export const FEATURED_MCP_SERVERS: readonly FeaturedMcpServer[] = [
   ...BASE_FEATURED_MCP_SERVERS,
   ...EXTRA_FEATURED_MCP_SERVERS,
-]
+].map(withDefaultStartupTimeout)
 
 /** Look up one curated server by its canonical id (case-insensitive). */
 export function findFeaturedMcpById(id: string): FeaturedMcpServer | undefined {

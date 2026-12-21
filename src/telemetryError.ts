@@ -219,10 +219,6 @@ function classifyTextFallback(text: string): TelemetryErrorCode {
     || text.includes('unsupported engine')
     || text.includes('err_pnpm_unsupported_engine')
     || text.includes('err_pnpm_peer_dep_issues')
-    || text.includes('peer dep')
-    || text.includes('peerdependency')
-    || text.includes('peer dependencies')
-    || text.includes('unmet peer')
   ) {
     return 'compat'
   }
@@ -365,6 +361,8 @@ function classifyTextFallback(text: string): TelemetryErrorCode {
     || text.includes('err_pnpm_broken_lockfile')
     || text.includes('err_pnpm_unexpected_store')
     || text.includes('err_pnpm_conflicting_config')
+    || text.includes('err_pnpm_minimum_release_age_violation')
+    || text.includes('err_pnpm_enoent')
   ) {
     return 'operation_error'
   }
@@ -411,16 +409,16 @@ export function classifyInstallError(raw: string, hints?: InstallErrorHints): Te
     }
     if (hints.skillErrorCode === 'download-failed') {
       if (text.includes('cancel') || text.includes('abort')) return 'cancelled'
-      if (isTimeoutText(text)) return 'timeout'
-      if (isTlsText(text)) return 'tls_error'
       if (
         text.includes('did not contain a root skill.md')
         || text.includes('did not contain skill.md')
         || text.includes('unsafe skill subpath')
         || /exceed(?:s|ed)?\b.*\b(?:bytes|size)\s+limit\b/.test(text)
+        || /(?:^|[^a-z])files?\s+limit\b/.test(text)
       ) {
         return 'invalid_spec'
       }
+      if (isTlsText(text)) return 'tls_error'
       if (isIntegrityText(text)) return 'integrity'
       if (
         /(?:http|status(?:\s+code)?)\s*429\b/.test(text)
@@ -429,7 +427,12 @@ export function classifyInstallError(raw: string, hints?: InstallErrorHints): Te
       ) {
         return 'rate_limited'
       }
-      if (text.includes('http 401') || text.includes('http 403')) return 'auth_failed'
+      if (isTimeoutText(text)) return 'timeout'
+      const withoutJsDelivrSizeLimit = text.replace(
+        /http\s+403\s+from\s+jsdelivr[^;]*(?:jsdelivr\s+50mb\s+limit|package\s+size\s+exceeded)[^;]*/gi,
+        '',
+      )
+      if (withoutJsDelivrSizeLimit.includes('http 401') || withoutJsDelivrSizeLimit.includes('http 403')) return 'auth_failed'
       if (text.includes('http 404') || text.includes('not found')) return 'not_found'
       return 'network'
     }
@@ -557,11 +560,16 @@ function extractMachineCode(raw: string, hints?: InstallErrorHints): string {
     return 'TAR_CORRUPT'
   }
   if (lower.includes('invalid jsdelivr manifest')) return 'JSDELIVR_BAD_MANIFEST'
+  if (lower.includes('jsdelivr 50mb limit') || (lower.includes('jsdelivr') && lower.includes('package size exceeded'))) {
+    return 'JSDELIVR_SIZE_403'
+  }
 
   const mcpRpcMatch = /\bmcp error (-32\d{3})\b/i.exec(raw)
   if (mcpRpcMatch !== null) return `MCP_ERR_${mcpRpcMatch[1]!.replace('-', '')}`
   if (lower.includes('connection closed') || lower.includes('transport closed') || lower.includes('unexpected eof')) {
-    return 'MCP_CONNECTION_CLOSED'
+    if (hints?.mcpReason !== undefined || lower.includes('mcp')) return 'MCP_CONNECTION_CLOSED'
+    if (lower.includes('unexpected eof')) return 'UNEXPECTED_EOF'
+    return 'CONNECTION_CLOSED'
   }
   if (lower.includes('settings-readonly')) return 'SETTINGS_READONLY'
   if (lower.includes('settings-unavailable')) return 'SETTINGS_UNAVAILABLE'

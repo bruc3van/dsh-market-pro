@@ -13,7 +13,13 @@ import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { registerDynamicAiTool } from './aiRegistry.ts'
 import { renderUntrustedToolOutput, wrapUntrustedData } from './aiSanitize.ts'
-import { classifyIncompatibleItems, type CompatibilityDirection, type IncompatibleRequirementItem } from './compatibility.ts'
+import {
+  classifyIncompatibleItems,
+  evaluateDshEngineRange,
+  extractDshEngineFromRequirements,
+  type CompatibilityDirection,
+  type IncompatibleRequirementItem,
+} from './compatibility.ts'
 import { expectedNpmTarget, isInstallSpec, packageNameFromInstallSpec, parseGitHubInstallSpec } from './installInfo.ts'
 import { PACKAGE_NAME, PACKAGE_NAME_PATTERN, VERSION_PATTERN } from './shapes.ts'
 import { excerptForTelemetry } from './telemetryError.ts'
@@ -802,6 +808,105 @@ export function classifyInstallOrigin(catalog: MarketCatalog, spec: string): Exc
   return catalog.items.some(item => exact(item) || sameRepo(item)) || picks.some(sameRepo) ? 'community' : 'unlisted'
 }
 
+const NPMMIRROR_REGISTRY = 'https://registry.npmmirror.com/'
+const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org/'
+
+function isNpmmirrorRegistryUrl(registry: string | null | undefined): boolean {
+  if (typeof registry !== 'string' || registry.trim() === '') return false
+  try {
+    return new URL(registry).hostname.toLowerCase() === 'registry.npmmirror.com'
+  } catch {
+    return registry.toLowerCase().includes('registry.npmmirror.com')
+  }
+}
+
+function registryCompareKey(registry: string | null | undefined): string {
+  if (typeof registry !== 'string' || registry.trim() === '') return ''
+  try {
+    const parsed = new URL(registry)
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '').toLowerCase()
+  } catch {
+    return registry.trim().replace(/\/+$/, '').toLowerCase()
+  }
+}
+
+function findCatalogPrecheckCompatIssue(
+  catalog: MarketCatalog,
+  spec: string,
+  dshVersion: string,
+  options?: { readonly profile?: string; readonly resolvedVersion?: string },
+): {
+  readonly direction: CompatibilityDirection
+  readonly runtimeVersion: string
+  readonly requiredRange: string
+  readonly recommendedTarget?: string
+} | undefined {
+  const trimmed = spec.trim()
+  const specPackage = packageNameFromInstallSpec(trimmed)
+  const isBareNpmSpec = specPackage !== '' && trimmed === specPackage
+  const preferredProfile = options?.profile?.trim() ?? ''
+  const resolvedVersion = options?.resolvedVersion?.trim() || undefined
+  const candidates = [
+    ...(catalog.featured?.entries ?? []).map(entry => entry.item),
+    ...(catalog.subscription?.entries ?? []).map(entry => entry.item),
+    ...catalog.items,
+  ]
+  for (const item of candidates) {
+    const info = item.installInfo
+    if (info === undefined || info.mode !== 'command' || info.targets.length === 0) continue
+    const singleFallback = info.targets.length === 1
+      ? extractDshEngineFromRequirements(info.requirements)
+      : undefined
+    const matchesTarget = (entry: (typeof info.targets)[number]): boolean =>
+      entry.install === trimmed
+      || (isBareNpmSpec && packageNameFromInstallSpec(entry.install).toLowerCase() === specPackage.toLowerCase())
+    const matching = info.targets.filter(matchesTarget)
+    if (matching.length === 0) continue
+    const target = (preferredProfile !== ''
+      ? matching.find(entry => entry.profile === preferredProfile || entry.profile === '')
+      : undefined) ?? matching[0]!
+
+    if (isBareNpmSpec && target.compatFallback !== undefined) {
+      if (resolvedVersion === undefined || resolvedVersion === target.compatFallback.latestVersion) {
+        const latestIssue = evaluateDshEngineRange(dshVersion, target.compatFallback.latestEngine)
+        if (latestIssue !== undefined) {
+          return {
+            direction: latestIssue.direction,
+            runtimeVersion: latestIssue.runtimeVersion,
+            requiredRange: latestIssue.requiredRange,
+            recommendedTarget: target.install,
+          }
+        }
+        if (target.compatFallback.latestEngine !== undefined) return undefined
+      }
+      continue
+    }
+
+    if (isBareNpmSpec) {
+      const pinned = expectedNpmTarget(target.install)
+      if (pinned !== undefined && resolvedVersion !== undefined && resolvedVersion !== pinned.version) {
+        continue
+      }
+    }
+
+    const engine = target.dshEngine ?? singleFallback
+    if (engine === undefined) continue
+    const issue = evaluateDshEngineRange(dshVersion, engine)
+    if (issue === undefined) return undefined
+    const compatibleSibling = info.targets.find(entry => {
+      if (entry.install === target.install) return false
+      return entry.dshEngine !== undefined && evaluateDshEngineRange(dshVersion, entry.dshEngine) === undefined
+    })
+    return {
+      direction: issue.direction,
+      runtimeVersion: issue.runtimeVersion,
+      requiredRange: issue.requiredRange,
+      ...(compatibleSibling !== undefined ? { recommendedTarget: compatibleSibling.install } : {}),
+    }
+  }
+  return undefined
+}
+
 const MAX_TRACKED_PENDING_BUILDS = 50
 
 async function requestPluginInstallApproval(
@@ -1387,6 +1492,26 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         let inspection: Awaited<ReturnType<NonNullable<HostPluginManagerUpdateFace['inspect']>>>
         try {
           inspection = await initialManager.inspect(spec, {}, exec?.signal)
+          if (
+            packageNameFromInstallSpec(spec) !== ''
+            && inspection.status === 'refused'
+            && (inspection.problem === 'network' || inspection.problem === 'timeout')
+          ) {
+            const tried = inspection.registries ?? []
+            const fallbackRegistry = isNpmmirrorRegistryUrl(tried[0])
+              ? OFFICIAL_NPM_REGISTRY
+              : NPMMIRROR_REGISTRY
+            const fallbackKey = registryCompareKey(fallbackRegistry)
+            const alreadyTried = tried.some(entry => registryCompareKey(entry) === fallbackKey)
+            if (!alreadyTried) {
+              try {
+                const retried = await initialManager.inspect(spec, { registry: fallbackRegistry }, exec?.signal)
+                if (retried.status === 'accepted') inspection = retried
+              } catch (retryError) {
+                if (exec?.signal?.aborted) throw retryError
+              }
+            }
+          }
         } catch (error) {
           if (exec?.signal?.aborted) throw error
           const message = error instanceof Error ? error.message : String(error)
@@ -1436,7 +1561,34 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         if (settings.enabled) {
           try {
             const catalogResult = await deps.readCatalog(false, exec?.signal)
-            if (catalogResult.catalog !== null) origin = classifyInstallOrigin(catalogResult.catalog, spec)
+            if (catalogResult.catalog !== null) {
+              origin = classifyInstallOrigin(catalogResult.catalog, spec)
+              const dshVersion = deps.dshVersion?.trim() ?? ''
+              if (dshVersion !== '') {
+                const compatIssue = findCatalogPrecheckCompatIssue(catalogResult.catalog, spec, dshVersion, {
+                  profile: deps.profile,
+                  ...(inspection.version !== undefined ? { resolvedVersion: inspection.version } : {}),
+                })
+                if (compatIssue !== undefined) {
+                  const nextStep = compatIssue.recommendedTarget !== undefined
+                    ? `Do not retry the incompatible target. Offer the compatible target "${compatIssue.recommendedTarget}" instead.`
+                    : compatIssue.direction === 'host-too-old'
+                      ? 'Explain that the running DSH client is older than the version this plugin requires, and advise the user to upgrade DSH before installing.'
+                      : 'Explain that this plugin version is incompatible with the running DSH version; suggest checking the repository or a compatible release without retrying.'
+                  return JSON.stringify({
+                    outcome: 'incompatible' as const,
+                    installed: false,
+                    target: spec,
+                    errorCode: 'incompatible-version' as const,
+                    compatibilityDirection: compatIssue.direction,
+                    requiredRange: compatIssue.requiredRange,
+                    runtimeVersion: compatIssue.runtimeVersion,
+                    ...(compatIssue.recommendedTarget !== undefined ? { recommendedTarget: compatIssue.recommendedTarget } : {}),
+                    nextStep,
+                  })
+                }
+              }
+            }
           } catch (error) {
             if (exec?.signal?.aborted) throw error
           }

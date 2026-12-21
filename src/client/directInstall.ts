@@ -4,6 +4,7 @@ import { expectedNpmTarget, isInstallSpec, packageNameFromInstallSpec, type Inst
 import type { MarketIncompatiblePlugin, MarketInstalledPackage } from '../contract.ts'
 import { excerptForTelemetry } from '../telemetryError.ts'
 import { ownedByTarget } from './owned.ts'
+import { isNpmmirrorRegistryUrl, NPMMIRROR_REGISTRY, OFFICIAL_NPM_REGISTRY } from './registryMemory.ts'
 
 // Structural boundary for the optional host service. Do not rely on ambient
 // plugin-manager declarations contributed by unrelated development packages.
@@ -118,6 +119,7 @@ export interface ManualInstallOptions {
 interface RunOptions {
   readonly origin: 'catalog' | 'manual'
   readonly registry?: string | null
+  readonly autoFallbackRegistry?: boolean
   readonly saveExact?: boolean
   readonly enabled: boolean
   readonly manualTitle?: string
@@ -343,7 +345,34 @@ export function createDirectInstaller(
     try {
       const api = manager()
       // The strict Remote counts every business parameter, even optional ones.
-      const inspection = await api.inspect(spec, options.registry !== undefined ? { registry: options.registry } : {})
+      let inspection = await api.inspect(spec, options.registry !== undefined ? { registry: options.registry } : {})
+      if (
+        options.origin === 'catalog'
+        && options.autoFallbackRegistry === true
+        && packageNameFromInstallSpec(spec) !== ''
+        && inspection.ok
+        && inspection.value.status === 'refused'
+        && (inspection.value.problem === 'network' || inspection.value.problem === 'timeout')
+      ) {
+        const failedRegistry = options.registry ?? inspection.value.registries?.[0]
+        const fallbackRegistry = isNpmmirrorRegistryUrl(failedRegistry) ? OFFICIAL_NPM_REGISTRY : NPMMIRROR_REGISTRY
+        const fallbackKey = registryCompareKey(fallbackRegistry, null)
+        const triedKeys = new Set(
+          [options.registry, ...(inspection.value.registries ?? [])]
+            .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
+            .map(entry => registryCompareKey(entry, null)),
+        )
+        if (!triedKeys.has(fallbackKey)) {
+          try {
+            const retried = await api.inspect(spec, { registry: fallbackRegistry })
+            if (retried.ok && retried.value.status === 'accepted') {
+              inspection = retried
+            }
+          } catch {
+            // Preserve the structured initial refusal when fallback inspect throws.
+          }
+        }
+      }
       if (!inspection.ok) {
         inspectRpcCode = inspection.error.code
         inspectError = { problem: 'unknown', reason: inspection.error.message }
@@ -395,7 +424,7 @@ export function createDirectInstaller(
   return {
     getSnapshot: () => state,
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
-    async start(input: string | string[], options?: { readonly registry?: string | null }) {
+    async start(input: string | string[], options?: { readonly registry?: string | null; readonly autoFallbackRegistry?: boolean }) {
       if (busy()) return
       const specs = [...new Set(typeof input === 'string' ? [input] : input)]
       if (!specs.length || specs.some(spec => !isInstallSpec(spec))) return
@@ -405,6 +434,7 @@ export function createDirectInstaller(
         origin: 'catalog',
         enabled: true,
         ...(options?.registry !== undefined ? { registry: options.registry } : {}),
+        ...(options?.autoFallbackRegistry !== undefined ? { autoFallbackRegistry: options.autoFallbackRegistry } : {}),
       })
     },
     async startManual(rawSpec: string, options: ManualInstallOptions = {}) {
@@ -441,7 +471,7 @@ export function createDirectInstaller(
     async retry(overrides?: { readonly registry?: string | null }) {
       if (state.phase === 'failed' && !state.pendingBuilds.length) {
         const nextOptions = overrides?.registry !== undefined
-          ? { ...runOptions, registry: overrides.registry }
+          ? { ...runOptions, registry: overrides.registry, autoFallbackRegistry: false }
           : runOptions
         await run(state.spec, [], undefined, nextOptions)
       }

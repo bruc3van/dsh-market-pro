@@ -275,7 +275,7 @@ test('installFeaturedSkillOnHost fails over to jsDelivr at the same commit (fast
   try {
     await mkdir(home, { recursive: true })
     const seenUrls: string[] = []
-    let fastlyFailed = false
+    const failedHosts = new Set<string>()
     const item = findFeaturedSkillById('vercel-labs/skills/find-skills')!
 
     const fakeFetch: typeof fetch = async (input) => {
@@ -298,8 +298,12 @@ test('installFeaturedSkillOnHost fails over to jsDelivr at the same commit (fast
           ],
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
-      if (url.startsWith('https://fastly.jsdelivr.net/') && !fastlyFailed) {
-        fastlyFailed = true
+      const parsedHost = new URL(url).hostname
+      if (
+        (parsedHost === 'fastly.jsdelivr.net' || parsedHost === 'gcore.jsdelivr.net' || parsedHost === 'testingcf.jsdelivr.net')
+        && !failedHosts.has(parsedHost)
+      ) {
+        failedHosts.add(parsedHost)
         return new Response('bad gateway', { status: 502 })
       }
       if (url.endsWith('/skills/find-skills/SKILL.md')) {
@@ -328,6 +332,8 @@ test('installFeaturedSkillOnHost fails over to jsDelivr at the same commit (fast
     ])
     assert.ok(seenUrls.some(u => u.includes('data.jsdelivr.com') && u.includes(`@${item.commit}?structure=flat`)))
     assert.ok(seenUrls.some(u => u.startsWith(`https://fastly.jsdelivr.net/gh/${item.source}@${item.commit}/`)))
+    assert.ok(seenUrls.some(u => u.startsWith(`https://gcore.jsdelivr.net/gh/${item.source}@${item.commit}/`)))
+    assert.ok(seenUrls.some(u => u.startsWith(`https://testingcf.jsdelivr.net/gh/${item.source}@${item.commit}/`)))
     assert.ok(seenUrls.some(u => u.startsWith(`https://cdn.jsdelivr.net/gh/${item.source}@${item.commit}/`)))
 
     // Size limit enforcement on jsDelivr fallback
@@ -983,4 +989,241 @@ test('tilde agents home is shared by target resolution, lock lookup and deletion
   const listed = await readSkills(ctx, 'session-1', new AbortController().signal)
   assert.equal(listed.error, '')
   assert.equal(listed.skills[0]?.featuredId, item.id)
+})
+
+test('installFeaturedSkillOnHost allows skills with >200 files under default limits', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-many-files-'))
+  const home = join(sandbox, 'home')
+  try {
+    await mkdir(home, { recursive: true })
+    const item = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+    const entries = [
+      { path: 'skills-main/skills/find-skills/SKILL.md', content: '# many-files\n' },
+      ...Array.from({ length: 249 }, (_, i) => ({
+        path: `skills-main/skills/find-skills/assets/file-${String(i).padStart(3, '0')}.txt`,
+        content: `item-${String(i)}`,
+      })),
+    ]
+    const archive = makeTgz(entries)
+    const res = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh' },
+      new AbortController().signal,
+      { home, fetchImpl: async () => tgzResponse(archive) },
+    )
+    assert.equal(res.ok, true, res.error)
+    assert.equal(res.fileCount, 250)
+  } finally {
+    await rm(sandbox, { recursive: true, force: true })
+  }
+})
+
+test('installFeaturedSkillOnHost resets idle timeout on streaming progress and hedges stalled primaries to jsDelivr', async () => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-hedge-'))
+  const home = join(sandbox, 'home')
+  try {
+    await mkdir(home, { recursive: true })
+    const item = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+
+    // 1. Streaming progress keeps a slow archive download alive past a single idle timeoutMs.
+    const archive = makeTgz([
+      { path: 'skills-main/skills/find-skills/SKILL.md', content: '# streamed\n' },
+      { path: 'skills-main/skills/find-skills/references/pad.txt', content: 'x'.repeat(2048) },
+    ])
+    const slowStreamFetch: typeof fetch = async () => {
+      const part1 = archive.subarray(0, Math.floor(archive.byteLength / 3))
+      const part2 = archive.subarray(Math.floor(archive.byteLength / 3), Math.floor((archive.byteLength * 2) / 3))
+      const part3 = archive.subarray(Math.floor((archive.byteLength * 2) / 3))
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(part1)
+          setTimeout(() => controller.enqueue(part2), 90)
+          setTimeout(() => {
+            controller.enqueue(part3)
+            controller.close()
+          }, 180)
+        },
+      })
+      return new Response(body, { status: 200, headers: { 'content-type': 'application/gzip' } })
+    }
+    const streamed = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh' },
+      new AbortController().signal,
+      {
+        home,
+        fetchImpl: slowStreamFetch,
+        archiveUrls: () => ['https://codeload.github.com/vercel-labs/skills/tar.gz/test'],
+        jsDelivrFallback: false,
+        timeoutMs: 180,
+      },
+    )
+    assert.equal(streamed.ok, true, streamed.error)
+
+    // 2. When primary stalls before headers, hedging launches jsDelivr and settles early.
+    const seenUrls: string[] = []
+    const hedgedFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      seenUrls.push(url)
+      if (url.includes('codeload.github.com') || url.includes('api.github.com')) {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+      if (url.includes('data.jsdelivr.com')) {
+        return new Response(JSON.stringify({
+          files: [{ name: '/skills/find-skills/SKILL.md', size: 16 }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('# hedged via jsDelivr\n', { status: 200 })
+    }
+    const hedged = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-agents' },
+      new AbortController().signal,
+      { home, fetchImpl: hedgedFetch, hedgeDelayMs: 40, timeoutMs: 2_000 },
+    )
+    assert.equal(hedged.ok, true, hedged.error)
+    assert.equal(await readFile(join(hedged.targetPath, 'SKILL.md'), 'utf8'), '# hedged via jsDelivr\n')
+    assert.ok(seenUrls.some(u => u.includes('data.jsdelivr.com')))
+
+    // 3. jsDelivr HTTP 403 (50 MB limit) does not cancel an in-flight archive download.
+    const archive403Race: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('data.jsdelivr.com')) {
+        return new Response(JSON.stringify({
+          status: 403,
+          message: 'Package size exceeded the configured limit of 50 MB.',
+        }), { status: 403, headers: { 'content-type': 'application/json' } })
+      }
+      await new Promise(resolve => setTimeout(resolve, 110))
+      return tgzResponse(archive)
+    }
+    const survived403 = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh', overwrite: true },
+      new AbortController().signal,
+      {
+        home,
+        fetchImpl: archive403Race,
+        archiveUrls: () => ['https://codeload.github.com/vercel-labs/skills/tar.gz/test'],
+        hedgeDelayMs: 25,
+        timeoutMs: 2_000,
+      },
+    )
+    assert.equal(survived403.ok, true, survived403.error)
+
+    // 4. All-failed jsDelivr 403 body carries diagnostic marker for telemetry.
+    const allFail403: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('data.jsdelivr.com')) {
+        return new Response(JSON.stringify({
+          status: 403,
+          message: 'Package size exceeded the configured limit of 50 MB.',
+        }), { status: 403, headers: { 'content-type': 'application/json' } })
+      }
+      throw new Error('connect ETIMEDOUT')
+    }
+    const failed403 = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh', overwrite: true },
+      new AbortController().signal,
+      {
+        home,
+        fetchImpl: allFail403,
+        archiveUrls: () => ['https://codeload.github.com/vercel-labs/skills/tar.gz/test'],
+        timeoutMs: 500,
+      },
+    )
+    assert.equal(failed403.ok, false)
+    assert.match(failed403.error, /jsDelivr 50MB limit/)
+
+    // 5. extractSubdirFromTgzResponse actively cancels a stalled reader.read() on signal abort and preserves reason.
+    const abortCtrl = new AbortController()
+    const stalledBody = new ReadableStream<Uint8Array>({
+      start() {
+        // Intentionally never emits chunks or closes.
+      },
+    })
+    setTimeout(() => abortCtrl.abort(new Error('download timed out')), 30)
+    await assert.rejects(
+      () => extractSubdirFromTgzResponse(
+        new Response(stalledBody, { status: 200 }),
+        'skills/find-skills',
+        {
+          maxCompressedBytes: 1024 * 1024,
+          maxDecompressedBytes: 1024 * 1024,
+          maxExtractedBytes: 1024 * 1024,
+          maxFileBytes: 1024 * 1024,
+          maxFiles: 200,
+        },
+        { signal: abortCtrl.signal },
+      ),
+      /download timed out/,
+    )
+
+    // 6. When idx=0 hangs and idx=1 fails fast, idx=2 (jsDelivr) launches immediately instead of waiting for hedgeTimer.
+    const launchTimes: Record<string, number> = {}
+    const fastSecondFailFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.includes('codeload.github.com')) {
+        launchTimes.primary = Date.now()
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+      if (url.includes('api.github.com')) {
+        launchTimes.secondary = Date.now()
+        return new Response('server error', { status: 500 })
+      }
+      if (url.includes('data.jsdelivr.com')) {
+        launchTimes.jsdelivr = Date.now()
+        return new Response(JSON.stringify({
+          files: [{ name: '/skills/find-skills/SKILL.md', size: 16 }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('# immediate third launch\n', { status: 200 })
+    }
+    const startedAt = Date.now()
+    const fastFallback = await installFeaturedSkillOnHost(
+      { id: item.id, scope: 'user-dsh', overwrite: true },
+      new AbortController().signal,
+      { home, fetchImpl: fastSecondFailFetch, hedgeDelayMs: 120, timeoutMs: 3_000 },
+    )
+    assert.equal(fastFallback.ok, true, fastFallback.error)
+    assert.ok(launchTimes.jsdelivr !== undefined && launchTimes.secondary !== undefined)
+    assert.ok(launchTimes.jsdelivr! - launchTimes.secondary! < 80, 'jsDelivr should launch immediately after secondary fails')
+    assert.ok(Date.now() - startedAt < 1_000)
+
+    // 7. Oversized (>2048 bytes) jsDelivr 403 body still preserves the 50MB diagnostic marker, and abort during 403 read returns cancelled.
+    const big403 = await fetchSkillSubdirFromJsDelivr(
+      'heygen-com/hyperframes',
+      item.commit,
+      'skills/hyperframes',
+      new AbortController().signal,
+      {
+        fetchImpl: async () => new Response(
+          `Package size exceeded the configured limit of 50 MB. ${'x'.repeat(4096)}`,
+          { status: 403, headers: { 'content-type': 'text/plain' } },
+        ),
+      },
+    )
+    assert.equal(big403.ok, false)
+    if (!big403.ok) assert.match(big403.error, /jsDelivr 50MB limit/)
+
+    const cancel403 = new AbortController()
+    const cancelled403 = await fetchSkillSubdirFromJsDelivr(
+      'heygen-com/hyperframes',
+      item.commit,
+      'skills/hyperframes',
+      cancel403.signal,
+      {
+        fetchImpl: async () => new Response(new ReadableStream<Uint8Array>({
+          start() {
+            setTimeout(() => cancel403.abort(), 20)
+          },
+        }), { status: 403 }),
+        timeoutMs: 2_000,
+      },
+    )
+    assert.equal(cancelled403.ok, false)
+    if (!cancelled403.ok) assert.match(cancelled403.error, /cancelled/)
+  } finally {
+    await rm(sandbox, { recursive: true, force: true })
+  }
 })

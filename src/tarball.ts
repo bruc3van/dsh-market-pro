@@ -428,10 +428,16 @@ function normalizeRelativeSkillPath(raw: string): string | null {
  * Symlinks, hardlinks, special files, and path-traversal entries are ignored
  * or rejected, and memory is bounded strictly to the extracted skill files.
  */
+export interface ExtractSubdirOptions {
+  readonly signal?: AbortSignal
+  readonly onProgress?: () => void
+}
+
 export async function extractSubdirFromTgzResponse(
   response: Response,
   subdir: string,
   limits: SubdirExtractLimits,
+  options?: ExtractSubdirOptions,
 ): Promise<ExtractedSubdir> {
   const contentLength = Number(response.headers.get('content-length'))
   if (Number.isFinite(contentLength) && contentLength > limits.maxCompressedBytes) {
@@ -439,6 +445,11 @@ export async function extractSubdirFromTgzResponse(
     throw new Error('skill archive exceeds the compressed size limit')
   }
   if (response.body === null) throw new Error('skill archive response is empty')
+
+  if (options?.signal?.aborted) {
+    void response.body.cancel().catch(() => undefined)
+    throw options.signal.reason instanceof Error ? options.signal.reason : new Error('download aborted')
+  }
 
   const normalizedSubdir = subdir.trim() === '' ? '' : normalizeRelativeSkillPath(subdir.trim())
   if (subdir.trim() !== '' && normalizedSubdir === null) {
@@ -448,6 +459,10 @@ export async function extractSubdirFromTgzResponse(
   const prefix = normalizedSubdir === '' ? '' : `${normalizedSubdir}/`
 
   const reader = response.body.getReader()
+  const onAbort = (): void => {
+    void reader.cancel(options?.signal?.reason).catch(() => undefined)
+  }
+  options?.signal?.addEventListener('abort', onAbort, { once: true })
   const gunzip = createGunzip()
   const files = new Map<string, Buffer>()
   const executeBits = new Map<string, number>()
@@ -632,9 +647,25 @@ export async function extractSubdirFromTgzResponse(
 
   try {
     for (;;) {
+      if (options?.signal?.aborted) {
+        throw options.signal.reason instanceof Error ? options.signal.reason : new Error('download aborted')
+      }
       if (doneParsing || streamError !== undefined) break
-      const { done, value } = await reader.read()
+      let readResult: ReadableStreamReadResult<Uint8Array>
+      try {
+        readResult = await reader.read()
+      } catch (error) {
+        if (options?.signal?.aborted) {
+          throw options.signal.reason instanceof Error ? options.signal.reason : new Error('download aborted')
+        }
+        throw error
+      }
+      const { done, value } = readResult
+      if (options?.signal?.aborted) {
+        throw options.signal.reason instanceof Error ? options.signal.reason : new Error('download aborted')
+      }
       if (done) break
+      if (value.byteLength > 0) options?.onProgress?.()
       compressedBytes += value.byteLength
       if (compressedBytes > limits.maxCompressedBytes) {
         throw new Error('skill archive exceeds the compressed size limit')
@@ -670,6 +701,7 @@ export async function extractSubdirFromTgzResponse(
     }
     if (streamError !== undefined) throw streamError
   } finally {
+    options?.signal?.removeEventListener('abort', onAbort)
     gunzip.destroy()
     await reader.cancel().catch(() => undefined)
     reader.releaseLock()

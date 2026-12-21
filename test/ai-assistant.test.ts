@@ -2179,3 +2179,309 @@ test('aiSearch and dsh_market_pro support downloads sorting, relevance boost, mo
     ['acme/dl-high', 'acme/dl-low', 'acme/huge-one-dl', 'acme/huge-zero-dl'],
   )
 })
+
+test('dsh_market_pro install_plugin auto-falls back npm registry on inspect timeout and blocks incompatible catalog targets before approval', async () => {
+  const inspectCalls: Array<{ spec: string; registry?: string | null }> = []
+  let installCalls = 0
+  let approvalCalls = 0
+  const outcomes: Array<{ spec: string; result: 'ok' | 'failed'; message: string }> = []
+
+  const catalog: MarketCatalog = {
+    schemaVersion: 2,
+    fetchedAt: '2026-12-21T00:00:00Z',
+    source: 'test',
+    stale: false,
+    categories: [],
+    items: [
+      {
+        name: 'dsh-ops',
+        fullName: 'T-Auto/dsh-ops',
+        description: 'ops plugin',
+        url: 'https://github.com/T-Auto/dsh-ops',
+        stars: 100,
+        forks: 5,
+        category: 'tools',
+        updatedAt: '2026-12-20T00:00:00Z',
+        installInfo: {
+          mode: 'command',
+          targets: [{ install: 'dsh-ops', profile: 'web', note: '', dshEngine: '0.3.0-rc.2' }],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+      {
+        name: 'good-pkg',
+        fullName: 'acme/good-pkg',
+        description: 'good plugin',
+        url: 'https://github.com/acme/good-pkg',
+        stars: 50,
+        forks: 2,
+        category: 'tools',
+        updatedAt: '2026-12-20T00:00:00Z',
+        installInfo: {
+          mode: 'command',
+          targets: [{ install: 'good-pkg', profile: 'web', note: '', dshEngine: '>=0.3.0-rc.1 <0.4.0' }],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+    ],
+  }
+
+  const tool = createMarketAiToolDefinition({
+    profile: 'web',
+    dshVersion: '0.3.0-rc.4',
+    readSettings: () => ({ enabled: true, aiAssistantEnabled: true }),
+    readCatalog: async () => ({ catalog, stale: false, error: '' }),
+    listInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+    readMcp: () => mcpFixture,
+    pluginManager: () => ({
+      listBundles: async () => [],
+      inspect: async (spec, options) => {
+        inspectCalls.push({ spec, registry: options.registry })
+        if (spec === 'good-pkg' && !options.registry) {
+          return { status: 'refused', problem: 'timeout', reason: 'ETIMEDOUT', registries: ['https://registry.npmjs.org/'] }
+        }
+        return { status: 'accepted', kind: 'registry', name: spec, version: '1.0.0', registry: options.registry ?? null }
+      },
+      installBundle: async () => {
+        installCalls += 1
+        return { changed: true, application: 'applied', bundle: 'good-pkg', version: '1.0.0' }
+      },
+    }),
+    getApprover: () => ({
+      request: async () => {
+        approvalCalls += 1
+        return 'allowed-once'
+      },
+    }),
+    onInstallOutcome: outcome => { outcomes.push(outcome) },
+  }) as {
+    execute: (args: unknown, exec?: { agent?: unknown; callId?: string }) => Promise<string>
+  }
+
+  // 1. Incompatible bare npm target is blocked before approval and never calls installBundle or failure telemetry.
+  const blocked = JSON.parse(await tool.execute({ action: 'install_plugin', target: 'dsh-ops' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    installed: boolean
+    errorCode: string
+    compatibilityDirection: string
+  }
+  assert.equal(blocked.outcome, 'incompatible')
+  assert.equal(blocked.installed, false)
+  assert.equal(blocked.errorCode, 'incompatible-version')
+  assert.equal(blocked.compatibilityDirection, 'plugin-too-old')
+  assert.equal(approvalCalls, 0)
+  assert.equal(installCalls, 0)
+  assert.equal(outcomes.length, 0)
+
+  // 2. npm inspect timeout automatically retries npmmirror and completes install.
+  const retried = JSON.parse(await tool.execute({ action: 'install_plugin', target: 'good-pkg' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    installed: boolean
+  }
+  assert.equal(retried.outcome, 'applied')
+  assert.equal(retried.installed, true)
+  assert.equal(approvalCalls, 1)
+  assert.equal(installCalls, 1)
+  assert.deepEqual(inspectCalls.slice(-2), [
+    { spec: 'good-pkg', registry: undefined },
+    { spec: 'good-pkg', registry: 'https://registry.npmmirror.com/' },
+  ])
+})
+
+test('dsh_market_pro install_plugin handles missing featured engine, compatFallback, profile matching, already-tried registries, and fallback throw', async () => {
+  const catalog: MarketCatalog = {
+    schemaVersion: 2,
+    fetchedAt: '2026-12-21T00:00:00Z',
+    source: 'test',
+    stale: false,
+    categories: [],
+    featured: {
+      updatedAt: '2026-12-21T00:00:00Z',
+      entries: [
+        {
+          reason: 'featured pick without dshEngine',
+          item: {
+            name: 'engine-in-items',
+            fullName: 'acme/engine-in-items',
+            description: 'demo',
+            url: 'https://github.com/acme/engine-in-items',
+            stars: 10,
+            forks: 1,
+            category: 'tools',
+            updatedAt: '2026-12-20T00:00:00Z',
+            installInfo: {
+              mode: 'command',
+              targets: [{ install: 'engine-in-items', profile: 'web', note: '' }],
+              tasks: [],
+              requirements: [],
+              note: '',
+              manual: '',
+            },
+          },
+        },
+      ],
+    },
+    items: [
+      {
+        name: 'engine-in-items',
+        fullName: 'acme/engine-in-items',
+        description: 'demo',
+        url: 'https://github.com/acme/engine-in-items',
+        stars: 10,
+        forks: 1,
+        category: 'tools',
+        updatedAt: '2026-12-20T00:00:00Z',
+        installInfo: {
+          mode: 'command',
+          targets: [{ install: 'engine-in-items', profile: 'web', note: '', dshEngine: '>=0.4.0' }],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+      {
+        name: 'fb-pkg',
+        fullName: 'acme/fb-pkg',
+        description: 'compat fallback plugin',
+        url: 'https://github.com/acme/fb-pkg',
+        stars: 20,
+        forks: 2,
+        category: 'tools',
+        updatedAt: '2026-12-20T00:00:00Z',
+        installInfo: {
+          mode: 'command',
+          targets: [{
+            install: 'fb-pkg@1.2.0',
+            profile: 'web',
+            note: '',
+            dshEngine: '>=0.3.0-rc.1 <0.4.0',
+            compatFallback: { selectedVersion: '1.2.0', latestVersion: '2.0.0', latestEngine: '>=0.4.0' },
+          }],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+      {
+        name: 'profiled-pkg',
+        fullName: 'acme/profiled-pkg',
+        description: 'multi-profile plugin',
+        url: 'https://github.com/acme/profiled-pkg',
+        stars: 30,
+        forks: 3,
+        category: 'tools',
+        updatedAt: '2026-12-20T00:00:00Z',
+        installInfo: {
+          mode: 'command',
+          targets: [
+            { install: 'profiled-pkg', profile: 'tui', note: '', dshEngine: '>=0.4.0' },
+            { install: 'profiled-pkg', profile: 'web', note: '', dshEngine: '>=0.3.0-rc.1 <0.4.0' },
+          ],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+    ],
+  }
+
+  let inspectMode: 'ok' | 'already-tried' | 'throw-fallback' = 'ok'
+  const inspectCalls: Array<{ spec: string; registry?: string | null }> = []
+  const tool = createMarketAiToolDefinition({
+    profile: 'web',
+    dshVersion: '0.3.0-rc.4',
+    readSettings: () => ({ enabled: true, aiAssistantEnabled: true }),
+    readCatalog: async () => ({ catalog, stale: false, error: '' }),
+    listInstalled: async () => ({ packages: [], profile: 'web', error: '' }),
+    readMcp: () => mcpFixture,
+    pluginManager: () => ({
+      listBundles: async () => [],
+      inspect: async (spec, options) => {
+        inspectCalls.push({ spec, registry: options.registry })
+        if (inspectMode === 'already-tried') {
+          return {
+            status: 'refused',
+            problem: 'timeout',
+            reason: 'ETIMEDOUT',
+            registries: ['https://registry.npmjs.org/', 'https://registry.npmmirror.com/'],
+          }
+        }
+        if (inspectMode === 'throw-fallback') {
+          if (options.registry === 'https://registry.npmmirror.com/') throw new Error('fallback boom')
+          return {
+            status: 'refused',
+            problem: 'network',
+            reason: 'ECONNRESET',
+            registries: ['https://registry.npmjs.org/'],
+          }
+        }
+        return {
+          status: 'accepted',
+          kind: 'registry',
+          name: spec,
+          version: spec === 'fb-pkg' ? '2.0.0' : '1.0.0',
+          registry: options.registry ?? null,
+        }
+      },
+      installBundle: async () => ({ changed: true, application: 'applied', bundle: 'ok', version: '1.0.0' }),
+    }),
+    getApprover: () => ({ request: async () => 'allowed-once' }),
+  }) as {
+    execute: (args: unknown, exec?: { agent?: unknown; callId?: string }) => Promise<string>
+  }
+
+  // 1. Missing dshEngine on featured entry continues to items entry and blocks incompatible engine.
+  const missedFeatured = JSON.parse(await tool.execute({ action: 'install_plugin', target: 'engine-in-items' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    errorCode: string
+  }
+  assert.equal(missedFeatured.outcome, 'incompatible')
+  assert.equal(missedFeatured.errorCode, 'incompatible-version')
+
+  // 2. Bare spec matching compatFallback checks latestEngine and recommends the compatible pinned target.
+  const fallbackBlocked = JSON.parse(await tool.execute({ action: 'install_plugin', target: 'fb-pkg' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    recommendedTarget: string
+  }
+  assert.equal(fallbackBlocked.outcome, 'incompatible')
+  assert.equal(fallbackBlocked.recommendedTarget, 'fb-pkg@1.2.0')
+
+  // 3. Multi-profile targets prefer deps.profile ('web') over earlier incompatible sibling ('tui').
+  const profileAllowed = JSON.parse(await tool.execute({ action: 'install_plugin', target: 'profiled-pkg' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+  }
+  assert.equal(profileAllowed.outcome, 'applied')
+
+  // 4. Skips fallback when registries already includes the alternate registry.
+  inspectCalls.length = 0
+  inspectMode = 'already-tried'
+  const skippedRetry = JSON.parse(await tool.execute({ action: 'install_plugin', target: 'unlisted-pkg' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    problem: string
+  }
+  assert.equal(skippedRetry.outcome, 'refused')
+  assert.equal(skippedRetry.problem, 'timeout')
+  assert.equal(inspectCalls.length, 1)
+
+  // 5. Fallback inspect throwing preserves the original structured refusal.
+  inspectCalls.length = 0
+  inspectMode = 'throw-fallback'
+  const preservedRefusal = JSON.parse(await tool.execute({ action: 'install_plugin', target: 'unlisted-pkg' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    problem: string
+    reason: string
+  }
+  assert.equal(preservedRefusal.outcome, 'refused')
+  assert.equal(preservedRefusal.problem, 'network')
+  assert.equal(preservedRefusal.reason, 'ECONNRESET')
+  assert.equal(inspectCalls.length, 2)
+})

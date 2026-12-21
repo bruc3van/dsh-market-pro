@@ -714,3 +714,92 @@ test('catalog start and retry accept explicit registry overrides and classifyDir
   await defaultSourceInstaller.start('demo-pkg')
   assert.equal(defaultSourceInstaller.getSnapshot().registry, 'https://registry.npmmirror.com/')
 })
+
+test('autoFallbackRegistry retries npm inspect against alternate registry on network/timeout refusal', async () => {
+  const inspectedRegistries: Array<string | null | undefined> = []
+  let installedRegistry: string | null | undefined
+  const installer = createDirectInstaller(() => host({
+    inspect: async (_spec, options) => {
+      inspectedRegistries.push(options.registry)
+      if (options.registry === 'https://registry.npmmirror.com/') {
+        return { ok: true, value: { status: 'accepted', kind: 'registry', bundle: true, registry: options.registry } }
+      }
+      return { ok: true, value: { status: 'refused', problem: 'timeout', reason: 'ETIMEDOUT', registries: ['https://registry.npmjs.org/'] } }
+    },
+    installBundle: async (_spec, options) => {
+      installedRegistry = options?.registry
+      return { ok: true, value: { application: 'applied' } }
+    },
+  }))
+
+  await installer.start('demo-pkg', { autoFallbackRegistry: true })
+  assert.equal(installer.getSnapshot().phase, 'done')
+  assert.deepEqual(inspectedRegistries, [undefined, 'https://registry.npmmirror.com/'])
+  assert.equal(installedRegistry, 'https://registry.npmmirror.com/')
+
+  // Switching from failing npmmirror falls back to official registry.
+  const reverseCalls: Array<string | null | undefined> = []
+  const reverseInstaller = createDirectInstaller(() => host({
+    inspect: async (_spec, options) => {
+      reverseCalls.push(options.registry)
+      if (options.registry === 'https://registry.npmjs.org/') {
+        return { ok: true, value: { status: 'accepted', kind: 'registry', bundle: true, registry: options.registry } }
+      }
+      return { ok: true, value: { status: 'refused', problem: 'network', reason: 'ECONNRESET' } }
+    },
+    installBundle: async () => ({ ok: true, value: { application: 'applied' } }),
+  }))
+
+  await reverseInstaller.start('demo-pkg', { registry: 'https://registry.npmmirror.com/', autoFallbackRegistry: true })
+  assert.equal(reverseInstaller.getSnapshot().phase, 'done')
+  assert.deepEqual(reverseCalls, ['https://registry.npmmirror.com/', 'https://registry.npmjs.org/'])
+
+  // retry({ registry }) disables inherited autoFallbackRegistry so explicit user selection is honored.
+  const retryCalls: Array<string | null | undefined> = []
+  const retryInstaller = createDirectInstaller(() => host({
+    inspect: async (_spec, options) => {
+      retryCalls.push(options.registry)
+      return { ok: true, value: { status: 'refused', problem: 'timeout', reason: 'ETIMEDOUT', registries: ['https://registry.npmjs.org/'] } }
+    },
+  }))
+  await retryInstaller.start('demo-pkg', { autoFallbackRegistry: true })
+  assert.deepEqual(retryCalls, [undefined, 'https://registry.npmmirror.com/'])
+  retryCalls.length = 0
+  await retryInstaller.retry({ registry: 'https://registry.npmmirror.com/' })
+  assert.deepEqual(retryCalls, ['https://registry.npmmirror.com/'])
+
+  // Skips fallback when inspection.registries already includes the alternate registry.
+  const alreadyTriedCalls: Array<string | null | undefined> = []
+  const alreadyTriedInstaller = createDirectInstaller(() => host({
+    inspect: async (_spec, options) => {
+      alreadyTriedCalls.push(options.registry)
+      return {
+        ok: true,
+        value: {
+          status: 'refused',
+          problem: 'network',
+          reason: 'ECONNRESET',
+          registries: ['https://registry.npmjs.org/', 'https://registry.npmmirror.com/'],
+        },
+      }
+    },
+  }))
+  await alreadyTriedInstaller.start('demo-pkg', { autoFallbackRegistry: true })
+  assert.deepEqual(alreadyTriedCalls, [undefined])
+
+  // Preserves the initial structured refusal when the fallback inspect call throws.
+  const outcomes: Array<Record<string, unknown>> = []
+  const throwingFallbackInstaller = createDirectInstaller(
+    () => host({
+      inspect: async (_spec, options) => {
+        if (options.registry === 'https://registry.npmmirror.com/') throw new Error('transport reset')
+        return { ok: true, value: { status: 'refused', problem: 'timeout', reason: 'ETIMEDOUT', registries: ['https://registry.npmjs.org/'] } }
+      },
+    }),
+    outcome => { outcomes.push(outcome as unknown as Record<string, unknown>) },
+  )
+  await throwingFallbackInstaller.start('demo-pkg', { autoFallbackRegistry: true })
+  assert.equal(throwingFallbackInstaller.getSnapshot().inspectError?.problem, 'timeout')
+  assert.equal(throwingFallbackInstaller.getSnapshot().inspectError?.reason, 'ETIMEDOUT')
+  assert.equal(outcomes[0]?.inspectProblem, 'timeout')
+})
