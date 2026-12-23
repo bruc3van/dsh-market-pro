@@ -934,12 +934,11 @@ test('notifications mountDom marks Windows desktop only and tolerates missing na
   }
 })
 
-test('MarketSection routes background toast via focusTask with unified dedupeKey and ignores idle reopen', async () => {
+test('MarketSection backgrounds tasks into inline heading-row chips without duplicate backgrounded toast and ignores idle reopen', async () => {
   const { MarketSection } = await loadClientBundle(`
     export { MarketSection } from './src/client/MarketSection.tsx'
   `)
   const notifications = createNotificationCenter()
-  const focusedTargets: string[] = []
   let taskFocusListener: ((target: any) => void) | undefined
   let directSnap: any = {
     phase: 'installing',
@@ -999,7 +998,6 @@ test('MarketSection routes background toast via focusTask with unified dedupeKey
     directInstaller,
     pluginDowngrader: downgrader,
     notifications,
-    focusTask: (target: string) => { focusedTargets.push(target) },
     subscribeTaskFocus: (listener: (target: any) => void) => {
       taskFocusListener = listener
       return () => { taskFocusListener = undefined }
@@ -1028,11 +1026,17 @@ test('MarketSection routes background toast via focusTask with unified dedupeKey
     assert.equal(footerFieldset?.props.disabled, false, 'directBusy must not disable direct modal own footer actions')
 
     bgBtn.props.onClick()
-    const toast = notifications.getSnapshot()[0]
-    assert.ok(toast)
-    assert.equal(toast.dedupeKey, 'direct-install')
-    toast.action?.onClick()
-    assert.deepEqual(focusedTargets, ['direct-install'])
+    assert.equal(notifications.getSnapshot().length, 0, 'backgrounding a task must rely on the heading-row chip without duplicating a backgrounded toast')
+    const afterBg = renderer.render(element)
+    const headingRow = findAll(afterBg, n => n.props.className === 'dsh_market_headingRow')[0]
+    assert.ok(headingRow, 'expected heading row')
+    const runningChip = findAll([headingRow], n => n.props.className === 'dsh_market_bgTaskChip')[0]
+    assert.ok(runningChip, 'background task chip must be placed inline inside heading row')
+    runningChip.props.onClick()
+    const reopenedDirect = renderer.render(element)
+    assert.ok(findAll(reopenedDirect, n => n.type === 'button' && textOf(n).includes(zh['task.runInBackground'])).length > 0)
+    // Dismiss back to background before switching scenarios
+    findAll(reopenedDirect, n => n.type === 'button' && textOf(n).includes(zh['task.runInBackground']))[0]!.props.onClick()
 
     // Reopening an idle downgrade task must not open an empty downgrade modal
     taskFocusListener?.('downgrade')
@@ -1058,7 +1062,7 @@ test('MarketSection routes background toast via focusTask with unified dedupeKey
     assert.ok(actions.some(n => textOf(n) === zh['downgrade.discard']))
     assert.ok(actions.some(n => textOf(n) === zh['direct.recover']))
     actions.find(n => textOf(n) === zh['downgrade.later'])!.props.onClick()
-    assert.ok(notifications.getSnapshot().some(item => item.dedupeKey === 'plugin-downgrade'))
+    assert.equal(notifications.getSnapshot().length, 0)
     assert.equal(findAll(renderer.render(element), n => n.props.className === 'dsh_market_bgTaskChip').length, 1)
     downgradeSnap = idleDowngrade
     const unblocked = renderer.render(element)
@@ -1327,9 +1331,76 @@ test('MarketSection hides header chips for clean outcomes while keeping attentio
     closeBtn.props.onClick()
     assert.equal(updateClosed, 1)
 
-    // 2. Normal entry points must clear stale clean outcomes so users land on fresh forms
+    // 2. Batch update button is hidden when only 1 update is available, and shown for >= 2
+    assert.equal(
+      findAll(renderer.render(element), n => n.type === 'button' && textOf(n).includes(zh['installed.updateAll'])).length,
+      0,
+      'single available update must not render batch update button',
+    )
+    const installedTabCheck = findAll(renderer.render(element), n => n.type === 'button' && textOf(n).includes(zh['installed.chip']))[0]
+    installedTabCheck?.props.onClick()
+    assert.equal(
+      findAll(renderer.render(element), n => n.type === 'button' && textOf(n).includes(zh['installed.updateAll'])).length,
+      0,
+      'single available update must not render batch update button in installed toolbar either',
+    )
+    const allTabReset = findAll(renderer.render(element), n => n.type === 'button' && textOf(n).includes(zh['all']))[0]
+    assert.ok(allTabReset, 'expected all tab chip')
+    allTabReset.props.onClick()
+
+    // Self-only update (count = 1): show self-update shortcut, hide batch update button
+    updateStore.setSnapshot({
+      ...updateStore.getSnapshot(),
+      available: { 'dsh-market-pro': '1.29.5' },
+      availableDetails: {
+        'dsh-market-pro': { packageName: 'dsh-market-pro', installed: '1.29.1', version: '1.29.5', kind: 'registry', source: { registry: '' } },
+      },
+    })
+    const selfOnlyTree = renderer.render(element)
+    assert.equal(
+      findAll(selfOnlyTree, n => n.type === 'button' && textOf(n).includes(zh['installed.updateAll'])).length,
+      0,
+      'self-only update must not render batch update button',
+    )
+    assert.equal(
+      findAll(selfOnlyTree, n => n.type === 'button' && textOf(n).includes('1.29.5')).length,
+      1,
+      'self-only update must render header self-update button',
+    )
+
+    // Self + 1 third-party update (count = 2): switch to batch update button, hide standalone self-update button
+    updateStore.setSnapshot({
+      ...updateStore.getSnapshot(),
+      available: { 'dsh-market-pro': '1.29.5', 'dsh-demo': '1.1.0' },
+      availableDetails: {
+        'dsh-market-pro': { packageName: 'dsh-market-pro', installed: '1.29.1', version: '1.29.5', kind: 'registry', source: { registry: '' } },
+        'dsh-demo': { packageName: 'dsh-demo', installed: '1.0.0', version: '1.1.0', kind: 'registry', source: { registry: '' } },
+      },
+    })
+    const selfPlusOneTree = renderer.render(element)
+    assert.equal(
+      findAll(selfPlusOneTree, n => n.type === 'button' && textOf(n).includes(`${zh['installed.updateAll']} (2)`)).length,
+      1,
+      'self + 1 third-party update must render batch update button with count 2',
+    )
+    assert.equal(
+      findAll(selfPlusOneTree, n => n.type === 'button' && textOf(n).includes('1.29.5')).length,
+      0,
+      'batch update button must replace standalone self-update button when count >= 2',
+    )
+
+    updateStore.setSnapshot({
+      ...updateStore.getSnapshot(),
+      available: { 'dsh-demo': '1.1.0', 'dsh-other': '2.0.0' },
+      availableDetails: {
+        'dsh-demo': { packageName: 'dsh-demo', installed: '1.0.0', version: '1.1.0', kind: 'registry', source: { registry: '' } },
+        'dsh-other': { packageName: 'dsh-other', installed: '1.0.0', version: '2.0.0', kind: 'registry', source: { registry: '' } },
+      },
+    })
+
+    // Normal entry points must clear stale clean outcomes so users land on fresh forms
     const batchUpdateBtn = findAll(renderer.render(element), n => n.type === 'button' && textOf(n).includes(zh['installed.updateAll']))[0]
-    assert.ok(batchUpdateBtn, 'expected header batch update button')
+    assert.ok(batchUpdateBtn, 'expected header batch update button when >= 2 updates are available')
     batchUpdateBtn.props.onClick()
     assert.equal(batchUpdateReset, 1)
     findAll(renderer.render(element), n => n.type === 'button' && n.props['aria-label'] === zh['direct.close'])[0]?.props.onClick()

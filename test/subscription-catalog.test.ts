@@ -424,7 +424,7 @@ test('Monorepo hydration never promotes one sibling constraint onto unconstraine
   assert.deepEqual(mono.installInfo.requirements, [])
 })
 
-test('compatFallback hydration replaces incompatible latest dshEngine and stale requirements with the selected older release', () => {
+test('compatFallback hydration replaces incompatible latest dshEngine on explicit host-too-old fallback and refuses unconstrained or plugin-too-old fallbacks', () => {
   const fallbackFeed = {
     schema_version: 3,
     source_fetched_at: '2026-11-26T00:00:00Z',
@@ -458,6 +458,20 @@ test('compatFallback hydration replaces incompatible latest dshEngine and stale 
           manual: '',
         },
       },
+      {
+        full_name: 'owner/plugin-too-old',
+        description: 'Plugin too old with unconstrained legacy release',
+        stargazers_count: 30,
+        category: 'agents-workflows',
+        packages: {
+          mode: 'command',
+          targets: [{ install: 'pkg-old@0.2.0-alpha.16', profile: 'web', note: '' }],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
     ],
     subscription: {
       format: 1,
@@ -477,6 +491,13 @@ test('compatFallback hydration replaces incompatible latest dshEngine and stale 
             { version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } },
           ],
         }),
+        packageRow('pkg-old', {
+          repository: { url: 'https://github.com/owner/plugin-too-old' },
+          versions: [
+            { version: '0.2.0-alpha.16', source: { type: 'npm', registry: 'https://registry.npmjs.org/' }, engines: { dsh: '>=0.2.2-rc.1 <0.3.0-0' } },
+            { version: '0.1.0-alpha.4.7', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } },
+          ],
+        }),
       ],
     },
   }
@@ -492,8 +513,16 @@ test('compatFallback hydration replaces incompatible latest dshEngine and stale 
 
   const noEngine = catalog.items.find(i => i.fullName === 'owner/fallback-no-engine')
   assert.ok(noEngine?.installInfo)
-  assert.equal(noEngine.installInfo.targets[0]?.install, 'pkg-plain@1.0.0')
-  assert.equal(noEngine.installInfo.targets[0]?.dshEngine, undefined)
-  assert.deepEqual(noEngine.installInfo.requirements, [])
-  assert.equal(catalogItemCompatibility(noEngine, '0.2.2-rc.5'), undefined)
+  assert.equal(noEngine.installInfo.targets[0]?.install, 'pkg-plain@2.0.0')
+  assert.equal(noEngine.installInfo.targets[0]?.dshEngine, '>=0.3.0')
+  assert.equal(noEngine.installInfo.targets[0]?.compatFallback, undefined)
+  assert.equal(catalogItemCompatibility(noEngine, '0.2.2-rc.5')?.direction, 'host-too-old')
+
+  const futureCatalog = marketCatalogSchema.parse(deriveMarket(fallbackFeed, 10, '0.3.0-rc.4'))
+  const tooOld = futureCatalog.items.find(i => i.fullName === 'owner/plugin-too-old')
+  assert.ok(tooOld?.installInfo)
+  assert.equal(tooOld.installInfo.targets[0]?.install, 'pkg-old@0.2.0-alpha.16')
+  assert.equal(tooOld.installInfo.targets[0]?.dshEngine, '>=0.2.2-rc.1 <0.3.0-0')
+  assert.equal(tooOld.installInfo.targets[0]?.compatFallback, undefined)
+  assert.equal(catalogItemCompatibility(tooOld, '0.3.0-rc.4')?.direction, 'plugin-too-old')
 })

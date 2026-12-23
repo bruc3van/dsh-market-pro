@@ -427,7 +427,6 @@ export const cssText = `
 .dsh_market_batchState[data-tone="warn"] { color: var(--dsw-alias-state-warn-primary); }
 .dsh_market_batchState[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
 .dsh_market_batchState[data-tone="active"] { color: var(--dsw-alias-state-business-primary); }
-.dsh_market_batchUpdateButton,
 .dsh_market_batchUninstallButton {
   height: 36px;
   padding: 0 14px;
@@ -792,6 +791,13 @@ export const cssText = `
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
+  min-width: 0;
+}
+.dsh_market_headingLead {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
   min-width: 0;
 }
 .dsh_market_headerActions {
@@ -2548,7 +2554,6 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   .dsh_market_category .dsh_market_modeTrigger,
   .dsh_market_sort .dsh_market_modeTrigger { width: 100%; min-width: 0; max-width: none; padding: 0 12px; }
   .dsh_market_filterPanel { left: 0; right: auto; }
-  .dsh_market_batchUpdateButton,
   .dsh_market_batchUninstallButton { flex: 1 1 auto; }
   .dsh_market_scroll { scrollbar-gutter: auto; padding-right: 0; }
   .dsh_market_results { scrollbar-gutter: auto; padding-right: 0; padding-bottom: 48px; gap: 10px; }
@@ -3358,10 +3363,10 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   font-size: 12.5px; line-height: 18px; font-weight: 500;
 }
 
-/* Unified background task status strip in the market header */
+/* Unified background task status strip in the market heading row */
 .dsh_market_bgTaskBar {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-  margin-bottom: 10px;
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  min-width: 0; max-width: 100%;
 }
 .dsh_market_bgTaskChipGroup {
   display: inline-flex; align-items: center; max-width: 100%;

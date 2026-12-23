@@ -241,6 +241,78 @@ test('selectCompatibleSubscriptionVersion chooses newest compatible version or r
   assert.equal(unknownHost?.incompatible, undefined)
 })
 
+test('selectCompatibleSubscriptionVersion never falls back on plugin-too-old or to unconstrained legacy releases', () => {
+  // Latest restricts <0.3.0-0 while an ancient release omitted engines.dsh (e.g. peerDependencies: "*").
+  const pluginTooOldUnconstrained = selectCompatibleSubscriptionVersion(
+    [
+      { version: '0.2.0-alpha.16', enginesDsh: '0.2.1-alpha.1 || >=0.2.2-rc.1 <0.3.0-0' },
+      { version: '0.1.0-alpha.4.7' },
+    ],
+    '0.3.0-rc.4',
+  )
+  assert.equal(pluginTooOldUnconstrained?.selected.version, '0.2.0-alpha.16')
+  assert.equal(pluginTooOldUnconstrained?.fallback, undefined)
+  assert.equal(pluginTooOldUnconstrained?.incompatible?.direction, 'plugin-too-old')
+
+  // Latest tightened upper bound (<0.3.0-0) compared with older releases that used open bounds or <0.3.0.
+  const pluginTooOldLooserHistory = selectCompatibleSubscriptionVersion(
+    [
+      { version: '2.0.18', enginesDsh: '>=0.1.7-rc.2 <0.3.0-0' },
+      { version: '2.0.6', enginesDsh: '>=0.1.7-rc.2 <0.3.0' },
+      { version: '1.3.0', enginesDsh: '>=0.1.7-0' },
+    ],
+    '0.3.0-rc.4',
+  )
+  assert.equal(pluginTooOldLooserHistory?.selected.version, '2.0.18')
+  assert.equal(pluginTooOldLooserHistory?.fallback, undefined)
+  assert.equal(pluginTooOldLooserHistory?.incompatible?.direction, 'plugin-too-old')
+
+  // On host-too-old, skip releases with missing or wildcard engines.dsh and pick an explicit compatible release.
+  const hostTooOldSkipsWildcards = selectCompatibleSubscriptionVersion(
+    [
+      { version: '3.0.0', enginesDsh: '>=0.3.0-rc.1 <0.4.0-0' },
+      { version: '2.5.0' },
+      { version: '2.4.0', enginesDsh: '*' },
+      { version: '2.3.0', enginesDsh: 'x || >=0.2.0' },
+      { version: '2.0.0', enginesDsh: '>=0.2.0-rc.1 <0.3.0-0' },
+    ],
+    '0.2.2-rc.5',
+  )
+  assert.equal(hostTooOldSkipsWildcards?.selected.version, '2.0.0')
+  assert.deepEqual(hostTooOldSkipsWildcards?.fallback, {
+    selectedVersion: '2.0.0',
+    latestVersion: '3.0.0',
+    latestEngine: '>=0.3.0-rc.1 <0.4.0-0',
+  })
+  assert.equal(hostTooOldSkipsWildcards?.incompatible, undefined)
+
+  // If the only historical releases on host-too-old are unconstrained, retain latest and report incompatibility.
+  const hostTooOldOnlyUnconstrained = selectCompatibleSubscriptionVersion(
+    [
+      { version: '2.0.0', enginesDsh: '>=0.3.0' },
+      { version: '1.0.0' },
+      { version: '0.9.0', enginesDsh: '*' },
+    ],
+    '0.2.2-rc.5',
+  )
+  assert.equal(hostTooOldOnlyUnconstrained?.selected.version, '2.0.0')
+  assert.equal(hostTooOldOnlyUnconstrained?.fallback, undefined)
+  assert.equal(hostTooOldOnlyUnconstrained?.incompatible?.direction, 'host-too-old')
+
+  // On mismatch (host falls inside a gap between latest range branches), allow explicit compatible fallback only.
+  const mismatchExplicitFallback = selectCompatibleSubscriptionVersion(
+    [
+      { version: '0.21.5', enginesDsh: '>=0.2.2-rc.1 <0.2.3-0 || >=0.3.0-alpha.1 <0.3.1-0' },
+      { version: '0.19.0' },
+      { version: '0.18.4', enginesDsh: '>=0.2.3-alpha.2 <0.2.4-0' },
+    ],
+    '0.2.3-alpha.2',
+  )
+  assert.equal(mismatchExplicitFallback?.selected.version, '0.18.4')
+  assert.equal(mismatchExplicitFallback?.fallback?.selectedVersion, '0.18.4')
+  assert.equal(mismatchExplicitFallback?.incompatible, undefined)
+})
+
 test('compatCopy formats zh and en messages across all directions and contexts', () => {
   const hostOldItem = {
     installInfo: {

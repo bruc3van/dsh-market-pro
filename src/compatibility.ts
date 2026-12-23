@@ -816,10 +816,21 @@ export function evaluateTargetsCompatibility(
   }
 }
 
+function hasExplicitDshConstraint(range: string | undefined): boolean {
+  if (typeof range !== 'string') return false
+  const trimmed = range.trim()
+  if (trimmed === '') return false
+  const branches = parseRangeBranches(trimmed)
+  if (branches === null || branches.length === 0) return false
+  return branches.every(branch => branch.length > 0)
+}
+
 /**
  * Select the newest subscription version compatible with `runtimeVersion`.
- * Falls back to older published versions if the newest requires another DSH version;
- * if no version is compatible, retains the newest version and attaches its compatibility issue.
+ * Falls back to older published versions only when the host is older than or
+ * outside a gap in the latest range and an older release explicitly declares a
+ * matching `engines.dsh` constraint; if no version qualifies, retains the newest
+ * version and attaches its compatibility issue.
  */
 export function selectCompatibleSubscriptionVersion<T extends SubscriptionVersionCandidate>(
   versions: readonly T[],
@@ -834,8 +845,17 @@ export function selectCompatibleSubscriptionVersion<T extends SubscriptionVersio
   if (latestIssue === undefined) {
     return { selected: latest }
   }
+  // Older releases never add forward compatibility for a newer DSH host; avoid
+  // falling back to legacy releases whose missing or looser bounds falsely match.
+  if (latestIssue.direction === 'plugin-too-old') {
+    return {
+      selected: latest,
+      incompatible: latestIssue,
+    }
+  }
   for (let i = 1; i < versions.length; i += 1) {
     const candidate = versions[i]!
+    if (!hasExplicitDshConstraint(candidate.enginesDsh)) continue
     const issue = evaluateDshEngineRange(runtimeVersion, candidate.enginesDsh)
     if (issue === undefined) {
       const hasVersions = candidate.version.trim() !== '' && latest.version.trim() !== ''

@@ -98,8 +98,9 @@ const SCHEMA_VERSION = 2
  * 15 — Curated non-plugin DSH ecosystem showcase (`ecosystem`) carried in the catalog envelope.
  * 16 — Preserve long multi-branch `engines.dsh` ranges (`MAX_DSH_ENGINE_LENGTH = 2000`, `||`-boundary bounded).
  * 17 — Preserve custom icons for ecosystem entries.
+ * 18 — Never fall back on `plugin-too-old` or to historical subscription versions without an explicit `engines.dsh` constraint.
  */
-export const CATALOG_FORMAT = 17
+export const CATALOG_FORMAT = 18
 
 /** Earliest cached format still safe as cold-start fallback; raise to CATALOG_FORMAT on breaking row changes. */
 export const MIN_COMPATIBLE_CATALOG_FORMAT = 12

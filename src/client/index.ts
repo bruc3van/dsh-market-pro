@@ -1247,7 +1247,6 @@ export function apply(ctx: ClientContext): void {
     batchUninstaller,
     skillInstaller,
     notifications,
-    focusTask,
     subscribeTaskFocus,
     loadCatalog,
     peekCatalog,
