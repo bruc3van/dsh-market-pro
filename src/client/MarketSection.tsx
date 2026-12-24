@@ -11,6 +11,10 @@ import { MarketSelector } from './InstallModeSelector.tsx'
 import { DirectInstallPanel } from './DirectInstallPanel.tsx'
 import { ManualInstallPanel } from './ManualInstallPanel.tsx'
 import { officialBundleDisplay, type HostBundleInfo, type OfficialBundlesController } from './officialBundles.ts'
+import { findOfficialConnectorByPackage } from '../connectorsCatalog.ts'
+import { pickConnectorText, type ConnectorAccountsController } from './connectorAccounts.ts'
+import type { OfficialConnectorRow, OfficialConnectorsController } from './officialConnectors.ts'
+import { ConnectorsView } from './ConnectorsView.tsx'
 import type { DirectoryBrowserController } from './directoryBrowser.ts'
 import { DirectoryBrowserPanel } from './DirectoryBrowserPanel.tsx'
 import type { PluginUpdater, UpdateState } from './pluginUpdates.ts'
@@ -154,6 +158,8 @@ export type MarketTaskTarget =
 export interface MarketSectionInjected {
   directInstaller?: DirectInstaller
   officialBundles?: OfficialBundlesController
+  officialConnectors?: OfficialConnectorsController
+  connectorAccounts?: ConnectorAccountsController
   pluginUpdater?: PluginUpdater
   pluginDowngrader?: PluginDowngrader
   batchUninstaller?: BatchUninstaller
@@ -236,9 +242,12 @@ type CardState =
   | { readonly status: 'staged' }
   | { readonly status: 'error'; readonly message: string }
 
-type Page = 'plugins' | 'skills' | 'mcp' | 'ecosystem' | 'settings'
-type RefreshPage = 'plugins' | 'skills' | 'mcp' | 'ecosystem'
+type Page = 'plugins' | 'connectors' | 'skills' | 'mcp' | 'ecosystem' | 'settings'
+type RefreshPage = 'plugins' | 'connectors' | 'skills' | 'mcp' | 'ecosystem'
 const AI_PICK_CARD_KEY = 'dsh:ai-pick'
+const NOOP_SUBSCRIBE = () => () => {}
+const NULL_SNAPSHOT = () => null
+const FALSE_SNAPSHOT = () => false
 
 /** Page-owned refresh button hoisted into the shared section header. */
 export interface HeaderRefreshAction {
@@ -747,7 +756,7 @@ function WeeklyDownloadsBadge({ downloads, mirror, t }: {
  * stays one grid and the eye does not have to re-learn the layout when the
  * filter changes.
  */
-function InstalledCard({ t, english, item, matched, reason, installed, snapshot, card, installBusy, readiness, onReview, onShare, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates }: {
+function InstalledCard({ t, english, item, matched, reason, installed, snapshot, card, installBusy, readiness, onReview, onShare, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, connectorAccounts, onOpenConnector }: {
   t: MarketLocale
   english: boolean
   item: MarketInstalledPackage
@@ -768,9 +777,22 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
   onIgnoreUpdateVersion?: (packageName: string, version: string) => void
   onIgnoreAllUpdates?: (packageName: string) => void
   onUnignoreUpdates?: (packageName: string) => void
+  connectorAccounts?: ConnectorAccountsController
+  onOpenConnector?: (connectorId: string) => void
 }): ReactElement {
   const { action, refresh, requestUninstall, cancelUninstall, toggle, uninstall } = installed
   const [updateMenuOpen, setUpdateMenuOpen] = useState(false)
+  const officialConnector = findOfficialConnectorByPackage(item.packageName)
+  const connectorAccountsState = useSyncExternalStore(
+    connectorAccounts?.subscribe ?? NOOP_SUBSCRIBE,
+    connectorAccounts?.getSnapshot ?? NULL_SNAPSHOT,
+  )
+  const connectorAccount = officialConnector !== undefined && item.enabled
+    ? (connectorAccountsState?.byPackageName.get(officialConnector.packageName) ?? connectorAccountsState?.byKey.get(officialConnector.accountKey))
+    : undefined
+  const connectorBadge = connectorAccount?.display.badge
+    ? pickConnectorText(connectorAccount.display.badge, english)
+    : ''
   const anyBusy = action.status === 'toggling' || action.status === 'uninstalling'
   const toggling = action.status === 'toggling' && action.packageName === item.packageName
   const uninstalling = action.status === 'uninstalling' && action.packageName === item.packageName
@@ -792,15 +814,17 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
   }
   const localTitle = english ? item.titleEn : item.titleZh
   const localDesc = english ? item.descriptionEn : item.descriptionZh
-  const displayName = localTitle || (english ? matched?.titleEn : matched?.titleZh) || shortName(item.packageName)
+  const officialTitle = officialConnector ? (english ? officialConnector.titleEn : officialConnector.titleZh) : ''
+  const officialDesc = officialConnector ? (english ? officialConnector.descriptionEn : officialConnector.descriptionZh) : ''
+  const displayName = localTitle || officialTitle || (english ? matched?.titleEn : matched?.titleZh) || shortName(item.packageName)
   const repoSlug = item.repository || matched?.fullName || ''
   const categoryLabel = matched !== undefined ? (english ? matched.categoryEn : matched.categoryZh) : ''
   const catalogDesc = matched === undefined ? '' : (english ? matched.descriptionEn || matched.description : matched.description)
-  const description = localDesc || catalogDesc || item.description
+  const description = localDesc || officialDesc || catalogDesc || item.description
   return (
     <li className="dsh_market_card dsh_market_installedCard" data-confirming={confirmRow ? 'true' : undefined}>
       <div className="dsh_market_head">
-        <PluginLogo src={item.icon ?? matched?.icon} name={displayName} fullName={repoSlug || undefined} />
+        <PluginLogo src={item.icon ?? officialConnector?.icon ?? matched?.icon} name={displayName} fullName={repoSlug || undefined} />
         <div className="dsh_market_identity">
           <span className="dsh_market_name" title={displayName}>{displayName}</span>
           <span className="dsh_market_packageName" title={item.packageName}>{item.packageName}</span>
@@ -808,6 +832,8 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
         <span className="dsh_market_installedState" data-state={stateOf(item)}>{stateLabels[stateOf(item)]}</span>
       </div>
       <div className="dsh_market_meta dsh_market_skillBadges">
+        {officialConnector !== undefined && <span className="dsh_market_categoryTag">{t('connectors.badge.official')}</span>}
+        {connectorBadge !== '' && <span className="dsh_market_categoryTag">{connectorBadge}</span>}
         {categoryLabel !== '' && <span className="dsh_market_categoryTag">{categoryLabel}</span>}
         <WeeklyDownloadsBadge downloads={matched?.npmWeeklyDownloads} mirror={matched?.npmWeeklyDownloadsMirror} t={t} />
         {item.version !== '' && <span className="dsh_market_categoryTag">{`v${item.version}`}</span>}
@@ -924,6 +950,15 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
               )
           : (
             <>
+              {officialConnector !== undefined && onOpenConnector && (
+                <MarketButton
+                  intent="secondary"
+                  disabled={anyBusy || installBusy}
+                  onClick={() => onOpenConnector(officialConnector.id)}
+                >
+                  {t('connectors.manageConnector')}
+                </MarketButton>
+              )}
               {onShare && (
                 <CardShareButton
                   name={displayName}
@@ -1162,7 +1197,7 @@ function MarketLoadingState({ t, mode, installedCount = 0, onViewInstalled }: {
 }
 
 /** The installed set as a card grid, with its own status lines above it. */
-function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, onReview, onSharePlugin, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters }: {
+function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, onReview, onSharePlugin, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters, connectorAccounts, onOpenConnector }: {
   t: MarketLocale
   installed: ReturnType<typeof useInstalled>
   needle: string
@@ -1191,9 +1226,13 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
   onOpenSettings?: () => void
   onShowAllInstalled: () => void
   onClearFilters: () => void
+  connectorAccounts?: ConnectorAccountsController
+  onOpenConnector?: (connectorId: string) => void
 }): ReactElement {
   const { state, feedback, reload } = installed
   const installedPackages = state.status === 'ready' && state.result.error === '' ? state.result.packages : []
+  const hasInstalledConnector = installedPackages.some(pkg => findOfficialConnectorByPackage(pkg.packageName) !== undefined)
+  useEffect(() => (hasInstalledConnector ? connectorAccounts?.attach() : undefined), [connectorAccounts, hasInstalledConnector])
   const loadError = state.status === 'ready'
     ? (state.refresh?.status === 'error' ? state.refresh.message : undefined)
     : state.status === 'error' ? state.message : undefined
@@ -1353,6 +1392,8 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
               onIgnoreUpdateVersion={onIgnoreUpdateVersion}
               onIgnoreAllUpdates={onIgnoreAllUpdates}
               onUnignoreUpdates={onUnignoreUpdates}
+              connectorAccounts={connectorAccounts}
+              onOpenConnector={onOpenConnector}
             />
             )
           })}
@@ -1604,7 +1645,7 @@ function OfficialExperimentalCards({
 }
 
 /** The Plugins page. */
-function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, onOpenBatchUninstall, shareOpen, onCloseShare, onSharePlugin, onShareTelemetry, getShareNickname, notifications, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
+function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, connectorAccounts, onOpenConnector, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, onOpenBatchUninstall, shareOpen, onCloseShare, onSharePlugin, onShareTelemetry, getShareNickname, notifications, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
   setDirectItem: (item: MarketPlugin) => void
   installedRevision: number
   appliedUpdateRevision: number
@@ -1638,6 +1679,8 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   setInstalledEnabled: MarketSectionInjected['setInstalledEnabled']
   uninstallInstalled: MarketSectionInjected['uninstallInstalled']
   officialBundles?: OfficialBundlesController
+  connectorAccounts?: ConnectorAccountsController
+  onOpenConnector?: (connectorId: string) => void
   onInstallOfficialBundle?: (bundle: HostBundleInfo, enabled: boolean) => void
   chooseWorkspace: MarketSectionInjected['chooseWorkspace']
   workspaceReadiness: MarketSectionInjected['workspaceReadiness']
@@ -2261,6 +2304,8 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             onOpenSettings={onOpenSettings}
             onShowAllInstalled={() => { setInstalledFilter('all'); setQuery('') }}
             onClearFilters={clearFilters}
+            connectorAccounts={connectorAccounts}
+            onOpenConnector={onOpenConnector}
           />
           )
         : !enabled
@@ -2572,7 +2617,7 @@ const MIN_BATCH_UPDATE_COUNT = 2
 
 export function MarketSection({
   useScope, updateSettings, retrySettings, loadCatalog, peekCatalog, getPluginReleaseNotes, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
-  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, pluginUpdater, pluginDowngrader, batchUninstaller, skillInstaller, notifications, subscribeTaskFocus, reportShareCard, reportEcosystemClick, getShareNickname, mcp, close, t,
+  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, officialConnectors, connectorAccounts, pluginUpdater, pluginDowngrader, batchUninstaller, skillInstaller, notifications, subscribeTaskFocus, reportShareCard, reportEcosystemClick, getShareNickname, mcp, close, t,
 }: MarketSectionProps): ReactElement {
   const snapshot = useScope(value => value)
   // The slot props carry a translate function, not a locale tag; the
@@ -2580,6 +2625,24 @@ export function MarketSection({
   // prompt follow the same setting the rest of the copy does.
   const english = t('lang') === 'en'
   const [page, setPage] = useState<Page>('plugins')
+  const [focusConnector, setFocusConnector] = useState<string | null>(null)
+  const [focusMcpServer, setFocusMcpServer] = useState<string | null>(null)
+  const [focusSkillName, setFocusSkillName] = useState<string | null>(null)
+  const showConnectorsTab = officialConnectors !== undefined && connectorAccounts !== undefined
+  const openConnector = useCallback((connectorId: string) => {
+    if (!showConnectorsTab) return
+    setFocusConnector(connectorId)
+    setPage('connectors')
+  }, [showConnectorsTab])
+  const openMcpServer = useCallback((serverName: string) => {
+    if (!mcp) return
+    setFocusMcpServer(serverName)
+    setPage('mcp')
+  }, [mcp])
+  const openSkill = useCallback((skillName: string) => {
+    setFocusSkillName(skillName)
+    setPage('skills')
+  }, [])
   const [overlay, setOverlay] = useState<MarketOverlay>({ kind: 'none' })
   const [openSkillItem, setOpenSkillItem] = useState<FeaturedSkill | null>(null)
   const lastDirectItemRef = useRef<MarketPlugin | null>(null)
@@ -2588,11 +2651,16 @@ export function MarketSection({
   const downgradeOpen = overlay.kind === 'downgrade'
   const batchUpdateOpen = overlay.kind === 'batch-update'
   const batchUninstallOpen = overlay.kind === 'batch-uninstall'
-  const downgradeState = useSyncExternalStore(pluginDowngrader?.subscribe ?? (() => () => {}), pluginDowngrader?.getSnapshot ?? (() => null))
-  const officialBusy = useSyncExternalStore(
-    officialBundles?.subscribe ?? (() => () => {}),
-    () => Boolean(officialBundles?.getSnapshot().busy.length),
+  const downgradeState = useSyncExternalStore(pluginDowngrader?.subscribe ?? NOOP_SUBSCRIBE, pluginDowngrader?.getSnapshot ?? NULL_SNAPSHOT)
+  const officialBundleBusy = useSyncExternalStore(
+    officialBundles?.subscribe ?? NOOP_SUBSCRIBE,
+    officialBundles ? () => Boolean(officialBundles.getSnapshot().busy.length) : FALSE_SNAPSHOT,
   )
+  const officialConnectorBusy = useSyncExternalStore(
+    officialConnectors?.subscribe ?? NOOP_SUBSCRIBE,
+    officialConnectors ? () => Boolean(officialConnectors.getSnapshot().busy.length) : FALSE_SNAPSHOT,
+  )
+  const officialBusy = officialBundleBusy || officialConnectorBusy
   const downgradeBusy = downgradeState?.phase === 'downgrading' || Boolean(downgradeState?.pending)
   const isMutationBlocked = useCallback((target: Exclude<MarketTaskTarget, 'skill-install'>) => {
     const direct = directInstaller?.getSnapshot()
@@ -2602,8 +2670,8 @@ export function MarketSection({
       || update?.phase === 'updating' || update?.batch.phase === 'running'
       || downgrade?.phase === 'downgrading' || Boolean(downgrade?.pending)
       || batchUninstaller?.getSnapshot().phase === 'running'
-      || (target === 'downgrade' && Boolean(officialBundles?.getSnapshot().busy.length))
-  }, [directInstaller, pluginUpdater, pluginDowngrader, batchUninstaller, officialBundles])
+      || (target === 'downgrade' && (Boolean(officialBundles?.getSnapshot().busy.length) || Boolean(officialConnectors?.getSnapshot().busy.length)))
+  }, [directInstaller, pluginUpdater, pluginDowngrader, batchUninstaller, officialBundles, officialConnectors])
   const openDirectItem = useCallback((item: MarketPlugin) => {
     if (isMutationBlocked('direct-install')) return
     const direct = directInstaller?.getSnapshot()
@@ -2633,6 +2701,16 @@ export function MarketSection({
       title,
     })
   }, [directInstaller, english, isMutationBlocked])
+  const installOfficialConnector = useCallback((row: OfficialConnectorRow, enabled: boolean) => {
+    if (!directInstaller || (!row.supported && row.bundle?.installTarget === undefined) || isMutationBlocked('manual-install')) return
+    const title = english ? row.entry.titleEn : row.entry.titleZh
+    setOverlay({ kind: 'manual-install' })
+    void directInstaller.startManual(row.installSpec, {
+      saveExact: true,
+      enabled,
+      title,
+    })
+  }, [directInstaller, english, isMutationBlocked])
   const directState = useSyncExternalStore(directInstaller?.subscribe ?? (() => () => {}), directInstaller?.getSnapshot ?? (() => null))
   const updateState = useSyncExternalStore(pluginUpdater?.subscribe ?? (() => () => {}), pluginUpdater?.getSnapshot ?? (() => null))
   const batchUninstallState = useSyncExternalStore(batchUninstaller?.subscribe ?? (() => () => {}), batchUninstaller?.getSnapshot ?? (() => null))
@@ -2644,7 +2722,8 @@ export function MarketSection({
   const handleManualInstalled = useCallback(() => {
     refreshInstalled()
     void officialBundles?.refresh()
-  }, [refreshInstalled, officialBundles])
+    void officialConnectors?.refresh()
+  }, [refreshInstalled, officialBundles, officialConnectors])
   const closeManualPanel = useCallback(() => {
     setOverlay(current => (current.kind === 'manual-install' ? { kind: 'none' } : current))
   }, [])
@@ -2761,22 +2840,23 @@ export function MarketSection({
     })
   }, [])
   const onRegisterPluginsRefresh = useCallback((action: HeaderRefreshAction | null) => registerRefresh('plugins', action), [registerRefresh])
+  const onRegisterConnectorsRefresh = useCallback((action: HeaderRefreshAction | null) => registerRefresh('connectors', action), [registerRefresh])
   const onRegisterSkillsRefresh = useCallback((action: HeaderRefreshAction | null) => registerRefresh('skills', action), [registerRefresh])
   const onRegisterMcpRefresh = useCallback((action: HeaderRefreshAction | null) => registerRefresh('mcp', action), [registerRefresh])
   const onRegisterEcosystemRefresh = useCallback((action: HeaderRefreshAction | null) => registerRefresh('ecosystem', action), [registerRefresh])
-  const [mcpToolbar, setMcpToolbar] = useState<Pick<McpToolbarActions, 'canAdd'> | null>(null)
-  const mcpToolbarHandlers = useRef<{ onAdd?: () => void }>({})
+  const [mcpToolbar, setMcpToolbar] = useState<Pick<McpToolbarActions, 'canAdd' | 'canImport'> | null>(null)
+  const mcpToolbarHandlers = useRef<{ onAdd?: () => void; onImport?: () => void }>({})
   const onRegisterMcpToolbar = useCallback((actions: McpToolbarActions | null) => {
     if (actions === null) {
       mcpToolbarHandlers.current = {}
       setMcpToolbar(null)
       return
     }
-    mcpToolbarHandlers.current = { onAdd: actions.onAdd }
+    mcpToolbarHandlers.current = { onAdd: actions.onAdd, onImport: actions.onImport }
     setMcpToolbar(prev => (
-      prev && prev.canAdd === actions.canAdd
+      prev && prev.canAdd === actions.canAdd && prev.canImport === actions.canImport
         ? prev
-        : { canAdd: actions.canAdd }
+        : { canAdd: actions.canAdd, canImport: actions.canImport }
     ))
   }, [])
   const activeRefresh = page === 'settings' ? undefined : refreshByPage[page]
@@ -2913,6 +2993,7 @@ export function MarketSection({
 
   const pages: readonly { id: Page; label: string }[] = [
     { id: 'plugins', label: t('tab.plugins') },
+    ...(showConnectorsTab ? [{ id: 'connectors' as const, label: t('tab.connectors') }] : []),
     { id: 'skills', label: t('tab.skills') },
     ...(mcp ? [{ id: 'mcp' as const, label: t('tab.mcp') }] : []),
     { id: 'ecosystem', label: t('tab.ecosystem') },
@@ -2961,7 +3042,9 @@ export function MarketSection({
       ? t('ai.pickMcpPrompt')
       : page === 'skills'
         ? t('ai.pickSkillsPrompt')
-        : t('ai.pickPrompt')
+        : page === 'connectors'
+          ? t('ai.pickConnectorsPrompt')
+          : t('ai.pickPrompt')
     void runReview(AI_PICK_CARD_KEY, prompt, workspaceReadiness.getSnapshot() === 'none')
   }
   const askAiInstallSkill = async (
@@ -3325,7 +3408,9 @@ export function MarketSection({
           ? t('skills.search')
           : page === 'mcp'
             ? t('mcp.search')
-            : t('search')
+            : page === 'connectors'
+              ? t('connectors.search')
+              : t('search')
         return (
           <Tooltip label={searchLabel} side="bottom" portal>
             <button
@@ -3351,7 +3436,7 @@ export function MarketSection({
       </div>
       {page !== 'settings' && (Boolean(activeRefresh)
         || (page === 'plugins' && directInstaller !== undefined)
-        || (page === 'mcp' && Boolean(mcpToolbar?.canAdd))
+        || (page === 'mcp' && (Boolean(mcpToolbar?.canAdd) || Boolean(mcpToolbar?.canImport)))
         || (page !== 'ecosystem' && snapshot.settingsReady && snapshot.value.aiAssistantEnabled)) && (
         <div className="dsh_market_tabToolbarActions">
           {activeRefresh && (
@@ -3379,7 +3464,7 @@ export function MarketSection({
                 <path d="M12 3 14.3 9.7 21 12 14.3 14.3 12 21 9.7 14.3 3 12 9.7 9.7Z" />
               </svg>}
             >
-              {page === 'mcp' ? t('ai.pickMcp') : page === 'skills' ? t('ai.pickSkills') : t('ai.pick')}
+              {page === 'mcp' ? t('ai.pickMcp') : page === 'skills' ? t('ai.pickSkills') : page === 'connectors' ? t('ai.pickConnectors') : t('ai.pick')}
             </MarketButton>
           )}
           {page === 'plugins' && directInstaller && (
@@ -3392,6 +3477,14 @@ export function MarketSection({
               </svg>}
             >
               {t('manual.open')}
+            </MarketButton>
+          )}
+          {page === 'mcp' && mcpToolbar?.canImport && (
+            <MarketButton
+              intent="secondary"
+              onClick={() => mcpToolbarHandlers.current.onImport?.()}
+            >
+              {t('mcp.import.open')}
             </MarketButton>
           )}
           {page === 'mcp' && mcpToolbar?.canAdd && (
@@ -3471,6 +3564,8 @@ export function MarketSection({
           setInstalledEnabled={setInstalledEnabled}
           uninstallInstalled={uninstallInstalled}
           officialBundles={officialBundles}
+          connectorAccounts={connectorAccounts}
+          onOpenConnector={showConnectorsTab ? openConnector : undefined}
           onInstallOfficialBundle={installOfficialBundle}
           chooseWorkspace={() => chooseWorkspace(tabsId)}
           workspaceReadiness={workspaceReadiness}
@@ -3481,6 +3576,30 @@ export function MarketSection({
           directInstaller={directInstaller}
         />
       </div>
+      {page === 'connectors' && showConnectorsTab && (
+        <div
+          id={`${tabsId}-panel-connectors`}
+          className="dsh_market_scroll"
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-tab-connectors`}
+        >
+          <ConnectorsView
+            t={t}
+            english={english}
+            connectors={officialConnectors}
+            accounts={connectorAccounts}
+            pluginVersion={snapshot.version}
+            installBusy={installBusy}
+            onInstallConnector={installOfficialConnector}
+            onOpenMcp={mcp ? openMcpServer : undefined}
+            onOpenSkill={openSkill}
+            onSharePlugin={plugin => setOverlay({ kind: 'share-single', plugin })}
+            onRegisterRefresh={onRegisterConnectorsRefresh}
+            focusConnector={focusConnector}
+            onFocusHandled={() => setFocusConnector(null)}
+          />
+        </div>
+      )}
       {page === 'skills' && (
         <div
           id={`${tabsId}-panel-skills`}
@@ -3510,6 +3629,8 @@ export function MarketSection({
             onBackgroundSkillInstall={() => {
               setOpenSkillItem(null)
             }}
+            focusInstalled={focusSkillName}
+            onFocusHandled={() => setFocusSkillName(null)}
           />
         </div>
       )}
@@ -3525,6 +3646,10 @@ export function MarketSection({
             controller={mcp}
             pluginVersion={snapshot.version}
             notifications={notifications}
+            connectorAccounts={connectorAccounts}
+            onOpenConnector={showConnectorsTab ? openConnector : undefined}
+            focusConfigured={focusMcpServer}
+            onFocusHandled={() => setFocusMcpServer(null)}
             onBrowsePlugins={() => { setPage('plugins') }}
             onRegisterRefresh={onRegisterMcpRefresh}
             onRegisterToolbarActions={onRegisterMcpToolbar}

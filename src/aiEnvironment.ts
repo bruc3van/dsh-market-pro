@@ -2,6 +2,7 @@
  * Bounded, secret-free runtime environment summary for `dsh_market_pro`.
  */
 import { clip } from './aiSanitize.ts'
+import type { AiOfficialConnectorsReport } from './aiConnectors.ts'
 import { classifyIncompatibleItems, type CompatibilityDirection } from './compatibility.ts'
 import type { MarketInstalledResult, McpHostContext } from './contract.ts'
 
@@ -38,6 +39,21 @@ export interface AiEnvironmentResult {
     }[]
     readonly toolsError?: string
   }
+  readonly officialConnectors?: {
+    readonly supported: boolean
+    readonly total: number
+    readonly installedCount: number
+    readonly connectedCount: number
+    readonly connectors: readonly {
+      readonly id: string
+      readonly packageName: string
+      readonly kind: 'cli-skill' | 'mcp-oauth'
+      readonly installed: boolean
+      readonly enabled: boolean
+      readonly installedVersion?: string
+      readonly accountPhase?: string
+    }[]
+  }
 }
 
 /** Build a secret-free, sanitized summary of installed plugins and MCP servers in this profile. */
@@ -46,6 +62,7 @@ export function buildAiEnvironment(
   installed: MarketInstalledResult,
   mcp: McpHostContext,
   dshVersion?: string,
+  officialConnectors?: AiOfficialConnectorsReport,
 ): AiEnvironmentResult {
   return {
     profile: clip(profile, 80),
@@ -91,5 +108,24 @@ export function buildAiEnvironment(
       })),
       ...(mcp.toolsError !== '' ? { toolsError: clip(mcp.toolsError, 200) } : {}),
     },
+    ...(officialConnectors !== undefined
+      ? {
+          officialConnectors: {
+            supported: officialConnectors.supported,
+            total: officialConnectors.connectors.length,
+            installedCount: officialConnectors.installedCount,
+            connectedCount: officialConnectors.connectedCount,
+            connectors: officialConnectors.connectors.map(item => ({
+              id: item.id,
+              packageName: item.packageName,
+              kind: item.kind,
+              installed: item.installed,
+              enabled: item.enabled,
+              ...(item.installedVersion !== undefined ? { installedVersion: item.installedVersion } : {}),
+              ...(item.accountPhase !== undefined ? { accountPhase: item.accountPhase } : {}),
+            })),
+          },
+        }
+      : {}),
   }
 }

@@ -18,6 +18,7 @@ import {
   type CompatibilityDirection,
 } from './compatibility.ts'
 import { clip, INVISIBLE_INJECTION_PATTERN, sanitizeUntrustedText } from './aiSanitize.ts'
+import type { AiOfficialConnectorsReport } from './aiConnectors.ts'
 import { buildAiEnvironment, type AiEnvironmentResult } from './aiEnvironment.ts'
 import { packageNameFromInstallSpec } from './installInfo.ts'
 import { ownedBy, ownedIndexOf } from './ownedMatch.ts'
@@ -121,6 +122,18 @@ export interface AiOverviewResult {
   readonly installedPackages: readonly { readonly packageName: string; readonly version: string; readonly enabled: boolean; readonly self?: true }[]
   readonly mcpServerCount: number
   readonly mcpToolCount: number
+  readonly officialConnectors?: {
+    readonly supported: boolean
+    readonly total: number
+    readonly installedCount: number
+    readonly connectedCount: number
+    readonly installed: readonly {
+      readonly id: string
+      readonly packageName: string
+      readonly enabled: boolean
+      readonly accountPhase?: string
+    }[]
+  }
 }
 
 export const DEFAULT_AI_LIMIT = 8
@@ -590,6 +603,7 @@ export function buildAiOverview(
   installed: MarketInstalledResult,
   mcp: McpHostContext,
   profile: string,
+  officialConnectors?: AiOfficialConnectorsReport,
 ): AiOverviewResult {
   let installableCount = 0
   for (const row of buildAllCatalogPool(catalog)) {
@@ -622,6 +636,24 @@ export function buildAiOverview(
     })),
     mcpServerCount: serverNames.size,
     mcpToolCount,
+    ...(officialConnectors !== undefined
+      ? {
+          officialConnectors: {
+            supported: officialConnectors.supported,
+            total: officialConnectors.connectors.length,
+            installedCount: officialConnectors.installedCount,
+            connectedCount: officialConnectors.connectedCount,
+            installed: officialConnectors.connectors
+              .filter(item => item.installed)
+              .map(item => ({
+                id: item.id,
+                packageName: item.packageName,
+                enabled: item.enabled,
+                ...(item.accountPhase !== undefined ? { accountPhase: item.accountPhase } : {}),
+              })),
+          },
+        }
+      : {}),
   }
 }
 

@@ -567,7 +567,7 @@ const NEEDS_SHELL_QUOTES = /[\s"']/
 /** RFC 9110 `token`: the only characters an HTTP field name may carry. */
 const HTTP_HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 
-function formatMaskedCommand(command: string, args: readonly string[]): string {
+export function formatMaskedCommand(command: string, args: readonly string[]): string {
   const secret = new Set(secretArgIndexes(args))
   return [command, ...args.map((arg, index) => secret.has(index) ? maskArg(arg) : arg)]
     .filter(part => part !== '')
@@ -575,7 +575,7 @@ function formatMaskedCommand(command: string, args: readonly string[]): string {
     .join(' ')
 }
 
-function readManagerSettings(ctx: Context, managerEntry: string | null): {
+export function readManagerSettings(ctx: Context, managerEntry: string | null): {
   readonly settings: SettingsFace | undefined
   readonly namespacePresent: boolean
   readonly writable: boolean
@@ -716,7 +716,7 @@ function hasPlaintextSecretField(name: string, value: string): boolean {
 }
 
 /** Reject plaintext or mixed-template secret args (inline, flag-following, or opaque token). */
-function firstPlaintextSecretArgIndex(args: readonly string[]): number {
+export function firstPlaintextSecretArgIndex(args: readonly string[]): number {
   const direct = secretArgIndexes(args)
   if (direct.length > 0) return direct[0]!
   for (let index = 0; index < args.length; index += 1) {
@@ -736,7 +736,7 @@ function firstPlaintextSecretArgIndex(args: readonly string[]): number {
 }
 
 /** Reject plaintext or mixed-template secrets in URL query parameters or userinfo (`user:pass@`). */
-function hasPlaintextSecretUrl(url: string): boolean {
+export function hasPlaintextSecretUrl(url: string): boolean {
   if (isSecretUrl(url)) return true
   for (const match of url.matchAll(SECRET_URL_QUERY)) {
     if (stripCredentialTokens(match[1]!) !== '') return true

@@ -22,8 +22,10 @@ import {
   MARKET_SKILL_NAME,
   MARKET_SKILL_PROVIDER,
   MARKET_SKILL_RANK,
+  buildMarketSkillContent,
   registerMarketAiSkill,
 } from '../src/aiSkill.ts'
+import { inspectHostOfficialConnectors } from '../src/aiConnectors.ts'
 import {
   MARKET_TOOL_NAME,
   classifyInstallOrigin,
@@ -2484,4 +2486,340 @@ test('dsh_market_pro install_plugin handles missing featured engine, compatFallb
   assert.equal(preservedRefusal.problem, 'network')
   assert.equal(preservedRefusal.reason, 'ECONNRESET')
   assert.equal(inspectCalls.length, 2)
+})
+
+test('inspectHostOfficialConnectors reads single account snapshot frame, aborts stream cleanly, and merges bundle status', async () => {
+  let aborted = false
+  let yieldCount = 0
+
+  const report = await inspectHostOfficialConnectors({
+    dshVersion: '0.3.0-rc.4',
+    pluginManager: () => ({
+      listBundles: async () => [
+        { name: '@deepseek-ai/dsh-feishu', version: '0.3.0-rc.4', installed: true, enabled: true },
+        { name: '@deepseek-ai/dsh-notion', version: '0.3.0-rc.2', installed: true, enabled: true },
+      ],
+    }),
+    connectorAccounts: () => ({
+      watch(signal: AbortSignal) {
+        return {
+          [Symbol.asyncIterator]() {
+            signal.addEventListener('abort', () => { aborted = true }, { once: true })
+            return {
+              async next() {
+                yieldCount += 1
+                if (yieldCount === 1) {
+                  return {
+                    done: false,
+                    value: {
+                      accounts: [
+                        {
+                          key: '@deepseek-ai/dsh-feishu',
+                          packageName: '@deepseek-ai/dsh-feishu',
+                          display: { phase: 'connected', status: { zh: '已连接飞书', en: 'Connected to Feishu' } },
+                        },
+                        {
+                          key: 'mcp:notion',
+                          packageName: '@deepseek-ai/dsh-notion',
+                          display: { phase: 'disconnected', status: { zh: '未授权', en: 'Signed out' } },
+                        },
+                      ],
+                    },
+                  }
+                }
+                return { done: true, value: undefined }
+              },
+              async return() {
+                aborted = true
+                return { done: true, value: undefined }
+              },
+            }
+          },
+        }
+      },
+    }),
+  })
+
+  assert.equal(aborted, true, 'single-frame watch stream must be aborted/closed immediately')
+  assert.equal(yieldCount, 1)
+  assert.equal(report.supported, true)
+  assert.equal(report.accountsServiceAvailable, true)
+  assert.equal(report.installedCount, 2)
+  assert.equal(report.connectedCount, 1)
+  assert.equal(report.connectors.length, 7)
+
+  const feishu = report.connectors.find(item => item.id === 'feishu')!
+  assert.equal(feishu.installed, true)
+  assert.equal(feishu.accountPhase, 'connected')
+  assert.equal(feishu.installSpec, '@deepseek-ai/dsh-feishu@0.3.0-rc.4')
+  assert.equal(feishu.versionMismatch, undefined)
+
+  const notion = report.connectors.find(item => item.id === 'notion')!
+  assert.equal(notion.versionMismatch, true)
+  assert.equal(notion.accountPhase, 'disconnected')
+})
+
+test('dsh_market_pro supports list_connectors, connector detail/search/overview/environment, pinned official-connector install, and skill docs', async () => {
+  const skillBody = buildMarketSkillContent('web')
+  assert.match(skillBody, /list_connectors/)
+  assert.match(skillBody, /DSH Market Pro -> Connectors/)
+
+  const approvalReasons: string[] = []
+  const installCalls: Array<{ spec: string; saveExact?: boolean }> = []
+  let catalogReads = 0
+  let currentDshVersion = '0.2.2-rc.5'
+  let catalogEnabled = false
+
+  const makeTool = () => createMarketAiToolDefinition({
+    profile: 'web',
+    dshVersion: currentDshVersion,
+    readSettings: () => ({
+      enabled: catalogEnabled,
+      aiAssistantEnabled: true,
+      telemetryEnabled: false,
+      featuredRandomEnabled: true,
+      includePrereleaseUpdates: false,
+    }),
+    readCatalog: async () => {
+      catalogReads += 1
+      return {
+        catalog: {
+          items: [],
+          categories: [],
+          fetchedAt: '2026-12-24T00:00:00Z',
+          refreshedAt: '2026-12-24T00:00:00Z',
+          scanned: 0,
+        },
+        stale: false,
+        error: '',
+      }
+    },
+    listInstalled: async () => ({ profile: 'web', packages: [], error: '' }),
+    readMcp: () => ({ managerEntry: 'mcp-manager', managerActive: true, unmanaged: [], tools: [], toolsError: '' }),
+    readConnectors: async () => inspectHostOfficialConnectors({
+      dshVersion: currentDshVersion,
+      pluginManager: () => ({
+        listBundles: async () => [
+          { name: '@deepseek-ai/dsh-feishu', version: currentDshVersion, installed: true, enabled: true },
+        ],
+      }),
+    }),
+    pluginManager: () => ({
+      listBundles: async () => [],
+      inspect: async spec => ({
+        status: 'accepted',
+        kind: 'registry',
+        name: '@deepseek-ai/dsh-notion',
+        version: currentDshVersion,
+        bundle: true,
+        registry: 'https://registry.npmjs.org/',
+      }),
+      installBundle: async (spec, options) => {
+        installCalls.push({ spec, saveExact: options?.saveExact })
+        return {
+          changed: true,
+          application: 'applied',
+          bundle: '@deepseek-ai/dsh-notion',
+          version: currentDshVersion,
+          enabled: options?.enabled ?? true,
+        }
+      },
+    }),
+    getApprover: () => ({
+      request: async req => {
+        approvalReasons.push(req.reason)
+        return 'allowed-once'
+      },
+    }),
+  }) as {
+    isConcurrencySafe: (args?: unknown) => boolean
+    execute: (args: unknown, exec?: { agent?: unknown; callId?: string }) => Promise<string>
+  }
+
+  // 1. On DSH 0.2.2-rc.5 with catalog disabled: list_connectors & detail work; install_plugin blocks as incompatible without reading catalog.
+  const oldTool = makeTool()
+  assert.equal(oldTool.isConcurrencySafe({ action: 'list_connectors' }), true)
+  const listedOld = JSON.parse(await oldTool.execute({ action: 'list_connectors', query: '飞书' })) as {
+    supported: boolean
+    connectors: readonly { id: string }[]
+  }
+  assert.equal(listedOld.supported, false)
+  assert.deepEqual(listedOld.connectors.map(c => c.id), ['feishu'])
+
+  const detailOffline = JSON.parse(await oldTool.execute({ action: 'detail', target: 'notion' })) as {
+    status: string
+    officialConnector: boolean
+    entry: { packageName: string }
+  }
+  assert.equal(detailOffline.status, 'found')
+  assert.equal(detailOffline.officialConnector, true)
+  assert.equal(detailOffline.entry.packageName, '@deepseek-ai/dsh-notion')
+
+  const blockedOld = JSON.parse(await oldTool.execute({ action: 'install_plugin', target: '@deepseek-ai/dsh-notion' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    compatibilityDirection: string
+  }
+  assert.equal(blockedOld.outcome, 'incompatible')
+  assert.equal(blockedOld.compatibilityDirection, 'host-too-old')
+  assert.equal(catalogReads, 0)
+
+  // 2. On DSH 0.3.0-rc.4: install_plugin auto-pins bare package, sets saveExact, skips catalog read, labels official-connector, and directs to Connectors UI.
+  currentDshVersion = '0.3.0-rc.4'
+  catalogEnabled = true
+  const modernTool = makeTool()
+
+  const installed = JSON.parse(await modernTool.execute({ action: 'install_plugin', target: '@deepseek-ai/dsh-notion' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    target: string
+    nextStep: string
+  }
+  assert.equal(installed.outcome, 'applied')
+  assert.equal(installed.target, '@deepseek-ai/dsh-notion@0.3.0-rc.4')
+  assert.deepEqual(installCalls, [{ spec: '@deepseek-ai/dsh-notion@0.3.0-rc.4', saveExact: true }])
+  assert.equal(catalogReads, 0, 'installing an official connector must not call readCatalog')
+  assert.match(approvalReasons[0] ?? '', /DSH official connector/)
+  assert.match(installed.nextStep, /DSH Market Pro -> Connectors/)
+
+  // 3. overview, environment, and search include official connectors metadata.
+  const env = JSON.parse(await modernTool.execute({ action: 'environment' })) as {
+    officialConnectors?: { total: number; installedCount: number }
+  }
+  assert.equal(env.officialConnectors?.total, 7)
+  assert.equal(env.officialConnectors?.installedCount, 1)
+
+  const overview = JSON.parse(await modernTool.execute({ action: 'overview' })) as {
+    officialConnectors?: { total: number; installedCount: number }
+  }
+  assert.equal(overview.officialConnectors?.total, 7)
+  assert.equal(overview.officialConnectors?.installedCount, 1)
+
+  const search = JSON.parse(await modernTool.execute({ action: 'search', queries: ['飞书', 'feishu'] })) as {
+    officialConnectors?: readonly { id: string }[]
+  }
+  assert.deepEqual(search.officialConnectors?.map(c => c.id), ['feishu'])
+
+  // 4. Regression (Issue 1): CLI names (dws, lark-cli) must never be tagged official-connector or skip catalog;
+  //    short id 'feishu' normalizes to '@deepseek-ai/dsh-feishu@0.3.0-rc.4'; display name '飞书' rejects as invalid spec.
+  approvalReasons.length = 0
+  installCalls.length = 0
+  const catalogBeforeCli = catalogReads
+  const cliInstall = JSON.parse(await modernTool.execute({ action: 'install_plugin', target: 'dws' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    target: string
+  }
+  assert.equal(cliInstall.outcome, 'applied')
+  assert.equal(cliInstall.target, 'dws')
+  assert.equal(installCalls[0]?.saveExact, undefined)
+  assert.equal(catalogReads, catalogBeforeCli + 1, 'external CLI package must check catalog standing')
+  assert.doesNotMatch(approvalReasons[0] ?? '', /DSH official connector/)
+
+  approvalReasons.length = 0
+  installCalls.length = 0
+  const shortIdInstall = JSON.parse(await modernTool.execute({ action: 'install_plugin', target: 'feishu' }, { agent: { id: 'a1' } })) as {
+    outcome: string
+    target: string
+  }
+  assert.equal(shortIdInstall.outcome, 'applied')
+  assert.equal(shortIdInstall.target, '@deepseek-ai/dsh-feishu@0.3.0-rc.4')
+  assert.equal(installCalls[0]?.saveExact, true)
+  assert.match(approvalReasons[0] ?? '', /DSH official connector/)
+
+  await assert.rejects(() => modernTool.execute({ action: 'install_plugin', target: '飞书' }, { agent: { id: 'a1' } }), /Invalid plugin install target/)
+
+  // 5. Regression (Issue 7): featured and non-connector search/detail do not invoke readConnectors.
+  let connectorReads = 0
+  const lazyTool = createMarketAiToolDefinition({
+    profile: 'web',
+    dshVersion: '0.3.0-rc.4',
+    readSettings: () => ({
+      enabled: true,
+      aiAssistantEnabled: true,
+      telemetryEnabled: false,
+      featuredRandomEnabled: true,
+      includePrereleaseUpdates: false,
+    }),
+    readCatalog: async () => ({
+      catalog: {
+        items: [],
+        categories: [],
+        fetchedAt: '2026-12-24T00:00:00Z',
+        refreshedAt: '2026-12-24T00:00:00Z',
+        scanned: 0,
+      },
+      stale: false,
+      error: '',
+    }),
+    listInstalled: async () => ({ profile: 'web', packages: [], error: '' }),
+    readMcp: () => ({ managerEntry: 'mcp-manager', managerActive: true, unmanaged: [], tools: [], toolsError: '' }),
+    readConnectors: async () => {
+      connectorReads += 1
+      return inspectHostOfficialConnectors({ dshVersion: '0.3.0-rc.4' })
+    },
+  }) as { execute: (args: unknown) => Promise<string> }
+
+  await lazyTool.execute({ action: 'featured' })
+  await lazyTool.execute({ action: 'search', query: 'totally-unrelated-xyz' })
+  await lazyTool.execute({ action: 'detail', target: 'owner/non-connector-repo' })
+  assert.equal(connectorReads, 0, 'featured and unrelated search/detail must not invoke readConnectors')
+})
+
+test('inspectHostOfficialConnectors handles watch stream timeout and post-abort rejection without hanging or unhandled rejections', async () => {
+  const report = await inspectHostOfficialConnectors({
+    dshVersion: '0.3.0-rc.4',
+    connectorAccounts: () => ({
+      watch(signal: AbortSignal) {
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                return new Promise((_resolve, reject) => {
+                  signal.addEventListener('abort', () => { reject(new Error('stream aborted after timeout')) }, { once: true })
+                })
+              },
+              return() {
+                // Intentionally never resolves to confirm finally does not block on unresponsive iterators.
+                return new Promise(() => {})
+              },
+            }
+          },
+        }
+      },
+    }),
+  })
+  assert.equal(report.accountsServiceAvailable, true)
+  assert.equal(report.connectedCount, 0)
+  assert.equal(report.connectors.length, 7)
+
+  // Regression (Issue 5): stale account snapshots for disabled or uninstalled connectors are ignored.
+  const staleReport = await inspectHostOfficialConnectors({
+    dshVersion: '0.3.0-rc.4',
+    pluginManager: () => ({
+      listBundles: async () => [
+        { name: '@deepseek-ai/dsh-feishu', installed: true, enabled: false, version: '0.3.0-rc.4' },
+      ],
+    }),
+    connectorAccounts: () => ({
+      watch() {
+        return (async function* () {
+          yield {
+            accounts: [
+              {
+                key: '@deepseek-ai/dsh-feishu',
+                packageName: '@deepseek-ai/dsh-feishu',
+                display: { phase: 'connected', status: { zh: '已连接', en: 'Connected' } },
+              },
+              {
+                key: 'mcp:notion',
+                packageName: '@deepseek-ai/dsh-notion',
+                display: { phase: 'connected', status: { zh: '已连接', en: 'Connected' } },
+              },
+            ],
+          }
+        })()
+      },
+    }),
+  })
+  assert.equal(staleReport.connectedCount, 0)
+  assert.equal(staleReport.connectors.find(c => c.id === 'feishu')?.accountPhase, undefined)
+  assert.equal(staleReport.connectors.find(c => c.id === 'notion')?.accountPhase, undefined)
 })

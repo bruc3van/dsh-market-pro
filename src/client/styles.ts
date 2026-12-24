@@ -945,7 +945,7 @@ export const cssText = `
 @media (hover: hover) {
   .dsh_market_scopeButton:hover { color: var(--dsw-alias-label-primary); }
 }
-.dsh_market_scopeButton[aria-pressed="true"], .dsh_market_scopeButton[aria-checked="true"] {
+.dsh_market_scopeButton[aria-pressed="true"], .dsh_market_scopeButton[aria-checked="true"], .dsh_market_scopeButton[aria-selected="true"] {
   background: var(--dsw-alias-bg-layer-1); box-shadow: var(--dsw-elevation-soft); color: var(--dsw-alias-label-primary);
 }
 .dsh_market_scopeButton span { flex: none; color: var(--dsw-alias-label-tertiary); font-weight: 400; font-variant-numeric: tabular-nums; }
@@ -3520,6 +3520,203 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
 @media (prefers-reduced-motion: reduce) {
   .dsh_market_toast { animation: none; }
   .dsh_market_bgTaskChipGroup[data-tone="running"] .dsh_market_bgTaskDot { animation: none; }
+}
+
+/* Official connector account status box (full mode in ConnectorsView, compact mode in McpCard). */
+.dsh_market_accountBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-2);
+}
+.dsh_market_accountBoxCompact {
+  padding: 8px 10px;
+  gap: 4px;
+}
+.dsh_market_accountBoxHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dsh_market_accountBoxStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+.dsh_market_accountBoxStatusText {
+  overflow-wrap: anywhere;
+}
+.dsh_market_accountBoxActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dsh_market_accountBoxDetail,
+.dsh_market_accountBoxHint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh_market_accountBoxNotes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dsh_market_accountBoxNoteRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh_market_accountBoxError {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
+}
+.dsh_market_accountBoxError p {
+  margin: 0;
+}
+.dsh_market_accountBoxErrorDetails {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Local multi-tool MCP import modal. */
+.dsh_market_importDialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: min(760px, 88vh);
+  overflow: hidden;
+}
+.dsh_market_importTabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dsh_market_importBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+.dsh_market_importPath {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+.dsh_market_importList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dsh_market_importGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dsh_market_importGroupHead {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.dsh_market_importItems,
+.dsh_market_importResultList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dsh_market_importRow {
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+  padding: 8px 10px;
+}
+.dsh_market_importRow[data-blocked="true"] {
+  opacity: 0.72;
+  background: var(--dsw-alias-bg-layer-2);
+}
+.dsh_market_importLabel {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.dsh_market_importRow[data-blocked="true"] .dsh_market_importLabel {
+  cursor: default;
+}
+.dsh_market_importRowMain {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.dsh_market_importRowHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dsh_market_importPreview {
+  display: block;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.dsh_market_importCmdList {
+  margin: 4px 0 6px;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+.dsh_market_importResultRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--dsw-radius-sm);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-1);
+  font-size: 12.5px;
+  color: var(--dsw-alias-label-primary);
 }
 `
 

@@ -15,7 +15,14 @@
  * Host stream open.
  * @module dsh-market-pro/client/mcpController
  */
-import type { McpAdoptResult, McpHostContext, McpProbeResult } from '../contract.ts'
+import type {
+  McpAdoptResult,
+  McpHostContext,
+  McpImportRequest,
+  McpImportResult,
+  McpImportScanResult,
+  McpProbeResult,
+} from '../contract.ts'
 import {
   buildRows, canProbe, entryRefs, newDraftPlaintext, pendingToStore, saveOps, serversOf,
   type McpCredentialInfo, type McpDraft, type McpRow, type McpServerView, type McpSettingsOp, type McpSettingsView, type McpStatus,
@@ -91,6 +98,10 @@ export interface McpHosts {
   probe(name: string): Promise<Reply<McpProbeResult>>
   /** This market's Host adoption verb (`dshMarketPro.adoptMcp`); throws on refusal. */
   adopt?(loaderId: string): Promise<McpAdoptResult>
+  /** Scan local third-party tool configurations for importable MCP servers. */
+  scanImports?(): Promise<McpImportScanResult>
+  /** Import selected local MCP servers into the DSH MCP manager Settings namespace. */
+  importServers?(request: McpImportRequest): Promise<McpImportResult>
   /** Optional anonymous install feedback observer for newly added MCP servers (save-only). */
   onSaveOutcome?(outcome: { readonly draft: McpDraft; readonly original: string | undefined; readonly ok: boolean; readonly message: string }): void
   /** Optional end-to-end outcome observer covering both config save and initial startup/connection. */
@@ -197,8 +208,12 @@ export interface McpController {
   adopt(loaderId: string): Promise<void>
   /** Open the Host's Settings document in its native editor; resolves to an error message, or ''. */
   openSettingsDocument(): Promise<string>
+  /** Scan local third-party tool configs for importable MCP servers. */
+  scanLocalImports(): Promise<McpImportScanResult>
+  /** Import picked local MCP servers into DSH Settings and refresh when any succeeded. */
+  importLocalServers(request: McpImportRequest): Promise<McpImportResult>
   /** Which optional Host verbs this runtime offers. */
-  supports(feature: 'adopt' | 'unsetCredential' | 'openDocument'): boolean
+  supports(feature: 'adopt' | 'unsetCredential' | 'openDocument' | 'importLocal'): boolean
   /** Re-read the Host facts after a plugin change elsewhere; a no-op while no page is attached. */
   invalidate(): void
   /** A Settings document changed elsewhere (`settings/document-updated`). */
@@ -846,11 +861,28 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
         return message(error)
       }
     },
+    async scanLocalImports() {
+      if (hosts.scanImports === undefined) {
+        return { writable: false, managerEntry: null, sources: [], error: 'import-unavailable' }
+      }
+      return await hosts.scanImports()
+    },
+    async importLocalServers(request) {
+      if (hosts.importServers === undefined) {
+        return { importedCount: 0, results: [], error: 'import-unavailable' }
+      }
+      const result = await hosts.importServers(request)
+      if (result.importedCount > 0) {
+        await refresh()
+      }
+      return result
+    },
     supports(feature) {
       switch (feature) {
         case 'adopt': return hosts.adopt !== undefined
         case 'unsetCredential': return typeof hosts.credentials()?.unset === 'function'
         case 'openDocument': return typeof hosts.settings()?.openSettingsDocument === 'function'
+        case 'importLocal': return hosts.scanImports !== undefined && hosts.importServers !== undefined
       }
     },
   }

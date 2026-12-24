@@ -1218,6 +1218,131 @@ export type PluginReleaseNotesRequest = z.infer<typeof pluginReleaseNotesRequest
 export type PluginReleaseNotesResult = z.infer<typeof pluginReleaseNotesResultSchema>
 export type PluginReleaseNotesReader = (request: PluginReleaseNotesRequest, signal: AbortSignal) => Promise<PluginReleaseNotesResult>
 
+export type McpImportSourceKind = 'codex' | 'claude-code' | 'kimi-code' | 'zcode' | 'antigravity'
+
+export type McpImportBlock =
+  | { readonly kind: 'entry'; readonly detail: string }
+  | { readonly kind: 'transport'; readonly detail: string }
+  | { readonly kind: 'environment'; readonly detail: string }
+  | { readonly kind: 'name-taken'; readonly detail: string }
+  | { readonly kind: 'app-entry' }
+  | { readonly kind: 'template' }
+  | { readonly kind: 'secret' }
+  | { readonly kind: 'name' }
+  | { readonly kind: 'url' }
+  | { readonly kind: 'command' }
+  | { readonly kind: 'directory' }
+
+export interface McpImportItem {
+  readonly id: string
+  readonly digest: string
+  readonly name: string
+  readonly project?: string
+  readonly disabled: boolean
+  readonly transport?: 'stdio' | 'streamable-http'
+  readonly targetPreview?: string
+  readonly blocked?: McpImportBlock
+}
+
+export interface McpImportSource {
+  readonly kind: McpImportSourceKind
+  readonly path: string
+  readonly state: 'missing' | 'unreadable' | 'read'
+  readonly reason?: 'access' | 'syntax'
+  readonly servers: readonly McpImportItem[]
+  readonly held: number
+}
+
+export interface McpImportScanResult {
+  readonly writable: boolean
+  readonly managerEntry: string | null
+  readonly sources: readonly McpImportSource[]
+  readonly error?: string
+}
+
+export interface McpImportPick {
+  readonly id: string
+  readonly digest: string
+}
+
+export interface McpImportRequest {
+  readonly picks: readonly McpImportPick[]
+}
+
+export interface McpImportItemResult {
+  readonly id: string
+  readonly status: 'imported' | 'skipped' | 'failed'
+  readonly message?: string
+}
+
+export interface McpImportResult {
+  readonly importedCount: number
+  readonly results: readonly McpImportItemResult[]
+  readonly error?: string
+}
+
+export const mcpImportSourceKindSchema = z.enum(['codex', 'claude-code', 'kimi-code', 'zcode', 'antigravity'])
+
+const mcpImportBlockSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('entry'), detail: z.string().max(200) }).readonly(),
+  z.object({ kind: z.literal('transport'), detail: z.string().max(120) }).readonly(),
+  z.object({ kind: z.literal('environment'), detail: z.string().max(120) }).readonly(),
+  z.object({ kind: z.literal('name-taken'), detail: z.string().max(120) }).readonly(),
+  z.object({ kind: z.literal('app-entry') }).readonly(),
+  z.object({ kind: z.literal('template') }).readonly(),
+  z.object({ kind: z.literal('secret') }).readonly(),
+  z.object({ kind: z.literal('name') }).readonly(),
+  z.object({ kind: z.literal('url') }).readonly(),
+  z.object({ kind: z.literal('command') }).readonly(),
+  z.object({ kind: z.literal('directory') }).readonly(),
+])
+
+export const mcpImportItemSchema = z.object({
+  id: z.string().min(1).max(2048),
+  digest: z.string().max(128),
+  name: z.string().max(240),
+  project: z.string().max(4096).optional(),
+  disabled: z.boolean(),
+  transport: z.enum(['stdio', 'streamable-http']).optional(),
+  targetPreview: z.string().max(2048).optional(),
+  blocked: mcpImportBlockSchema.optional(),
+}).readonly()
+
+export const mcpImportSourceSchema = z.object({
+  kind: mcpImportSourceKindSchema,
+  path: z.string().max(4096),
+  state: z.enum(['missing', 'unreadable', 'read']),
+  reason: z.enum(['access', 'syntax']).optional(),
+  servers: z.array(mcpImportItemSchema).max(500).readonly(),
+  held: z.number().int().min(0),
+}).readonly()
+
+export const mcpImportScanResultSchema = z.object({
+  writable: z.boolean(),
+  managerEntry: z.union([z.string(), z.null()]),
+  sources: z.array(mcpImportSourceSchema).max(16).readonly(),
+  error: z.string().max(2000).optional(),
+}).readonly()
+
+export const mcpImportRequestSchema = z.object({
+  picks: z.array(z.object({
+    id: z.string().min(1).max(2048),
+    digest: z.string().max(128),
+  }).readonly()).max(200).readonly(),
+}).readonly()
+
+export const mcpImportItemResultSchema = z.object({
+  id: z.string().min(1).max(2048),
+  status: z.enum(['imported', 'skipped', 'failed']),
+  message: z.string().max(2000).optional(),
+}).readonly()
+
+export const mcpImportResultSchema = z.object({
+  importedCount: z.number().int().min(0),
+  results: z.array(mcpImportItemResultSchema).max(200).readonly(),
+  error: z.string().max(2000).optional(),
+}).readonly()
+
 /** The dshMarketPro Remote namespace's strict invocation descriptors. */
 export const SAFE_MARKET_INVOCATIONS: readonly InvocationDescriptor[] = [
   {
@@ -1563,6 +1688,43 @@ export const SAFE_MARKET_INVOCATIONS: readonly InvocationDescriptor[] = [
       mode: 'strict',
       typeSymbol: 'dsh-market-pro#RecentNpmVersionsResult',
       create: () => recentNpmVersionsResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/scanMcpImports',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'scanMcpImports',
+    invocation: { kind: 'direct' },
+    parameters: [],
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#McpImportScanResult',
+      create: () => mcpImportScanResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/importMcpServers',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'importMcpServers',
+    invocation: { kind: 'direct' },
+    parameters: [
+      {
+        name: 'request',
+        wire: 'request',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: 'dsh-market-pro#McpImportRequest',
+          create: () => mcpImportRequestSchema,
+        },
+      },
+    ],
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#McpImportResult',
+      create: () => mcpImportResultSchema,
     },
   },
 ]

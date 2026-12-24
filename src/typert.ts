@@ -104,6 +104,16 @@ export const TYPERT_MANIFEST: TypertContribution = {
             name: 'listRecentNpmVersions',
             signature: 'listRecentNpmVersions(packageName: string, signal: AbortSignal): Promise<RecentNpmVersionsResult>',
           },
+          {
+            kind: 'method',
+            name: 'scanMcpImports',
+            signature: 'scanMcpImports(): Promise<McpImportScanResult>',
+          },
+          {
+            kind: 'method',
+            name: 'importMcpServers',
+            signature: 'importMcpServers(request: McpImportRequest): Promise<McpImportResult>',
+          },
         ],
         types: [],
       },

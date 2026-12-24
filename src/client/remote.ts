@@ -13,6 +13,9 @@ import type {
   InstallFeaturedSkillResult,
   McpAdoptResult,
   McpHostContext,
+  McpImportRequest,
+  McpImportResult,
+  McpImportScanResult,
   McpProbeResult,
   MarketCatalogResult,
   MarketEnvironment,
@@ -61,6 +64,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     deleteInstalledSkill: (request: DeleteInstalledSkillRequest) => Promise<RemoteResult<DeleteInstalledSkillResult>>
     reportTelemetry: (event: TelemetryClientEvent) => Promise<RemoteResult<{ readonly ok: boolean }>>
     listRecentNpmVersions: (packageName: string, signal?: AbortSignal) => Promise<RemoteResult<RecentNpmVersionsResult>>
+    scanMcpImports: () => Promise<RemoteResult<McpImportScanResult>>
+    importMcpServers: (request: McpImportRequest) => Promise<RemoteResult<McpImportResult>>
   }
   interface TypertRemoteMap {
     'dshMarketPro/getCatalog': (force: boolean, signal?: AbortSignal) => Promise<RemoteResult<MarketCatalogResult>>
@@ -79,6 +84,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'dshMarketPro/deleteInstalledSkill': (request: DeleteInstalledSkillRequest) => Promise<RemoteResult<DeleteInstalledSkillResult>>
     'dshMarketPro/reportTelemetry': (event: TelemetryClientEvent) => Promise<RemoteResult<{ readonly ok: boolean }>>
     'dshMarketPro/listRecentNpmVersions': (packageName: string, signal?: AbortSignal) => Promise<RemoteResult<RecentNpmVersionsResult>>
+    'dshMarketPro/scanMcpImports': () => Promise<RemoteResult<McpImportScanResult>>
+    'dshMarketPro/importMcpServers': (request: McpImportRequest) => Promise<RemoteResult<McpImportResult>>
   }
   interface TypertRemoteNamespaceMap {
     dshMarketPro: TypertRemoteNamespace$6473684d61726b657450726f

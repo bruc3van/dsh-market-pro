@@ -38,7 +38,9 @@ import { registerSafeMarketSettings } from './settings.ts'
 import { readSkills, resolveSessionView } from './skills.ts'
 import { deleteInstalledSkillOnHost, installFeaturedSkillOnHost } from './skillInstall.ts'
 import { adoptMcp, createAiMcpInstallObserver, inspectMcpContext, probeManagedMcp, type McpLoaderEntry, type RuntimeMcpManagerFace } from './mcp.ts'
+import { createMcpImportService } from './mcpImport.ts'
 import { registerMarketAiSkill } from './aiSkill.ts'
+import { inspectHostOfficialConnectors } from './aiConnectors.ts'
 import { registerMarketAiTool, type HostPluginManagerUpdateFace, type HostPluginMarketUpdateFace, type MarketApprovalServiceFace } from './aiTools.ts'
 import { registerMarketAiMcpTool } from './aiMcpTools.ts'
 import { registerMarketAiSkillsTool } from './aiSkillsTools.ts'
@@ -371,6 +373,10 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   }, 'dsh-market-pro: catalog cache')
 
   const readMcp = (agent?: unknown) => inspectMcpContext(ctx, ctx.loader.entries() as Iterable<McpLoaderEntry>, agent)
+  const mcpImport = createMcpImportService({
+    ctx,
+    entries: () => ctx.loader.entries() as Iterable<McpLoaderEntry>,
+  })
 
   const aiSkill = registerMarketAiSkill(ctx, {
     profile: profile.name,
@@ -390,6 +396,12 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     readCatalog: (force, signal) => catalog.read(force, signal),
     listInstalled: () => installed.list(),
     readMcp,
+    readConnectors: signal => inspectHostOfficialConnectors({
+      ctx,
+      ...(dshVersion !== '' ? { dshVersion } : {}),
+      listInstalled: () => installed.list(),
+      signal,
+    }),
     pluginManager: () => safeGet<HostPluginManagerUpdateFace>('pluginManager'),
     pluginMarket: () => safeGet<HostPluginMarketUpdateFace>('pluginMarket'),
     getApprover: () => safeGet<MarketApprovalServiceFace>('approval'),
@@ -503,6 +515,8 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
       disposeSignal: disposeController.signal,
       apiBase: new URL('https://api.github.com/'),
     }),
+    () => mcpImport.scanImports(),
+    request => mcpImport.importServers(request),
   )
 
   // Strict endpoint registration: the gateway resolves the market's calls

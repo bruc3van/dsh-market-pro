@@ -24,10 +24,10 @@ export const MARKET_SKILL_PROVIDER = 'dsh-market-pro'
 export const MARKET_SKILL_RANK = 600
 
 export const MARKET_SKILL_DESCRIPTION =
-  'DSH Market Pro AI assistant: discover, compare, and safely install DSH plugins, 500 curated Agent Skills, and curated/custom MCP servers, plus check & batch-update installed plugins. / 插件市场Pro AI 助手：一站式选型、安全安装插件、精选技能与 MCP，支持插件一键批量更新。'
+  'DSH Market Pro AI assistant: discover, compare, and safely install DSH plugins, official connectors (Feishu/WeCom/DingTalk/Tencent Meeting/Notion/Tencent Docs/Linear), 500 curated Agent Skills, and curated/custom MCP servers, plus check & batch-update installed plugins. / 插件市场Pro AI 助手：一站式选型、安全安装插件、官方连接器、精选技能与 MCP，支持插件一键批量更新。'
 
 export const MARKET_SKILL_WHEN_TO_USE =
-  'Invoke when finding, comparing, recommending, auditing, installing, or updating DSH plugins, curated Agent Skills (SKILL.md), or MCP servers — including when the user asks to check for plugin updates or upgrade/update installed plugins — or choosing the best capability type (plugin vs MCP vs skill) for a user goal. Skip for unrelated tasks.'
+  'Invoke when finding, comparing, recommending, auditing, installing, or updating DSH plugins, DSH official connectors (Feishu, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, Linear), curated Agent Skills (SKILL.md), or MCP servers — including when the user asks to check for plugin updates or upgrade/update installed plugins — or choosing the best capability type (official connector vs plugin vs MCP vs skill) for a user goal. Skip for unrelated tasks.'
 
 /** Build the model-facing instruction body for the unified built-in `market-pro` skill. */
 export function buildMarketSkillContent(profile: string): string {
@@ -63,8 +63,14 @@ export function buildMarketSkillContent(profile: string): string {
     '',
     '## Routing',
     '',
-    `- **Open-ended need** ("add browser automation / Feishu / diagramming"): choose across **Plugin** (host UI, lifecycle, deep integration), **MCP** (external APIs, tools, data sources), and **Skill** (lightweight workflow instructions), and offer concrete options before asking further questions.`,
-    `- **Plugins and plugin updates** -> \`${MARKET_TOOL_NAME}\`. **MCP servers** -> \`${MCP_TOOL_NAME}\`. **Agent Skills (\`SKILL.md\`)** -> \`${SKILLS_TOOL_NAME}\`.`,
+    `- **Open-ended need** ("add browser automation / Feishu / diagramming"): choose across **Official Connector** (first-party Feishu, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, Linear with built-in account sign-in), **Plugin** (host UI, lifecycle, deep integration), **MCP** (external APIs, tools, data sources), and **Skill** (lightweight workflow instructions), and offer concrete options before asking further questions.`,
+    `- **Official connectors, plugins, and plugin updates** -> \`${MARKET_TOOL_NAME}\`. **MCP servers** -> \`${MCP_TOOL_NAME}\`. **Agent Skills (\`SKILL.md\`)** -> \`${SKILLS_TOOL_NAME}\`.`,
+    '',
+    `## Official Connectors (\`${MARKET_TOOL_NAME}\`)`,
+    '',
+    '- Call `list_connectors` (optionally with `query` / `queries`) to inspect the 7 official DSH connectors (`feishu`, `wecom`, `dingtalk`, `tencent-meeting` via CLI + skill; `notion`, `tencent-docs`, `linear` via managed OAuth MCP) along with live install and account connection status. Works even when the online catalog is off.',
+    '- After the user confirms, install with `install_plugin` using `installSpec` (auto-pinned to the running DSH version; requires DSH >= 0.2.3-alpha.1).',
+    '- Account sign-in / OAuth authorization happens strictly in the browser UI: after installing (or when `accountPhase` is `disconnected`), direct the user to **DSH Market Pro -> Connectors (连接器)** to click Sign in / Authorize. Never ask the user to paste credentials or tokens in chat.',
     '',
     `## Plugins (\`${MARKET_TOOL_NAME}\`)`,
     '',

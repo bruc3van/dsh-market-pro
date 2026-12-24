@@ -26,6 +26,9 @@ import type {
   InstallFeaturedSkillResult,
   McpAdoptResult,
   McpHostContext,
+  McpImportRequest,
+  McpImportResult,
+  McpImportScanResult,
   McpProbeResult,
   MarketCatalogResult,
   MarketEnvironment,
@@ -49,6 +52,8 @@ import { createClientCatalogCache } from './catalogCache.ts'
 import { createDirectInstaller, type InstallHost } from './directInstall.ts'
 import { getPluginManager } from './pluginManager.ts'
 import { createOfficialBundlesController } from './officialBundles.ts'
+import { createConnectorAccountsController, pickConnectorText, type ConnectorAccountsHost } from './connectorAccounts.ts'
+import { createOfficialConnectorsController } from './officialConnectors.ts'
 import { createDirectoryBrowser } from './directoryBrowser.ts'
 import {
   createMcpController, type McpCredentialsFace, type McpManagerFace, type McpPluginsFace, type McpSettingsFace,
@@ -153,6 +158,8 @@ interface SafeMarketFace {
   deleteInstalledSkill?(request: DeleteInstalledSkillRequest): Promise<{ ok: true; value: DeleteInstalledSkillResult } | { ok: false; error: { code: string; message: string } }>
   reportTelemetry?(event: TelemetryClientEvent): Promise<{ ok: true; value: { ok: boolean } } | { ok: false; error: { code: string; message: string } }>
   listRecentNpmVersions?(packageName: string, signal?: AbortSignal): Promise<{ ok: true; value: RecentNpmVersionsResult } | { ok: false; error: { code: string; message: string } }>
+  scanMcpImports?(): Promise<{ ok: true; value: McpImportScanResult } | { ok: false; error: { code: string; message: string } }>
+  importMcpServers?(request: McpImportRequest): Promise<{ ok: true; value: McpImportResult } | { ok: false; error: { code: string; message: string } }>
 }
 
 /** The slice of the Host's session namespace the folder action calls. */
@@ -258,6 +265,7 @@ export function apply(ctx: ClientContext): void {
   // internal forks between a plugin entry and the root fiber.
   let market: SafeMarketFace | undefined
   let syncUpdaterChannel: ((enabled: boolean, options?: { readonly onlyIfProbed?: boolean }) => void) | undefined
+  let refreshOfficialConnectors: (() => void) | undefined
 
   const fetchCatalog = async (force: boolean): Promise<MarketCatalogResult> => {
     const remote = market
@@ -333,13 +341,18 @@ export function apply(ctx: ClientContext): void {
         reportError('describe', result.error)
         return
       }
+      const prevDshVersion = scope.getSnapshot().dshVersion
+      const nextDshVersion = result.value.dshVersion ?? ''
       scope.set({
         ...scope.getSnapshot(),
         profile: result.value.profile,
         version: result.value.version,
-        dshVersion: result.value.dshVersion ?? '',
+        dshVersion: nextDshVersion,
         telemetrySuppressedByEnv: result.value.telemetrySuppressedByEnv === true,
       })
+      if (nextDshVersion !== prevDshVersion) {
+        refreshOfficialConnectors?.()
+      }
     } catch (error) {
       if (market === remote) reportError('describe', error)
     }
@@ -746,6 +759,84 @@ export function apply(ctx: ClientContext): void {
       officialBundles.dispose()
     }
   }, 'dsh-market-pro: official bundles sync')
+
+  const reflect = (name: string): unknown => (ctx.reflect as unknown as { get(name: string): unknown }).get(name)
+  const connectorAccounts = createConnectorAccountsController({
+    host: () => reflect('remote.connectorAccounts') as ConnectorAccountsHost | undefined,
+    onNotice: (key, notice) => {
+      const english = t('lang') === 'en'
+      const text = pickConnectorText(notice, english)
+      if (text !== '') {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.connectorAccountTitle'),
+          detail: text,
+          dedupeKey: `connector-account:${key}`,
+        })
+      }
+    },
+    onError: (key, message) => {
+      notifications.push({
+        tone: 'error',
+        title: t('toast.actionFailedTitle'),
+        detail: message,
+        dedupeKey: `connector-account:${key}`,
+      })
+    },
+  })
+  const officialConnectors = createOfficialConnectorsController({
+    host: () => getPluginManager(ctx),
+    getDshVersion: () => scope.getSnapshot().dshVersion,
+    onSettled: (outcome) => {
+      const label = shortName(outcome.packageName)
+      const dedupeKey = `connector:${outcome.packageName}`
+      if (outcome.status === 'applied') {
+        notifications.push({
+          tone: 'success',
+          title: t(outcome.action === 'enable' ? 'toast.pluginEnabledTitle' : 'toast.pluginDisabledTitle'),
+          detail: label,
+          dedupeKey,
+        })
+      } else if (outcome.status === 'removed') {
+        notifications.push({
+          tone: 'success',
+          title: t('toast.pluginUninstalledTitle'),
+          detail: label,
+          dedupeKey,
+        })
+      } else if (outcome.status === 'restart-required' || outcome.status === 'overridden') {
+        notifications.push({
+          tone: 'warning',
+          title: t('toast.pluginRestartTitle'),
+          detail: label,
+          dedupeKey,
+        })
+      } else {
+        notifications.push({
+          tone: 'error',
+          title: t('toast.actionFailedTitle'),
+          detail: outcome.message ? `${label}: ${outcome.message}` : label,
+          dedupeKey,
+        })
+      }
+    },
+  })
+  ctx.effect(() => {
+    const onChanged = () => { void officialConnectors.refresh() }
+    refreshOfficialConnectors = onChanged
+    const offChanged = ctx.remote.$on('plugin-manager/changed', onChanged)
+    const offReset = ctx.on('connection/reset', () => {
+      connectorAccounts.reset()
+      onChanged()
+    })
+    return () => {
+      if (refreshOfficialConnectors === onChanged) refreshOfficialConnectors = undefined
+      offChanged()
+      offReset()
+      connectorAccounts.dispose()
+      officialConnectors.dispose()
+    }
+  }, 'dsh-market-pro: official connectors sync')
   const pluginUpdater = createPluginUpdater(
     () => getPluginManager(ctx),
     () => ctx.reflect.get('remote.pluginMarket') as UpdateMarketHost | undefined,
@@ -1125,7 +1216,6 @@ export function apply(ctx: ClientContext): void {
 
   // The MCP page reads the official manager, Settings and credential Remotes
   // directly; only the facts they cannot carry come through this market.
-  const reflect = (name: string): unknown => (ctx.reflect as unknown as { get(name: string): unknown }).get(name)
   const mcp = createMcpController({
     manager: () => reflect('remote.mcpManager') as McpManagerFace | undefined,
     settings: () => reflect('remote.settings') as McpSettingsFace | undefined,
@@ -1146,6 +1236,24 @@ export function apply(ctx: ClientContext): void {
       const remote = market
       if (remote === undefined) throw new Error('the dshMarketPro Remote is not mounted')
       const result = await remote.adoptMcp({ loaderId })
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      return result.value
+    },
+    scanImports: async () => {
+      const remote = market
+      if (remote === undefined || typeof remote.scanMcpImports !== 'function') {
+        return { writable: false, managerEntry: null, sources: [], error: 'import-unavailable' }
+      }
+      const result = await remote.scanMcpImports()
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      return result.value
+    },
+    importServers: async (request) => {
+      const remote = market
+      if (remote === undefined || typeof remote.importMcpServers !== 'function') {
+        return { importedCount: 0, results: [], error: 'import-unavailable' }
+      }
+      const result = await remote.importMcpServers(request)
       if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
       return result.value
     },
@@ -1242,6 +1350,8 @@ export function apply(ctx: ClientContext): void {
     retrySettings: loadSettings,
     directInstaller,
     officialBundles,
+    officialConnectors,
+    connectorAccounts,
     pluginUpdater,
     pluginDowngrader,
     batchUninstaller,

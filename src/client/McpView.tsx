@@ -19,7 +19,11 @@ import { pageOf } from './rows.ts'
 import { scrollResultsContainerToTop } from './BackToTop.tsx'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactElement } from 'react'
 import type { McpToolGroup, McpUnmanagedServer } from '../contract.ts'
+import { findOfficialConnectorByMcpServer } from '../connectorsCatalog.ts'
 import { isMcpStarting } from '../mcpShapes.ts'
+import { ConnectorAccountBox } from './ConnectorAccountBox.tsx'
+import type { ConnectorAccountEntry, ConnectorAccountsController } from './connectorAccounts.ts'
+import { McpImportModal } from './McpImportModal.tsx'
 import type { MarketLocale } from './copy.ts'
 import type { HeaderRefreshAction } from './MarketSection.tsx'
 import { useBusyModalGuard } from './modalGuard.ts'
@@ -121,17 +125,20 @@ function matchesFilter(row: McpRow, filter: Filter): boolean {
   }
 }
 
-/** The page's single active modal: curated quick-add, full editor, or connection probe. */
+/** The page's single active modal: curated quick-add, full editor, connection probe, or local import. */
 type McpModalState =
   | { readonly kind: 'closed' }
   | { readonly kind: 'featured'; readonly item: FeaturedMcpServer }
   | { readonly kind: 'editor'; readonly row: McpRow | null; readonly revision?: number; readonly initialDraft?: McpDraft }
   | { readonly kind: 'probe'; readonly name: string }
+  | { readonly kind: 'import' }
 
 /** MCP-owned actions hoisted into the shared tab toolbar alongside the AI assistant button. */
 export interface McpToolbarActions {
   readonly canAdd: boolean
   readonly onAdd: () => void
+  readonly canImport?: boolean
+  readonly onImport?: () => void
 }
 
 type DocumentOpenState =
@@ -351,17 +358,41 @@ type EditorStatus =
   | { readonly status: 'confirm-discard'; readonly previous: EditorIdleSubmitState }
 
 /** The MCP page. */
-export function McpView({ t, controller, pluginVersion, notifications, onBrowsePlugins, onRegisterRefresh, onRegisterToolbarActions }: {
+const NOOP_SUBSCRIBE = () => () => {}
+const NULL_SNAPSHOT = () => null
+
+export function McpView({
+  t,
+  controller,
+  pluginVersion,
+  notifications,
+  connectorAccounts,
+  onOpenConnector,
+  focusConfigured,
+  onFocusHandled,
+  onBrowsePlugins,
+  onRegisterRefresh,
+  onRegisterToolbarActions,
+}: {
   t: MarketLocale
   controller: McpController
   pluginVersion?: string
   notifications?: NotificationCenter
+  connectorAccounts?: ConnectorAccountsController
+  onOpenConnector?: (connectorId: string) => void
+  focusConfigured?: string | null
+  onFocusHandled?: () => void
   onBrowsePlugins?: () => void
   onRegisterRefresh?: (action: HeaderRefreshAction | null) => void
   onRegisterToolbarActions?: (actions: McpToolbarActions | null) => void
 }): ReactElement {
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   useEffect(() => controller.attach(), [controller])
+  const accountsSnapshot = useSyncExternalStore(
+    connectorAccounts?.subscribe ?? NOOP_SUBSCRIBE,
+    connectorAccounts?.getSnapshot ?? NULL_SNAPSHOT,
+  )
+  useEffect(() => connectorAccounts?.attach(), [connectorAccounts])
   const [subTab, setSubTab] = useState<McpSubTab>('featured')
   const [featuredCategory, setFeaturedCategory] = useState<FeaturedMcpCategory | 'all'>('all')
   const [featuredRuntime, setFeaturedRuntime] = useState<FeaturedMcpRuntimeFilter>('all')
@@ -386,8 +417,10 @@ export function McpView({ t, controller, pluginVersion, notifications, onBrowseP
   const rows = snapshot.rows.filter((row) => {
     if (!matchesFilter(row, filter)) return false
     const featured = featuredForServer(row.entry, (row.source === 'registered' || row.source === 'connector') ? row.name : '')
+    const official = findOfficialConnectorByMcpServer(row.name)
+    const officialTexts = official ? [official.titleZh, official.titleEn, official.packageName, official.id] : []
     const featuredTexts = featuredMcpSearchTexts(featured, featured ? t(`mcp.featured.category.${featured.category}`) : '')
-    return search([row.name, targetOf(row.entry), descriptions[row.name] ?? '', ...featuredTexts], toolsOf.get(row.name))
+    return search([row.name, targetOf(row.entry), descriptions[row.name] ?? '', ...officialTexts, ...featuredTexts], toolsOf.get(row.name))
   })
   const statics = unmanaged.filter((server) => {
     if (filter !== 'all') return false
@@ -437,6 +470,14 @@ export function McpView({ t, controller, pluginVersion, notifications, onBrowseP
     setFilter('all')
     setQuery(name)
   }
+  useEffect(() => {
+    if (!focusConfigured) return
+    setBanner({ kind: 'none' })
+    setSubTab('configured')
+    setFilter('all')
+    setQuery(focusConfigured)
+    onFocusHandled?.()
+  }, [focusConfigured, onFocusHandled])
   const canOpenDocument = !loading && snapshot.mode !== 'legacy' && snapshot.mode !== 'error'
     && snapshot.hasSettingsDocument && controller.supports('openDocument')
   const [documentState, setDocumentState] = useState<DocumentOpenState>({ status: 'idle' })
@@ -465,14 +506,18 @@ export function McpView({ t, controller, pluginVersion, notifications, onBrowseP
     }
   }
   const openAddModalRef = useRef(() => setModal({ kind: 'editor', row: null }))
+  const openImportModalRef = useRef(() => setModal({ kind: 'import' }))
+  const canImportLocal = writable && controller.supports('importLocal')
   const openingDocument = documentState.status === 'opening'
   useEffect(() => {
     if (!onRegisterToolbarActions) return
     onRegisterToolbarActions({
       canAdd: writable,
       onAdd: () => openAddModalRef.current(),
+      canImport: canImportLocal,
+      onImport: () => openImportModalRef.current(),
     })
-  }, [onRegisterToolbarActions, writable])
+  }, [onRegisterToolbarActions, writable, canImportLocal])
   useEffect(() => () => { onRegisterToolbarActions?.(null) }, [onRegisterToolbarActions])
 
   const openProbe = (name: string) => {
@@ -480,7 +525,7 @@ export function McpView({ t, controller, pluginVersion, notifications, onBrowseP
     void controller.probe(name)
   }
 
-  const showInlineToolbarActions = !onRegisterToolbarActions && writable
+  const showInlineToolbarActions = !onRegisterToolbarActions && (writable || canImportLocal)
   const hasFeaturedFilterNotice = subTab === 'featured'
     && (featuredQuery.trim() !== '' || featuredCategory !== 'all' || featuredRuntime !== 'all')
     && featuredItems.length > 0
@@ -662,6 +707,11 @@ export function McpView({ t, controller, pluginVersion, notifications, onBrowseP
             )}
             {showInlineToolbarActions && (
               <div className="dsh_market_headingActions">
+                {canImportLocal && (
+                  <MarketButton intent="secondary" onClick={() => setModal({ kind: 'import' })}>
+                    {t('mcp.import.open')}
+                  </MarketButton>
+                )}
                 {writable && (
                   <MarketButton intent="primary" className="dsh_market_mcpAdd" onClick={() => setModal({ kind: 'editor', row: null })}>
                     {t('mcp.add')}
@@ -750,11 +800,18 @@ export function McpView({ t, controller, pluginVersion, notifications, onBrowseP
               )}
               {rows.length > 0 && (
                 <ul className="dsh_market_cards dsh_market_cardsUniform">
-                  {rows.map(row => (
-                    <McpCard key={row.serverRowId ?? row.name} t={t} row={row} customDescription={descriptions[row.name] ?? ''} snapshot={snapshot} controller={controller} writable={writable}
-                      tools={toolsOf.get(row.name)} notifications={notifications} onEdit={() => openEditModal(row)}
-                      onProbe={() => openProbe(row.name)} />
-                  ))}
+                  {rows.map((row) => {
+                    const official = findOfficialConnectorByMcpServer(row.name)
+                    const account = accountsSnapshot?.byKey.get(`mcp:${row.name}`)
+                      ?? (official !== undefined ? accountsSnapshot?.byPackageName.get(official.packageName) : undefined)
+                    const accountBusy = account !== undefined && Boolean(accountsSnapshot?.busyKeys.has(account.key))
+                    return (
+                      <McpCard key={row.serverRowId ?? row.name} t={t} row={row} customDescription={descriptions[row.name] ?? ''} snapshot={snapshot} controller={controller} writable={writable}
+                        tools={toolsOf.get(row.name)} notifications={notifications}
+                        account={account} accountBusy={accountBusy} connectorAccounts={connectorAccounts} onOpenConnector={onOpenConnector}
+                        onEdit={() => openEditModal(row)} onProbe={() => openProbe(row.name)} />
+                    )
+                  })}
                 </ul>
               )}
               {statics.length > 0 && (
@@ -833,6 +890,15 @@ export function McpView({ t, controller, pluginVersion, notifications, onBrowseP
           onRetry={() => { void controller.probe(modal.name) }}
           onEdit={openEditModal}
           onClose={() => setModal({ kind: 'closed' })}
+        />
+      )}
+      {modal.kind === 'import' && (
+        <McpImportModal
+          t={t}
+          controller={controller}
+          notifications={notifications}
+          onClose={() => setModal({ kind: 'closed' })}
+          onImported={() => { setSubTab('configured') }}
         />
       )}
     </div>
@@ -1668,8 +1734,8 @@ function Credentials({ t, row, snapshot, controller, notifications, onBusyChange
 }
 
 /** A configured server's face: the curated item it runs (icon, publisher) or a letter tile. */
-function CardIdentity({ t, name, title, featured, subtitle, state, kind, tools }: {
-  t: MarketLocale; name: string; title: string; featured: FeaturedMcpServer | undefined; subtitle: string; state: string; kind: string
+function CardIdentity({ t, name, title, featured, icon, subtitle, state, kind, tools }: {
+  t: MarketLocale; name: string; title: string; featured: FeaturedMcpServer | undefined; icon?: string; subtitle: string; state: string; kind: string
   tools?: McpToolGroup
 }): ReactElement {
   const [toolsOpen, setToolsOpen] = useState(false)
@@ -1679,7 +1745,7 @@ function CardIdentity({ t, name, title, featured, subtitle, state, kind, tools }
   }, [hasTools, toolsOpen])
   return (
     <div className="dsh_market_head">
-      <PluginLogo src={featured?.icon} name={featured?.title ?? name} fullName={featured?.repo} />
+      <PluginLogo src={icon ?? featured?.icon} name={featured?.title ?? name} fullName={featured?.repo} />
       <div className="dsh_market_identity">
         <span className="dsh_market_name" title={title}>{name}</span>
         {subtitle !== '' && <span className="dsh_market_packageName" title={subtitle}>{subtitle}</span>}
@@ -1754,11 +1820,30 @@ function CredentialsButton({ t, row, snapshot, controller, notifications }: {
   )
 }
 
-function McpCard({ t, row, customDescription, snapshot, controller, writable, tools, notifications, onEdit, onProbe }: {
+function McpCard({
+  t,
+  row,
+  customDescription,
+  snapshot,
+  controller,
+  writable,
+  tools,
+  notifications,
+  account,
+  accountBusy = false,
+  connectorAccounts,
+  onOpenConnector,
+  onEdit,
+  onProbe,
+}: {
   t: MarketLocale; row: McpRow; customDescription: string; snapshot: McpSnapshot; controller: McpController; writable: boolean
-  tools: McpToolGroup | undefined; notifications?: NotificationCenter; onEdit: () => void; onProbe: () => void
+  tools: McpToolGroup | undefined; notifications?: NotificationCenter
+  account?: ConnectorAccountEntry; accountBusy?: boolean; connectorAccounts?: ConnectorAccountsController
+  onOpenConnector?: (connectorId: string) => void
+  onEdit: () => void; onProbe: () => void
 }): ReactElement {
   const [confirming, setConfirming] = useState(false)
+  const english = t('lang') === 'en'
   const busy = snapshot.busy[row.name]
   const probe = snapshot.probes[row.name]
   const actionError = snapshot.errors[row.name]
@@ -1771,15 +1856,19 @@ function McpCard({ t, row, customDescription, snapshot, controller, writable, to
   useEffect(() => {
     if ((!writable || !configured || !removable) && confirming) setConfirming(false)
   }, [writable, configured, removable, confirming])
+  const officialConnector = findOfficialConnectorByMcpServer(row.name)
   const featured = featuredForServer(row.entry, (row.source === 'registered' || row.source === 'connector') ? row.name : '')
   const transport = row.entry === undefined ? '' : transportLabel(t, transportOf(row.entry))
   // The launch target, environment and credentials live in the editor; the
   // card says what the server is and whether it needs attention.
   const sourceHint = row.source === 'connector' ? t('mcp.connectorHint') : row.source === 'registered' ? t('mcp.registeredHint') : row.source === 'retained' ? t('mcp.retainedHint') : ''
+  const officialDesc = officialConnector ? (english ? officialConnector.descriptionEn : officialConnector.descriptionZh) : ''
   const description = customDescription
     || featuredDescription(t, featured)
+    || officialDesc
     || sourceHint
     || t(editable ? 'mcp.card.desc.custom' : 'mcp.card.desc.plain')
+  const displayName = officialConnector ? (english ? officialConnector.titleEn : officialConnector.titleZh) : row.name
   const missing = row.refs.filter(ref => snapshot.credentials[ref]?.configured !== true).length
   // A missing credential is named by the notice below; its diagnostic would only repeat it.
   const showError = lastError !== '' && kind !== 'connected' && !(row.status?.state === 'waiting-credentials' && row.refs.length > 0)
@@ -1790,9 +1879,12 @@ function McpCard({ t, row, customDescription, snapshot, controller, writable, to
     : ''
   return (
     <li className="dsh_market_card dsh_market_mcpCard" data-confirming={confirming ? 'true' : undefined}>
-      <CardIdentity t={t} name={row.name} title={row.name} featured={featured} kind={kind} state={statusLabel(t, row.status)}
-        subtitle={featured !== undefined ? featured.publisher : transport} tools={kind === 'connected' ? tools : undefined} />
+      <CardIdentity t={t} name={displayName} title={row.name} featured={featured} icon={officialConnector?.icon} kind={kind} state={statusLabel(t, row.status)}
+        subtitle={officialConnector !== undefined ? officialConnector.packageName : featured !== undefined ? featured.publisher : transport} tools={kind === 'connected' ? tools : undefined} />
       <div className="dsh_market_meta dsh_market_skillBadges">
+        {officialConnector !== undefined && (
+          <span className="dsh_market_categoryTag">{t('connectors.badge.official')}</span>
+        )}
         {sourceHint !== '' && description !== sourceHint
           ? <BadgeHint label={t(`mcp.source.${row.source}`)} tip={sourceHint} />
           : <span className="dsh_market_categoryTag" title={sourceHint || undefined}>{t(`mcp.source.${row.source}`)}</span>}
@@ -1801,6 +1893,16 @@ function McpCard({ t, row, customDescription, snapshot, controller, writable, to
         {plaintextTip !== '' && <BadgeHint label={t('mcp.badge.plaintext')} tip={plaintextTip} tone="warn" />}
       </div>
       <MarketDescription text={description} />
+      {account !== undefined && connectorAccounts !== undefined && (
+        <ConnectorAccountBox
+          t={t}
+          english={english}
+          account={account}
+          controller={connectorAccounts}
+          busy={accountBusy || busy !== undefined}
+          compact
+        />
+      )}
       <div className="dsh_market_mcpBody">
         {kind === 'locked' && row.source !== 'retained' && (
           <MarketCardText text={t('mcp.lockedHint')} className="dsh_market_cardError" maxWidth={420} />
@@ -1866,6 +1968,11 @@ function McpCard({ t, row, customDescription, snapshot, controller, writable, to
             )
           : (
             <>
+              {officialConnector !== undefined && onOpenConnector && (
+                <MarketButton intent="secondary" onClick={() => onOpenConnector(officialConnector.id)}>
+                  {t('connectors.manageConnector')}
+                </MarketButton>
+              )}
               {canProbe(row) && (
                 <MarketButton intent="secondary" disabled={probe?.status === 'running' || busy !== undefined || snapshot.mode === 'legacy'}
                   onClick={onProbe}>

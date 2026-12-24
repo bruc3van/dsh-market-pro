@@ -12,7 +12,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { CatalogSource } from './catalog.ts'
 import type { InstalledManager } from './installed.ts'
-import type { McpAdoptResult, McpHostContext, McpProbeResult } from './contract.ts'
+import type {
+  McpAdoptResult,
+  McpHostContext,
+  McpImportRequest,
+  McpImportResult,
+  McpImportScanResult,
+  McpProbeResult,
+} from './contract.ts'
 import type {
   DeleteInstalledSkillRequest,
   DeleteInstalledSkillResult,
@@ -59,6 +66,8 @@ export class SafeMarketRuntime extends TypertRemoteService {
     private readonly deleteSkill?: (request: DeleteInstalledSkillRequest) => Promise<DeleteInstalledSkillResult>,
     private readonly readRecentNpmVersions?: (packageName: string, signal: AbortSignal) => Promise<RecentNpmVersionsResult>,
     private readonly readReleaseNotes?: PluginReleaseNotesReader,
+    private readonly scanImports?: () => Promise<McpImportScanResult>,
+    private readonly importServers?: (request: McpImportRequest) => Promise<McpImportResult>,
   ) {
     super(ctx, 'dshMarketPro')
   }
@@ -236,5 +245,32 @@ export class SafeMarketRuntime extends TypertRemoteService {
       }
     }
     return await this.readRecentNpmVersions(packageName, signal)
+  }
+
+  /** Scan local third-party tool configurations for importable MCP servers. */
+  @Remote
+  async scanMcpImports(): Promise<McpImportScanResult> {
+    if (this.scanImports === undefined) {
+      return {
+        writable: false,
+        managerEntry: null,
+        sources: [],
+        error: 'local MCP import is unavailable on this host',
+      }
+    }
+    return await this.scanImports()
+  }
+
+  /** Import selected local MCP servers into the DSH MCP manager Settings namespace. */
+  @Remote
+  async importMcpServers(request: McpImportRequest): Promise<McpImportResult> {
+    if (this.importServers === undefined) {
+      return {
+        importedCount: 0,
+        results: [],
+        error: 'local MCP import is unavailable on this host',
+      }
+    }
+    return await this.importServers(request)
   }
 }

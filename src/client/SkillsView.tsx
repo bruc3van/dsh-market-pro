@@ -142,6 +142,8 @@ export function SkillsView({
   openSkillItem,
   onOpenSkillItemChange,
   onBackgroundSkillInstall,
+  focusInstalled,
+  onFocusHandled,
 }: SkillsActions & {
   t: MarketLocale
   project?: boolean
@@ -159,6 +161,8 @@ export function SkillsView({
   openSkillItem?: FeaturedSkill | null
   onOpenSkillItemChange?: (item: FeaturedSkill | null) => void
   onBackgroundSkillInstall?: () => void
+  focusInstalled?: string | null
+  onFocusHandled?: () => void
 }): ReactElement {
   const [subTab, setSubTab] = useState<SkillsSubTab>(project ? 'installed' : 'featured')
   const [featuredQuery, setFeaturedQuery] = useState('')
@@ -193,6 +197,14 @@ export function SkillsView({
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+
+  useEffect(() => {
+    if (!focusInstalled) return
+    setSubTab('installed')
+    setOrigin('all')
+    setQuery(focusInstalled)
+    onFocusHandled?.()
+  }, [focusInstalled, onFocusHandled])
 
   useEffect(() => {
     let live = true
