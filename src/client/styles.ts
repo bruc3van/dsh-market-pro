@@ -2869,6 +2869,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   .dsh_market_scopeButton { height: 32px; }
   .dsh_market_pageButton { width: 36px; height: 36px; }
   .dsh_market_directClose { width: 32px; height: 32px; }
+  .dsh_market_favoriteBtn { width: 32px; height: 32px; }
   .dsh_market_iconButton { width: 36px; height: 36px; }
   .dsh_market_stickySearchBtn { width: 34px; height: 34px; }
   .dsh_market_chip { height: 32px; }
@@ -2896,6 +2897,7 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   button.dsh_market_manualGuideToggle,
   button.dsh_market_folderButton,
   button.dsh_market_directClose,
+  button.dsh_market_favoriteBtn,
   button.dsh_market_stickySearchBtn,
   button.dsh_market_chip,
   button.dsh_market_shareThemeBtn,
@@ -3744,6 +3746,115 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   background: var(--dsw-alias-bg-layer-1);
   font-size: 12.5px;
   color: var(--dsw-alias-label-primary);
+}
+.dsh_market_favoriteBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition: color var(--ds-transition-duration, 150ms) var(--ds-ease-out, ease),
+    background var(--ds-transition-duration, 150ms) var(--ds-ease-out, ease);
+}
+@media (hover: hover) {
+  .dsh_market_favoriteBtn:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+  .dsh_market_favoriteBtn[data-starred="true"]:hover:not(:disabled) {
+    color: var(--dsw-alias-state-business-primary);
+    background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  }
+}
+.dsh_market_favoriteBtn:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+.dsh_market_favoriteBtn:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
+}
+.dsh_market_favoriteBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.dsh_market_favoriteBtn[data-starred="true"] {
+  color: var(--dsw-alias-state-business-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh_market_favoriteBtn {
+    transition: none;
+  }
+}
+.dsh_market_headActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 50%;
+  min-width: 0;
+}
+.dsh_market_headActions > .dsh_market_owned,
+.dsh_market_headActions > .dsh_market_installedState {
+  flex: 0 1 auto;
+  max-width: none;
+  min-width: 0;
+}
+.dsh_market_metaStarTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh_market_uninstallStarOption {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  user-select: none;
+  width: 100%;
+}
+.dsh_market_uninstallStarOption[data-highlight="true"] {
+  padding: 6px 10px;
+  border-radius: var(--dsw-radius-sm);
+  border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 32%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent);
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary));
+}
+.dsh_market_uninstallStarOption input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+  accent-color: var(--dsw-alias-state-business-primary);
+}
+.dsh_market_batchStarOption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-bg-layer-1);
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  user-select: none;
+}
+.dsh_market_batchStarOption input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+  accent-color: var(--dsw-alias-state-business-primary);
 }
 `
 

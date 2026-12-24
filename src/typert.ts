@@ -114,6 +114,21 @@ export const TYPERT_MANIFEST: TypertContribution = {
             name: 'importMcpServers',
             signature: 'importMcpServers(request: McpImportRequest): Promise<McpImportResult>',
           },
+          {
+            kind: 'method',
+            name: 'listFavorites',
+            signature: 'listFavorites(): Promise<MarketFavoritesResult>',
+          },
+          {
+            kind: 'method',
+            name: 'upsertFavorites',
+            signature: 'upsertFavorites(request: UpsertFavoritesRequest): Promise<MarketFavoritesResult>',
+          },
+          {
+            kind: 'method',
+            name: 'removeFavorite',
+            signature: 'removeFavorite(request: RemoveFavoriteRequest): Promise<MarketFavoritesResult>',
+          },
         ],
         types: [],
       },

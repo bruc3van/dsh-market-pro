@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { MarketButton } from './MarketButton.tsx'
+import { FavoriteStarIcon } from './FavoritesCards.tsx'
+import { notifyFavoriteOutcome } from './favoritesController.ts'
 import { ShareSinglePluginPanel } from './ShareSinglePluginPanel.tsx'
-import { type HostBundleInfo } from './officialBundles.ts'
+import { officialBundleDisplay, type HostBundleInfo } from './officialBundles.ts'
 import { buildSingleSharePluginFromOfficial, resolveSingleSharePluginForPackage, type SingleSharePlugin } from './shareCardSingle.ts'
+import { buildFavoriteFromInstalled, buildFavoriteFromOfficial, findFavoriteForPackageName } from '../favorites.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, shortName } from './owned.ts'
 import { buildReviewPrompt } from './reviewPrompt.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
@@ -55,10 +59,17 @@ export function MarketPluginTab({ install: _install, update: _update, openPackag
 
 type DetailProps = PropsRuntime<'plugins.detail.actions'> & InjectFace<PluginTabInjected> & PropsLocale<typeof NS>
 
-export function MarketDetailActions({ subject, useScope, t, stageReview, close, listInstalled, officialBundles, peekCatalog,
+const NOOP_FAVORITES_SUBSCRIBE = () => () => {}
+const NULL_FAVORITES_SNAPSHOT = () => null
+
+export function MarketDetailActions({ subject, useScope, t, stageReview, close, listInstalled, officialBundles, favorites, peekCatalog,
   getShareNickname, notifications, reportShareCard }: DetailProps) {
   const [plugin, setPlugin] = useState<SingleSharePlugin | null>(null)
   const [busy, setBusy] = useState(false)
+  const favoritesState = useSyncExternalStore(
+    favorites?.subscribe ?? NOOP_FAVORITES_SUBSCRIBE,
+    favorites?.getSnapshot ?? NULL_FAVORITES_SNAPSHOT,
+  )
   const profile = useScope(snapshot => snapshot.profile)
   const subjectName = subject.kind === 'bundle' ? subject.pkg.name : ''
   const mountedRef = useRef(true)
@@ -78,11 +89,81 @@ export function MarketDetailActions({ subject, useScope, t, stageReview, close, 
   const { name, installed, version, official, availability } = subject.pkg
   if (!official && !installed) return null
   const english = t('lang') === 'en'
-  const run = async (action: 'share' | 'review') => {
+  const existingFavorite = favoritesState !== null ? findFavoriteForPackageName(favoritesState.index, name) : undefined
+  const starred = existingFavorite !== undefined
+  const run = async (action: 'share' | 'review' | 'favorite') => {
     if (busy) return
     const targetName = name
     setBusy(true)
     try {
+      if (action === 'favorite') {
+        if (!favorites) return
+        if (existingFavorite !== undefined) {
+          const outcome = await favorites.remove(existingFavorite.id)
+          if (!mountedRef.current || activeNameRef.current !== targetName) return
+          if (!outcome.ok) throw new Error(outcome.error ?? name)
+          notifyFavoriteOutcome({
+            notifications,
+            favorites,
+            t,
+            name: shortName(name),
+            id: existingFavorite.id,
+            outcome: {
+              ok: true,
+              starred: false,
+              ...(outcome.removed !== undefined ? { removed: outcome.removed } : {}),
+            },
+          })
+          return
+        }
+        const starredAt = new Date().toISOString()
+        let candidate = null
+        if (official) {
+          if (officialBundles?.getSnapshot().status === 'idle') {
+            await officialBundles.load()
+            if (!mountedRef.current || activeNameRef.current !== targetName) return
+          }
+          const fallback: HostBundleInfo = { name, version, installed, availability, official, enabled: subject.pkg.enabled, optional: false, removable: false, rows: [] }
+          const bundle = officialBundles?.getSnapshot().bundles.find(item => item.name === name) ?? fallback
+          const zhDisplay = officialBundleDisplay(bundle, false)
+          const enDisplay = officialBundleDisplay(bundle, true)
+          candidate = buildFavoriteFromOfficial({
+            packageName: bundle.name,
+            titleZh: zhDisplay.title,
+            titleEn: enDisplay.title,
+            description: zhDisplay.description,
+            descriptionEn: enDisplay.description,
+            icon: zhDisplay.icon,
+            version: bundle.version,
+            installSpec: bundle.installTarget?.spec,
+          }, { starredAt })
+        } else {
+          const result = await listInstalled()
+          if (!mountedRef.current || activeNameRef.current !== targetName) return
+          if (result.error) throw new Error(result.error)
+          const pkg = result.packages.find(entry => entry.packageName === name)
+          if (pkg !== undefined) {
+            const catalog = peekCatalog?.()?.catalog ?? null
+            const matched = catalog !== null
+              ? catalogIndexForInstalled([pkg], allCatalogPlugins(catalog)).get(pkg.packageName)
+              : undefined
+            candidate = buildFavoriteFromInstalled(pkg, { matched, starredAt })
+          }
+        }
+        if (candidate === null) return
+        const outcome = await favorites.add([candidate])
+        if (!mountedRef.current || activeNameRef.current !== targetName) return
+        if (!outcome.ok) throw new Error(outcome.error ?? name)
+        notifyFavoriteOutcome({
+          notifications,
+          favorites,
+          t,
+          name: shortName(name),
+          id: candidate.id,
+          outcome: { ok: true, starred: true },
+        })
+        return
+      }
       if (action === 'share') {
         let share: SingleSharePlugin | null = null
         if (official) {
@@ -119,6 +200,15 @@ export function MarketDetailActions({ subject, useScope, t, stageReview, close, 
     }
   }
   return <>
+    {favorites && (
+      <MarketButton
+        disabled={busy}
+        icon={<FavoriteStarIcon filled={starred} size={14} />}
+        onClick={() => { void run('favorite') }}
+      >
+        {t(starred ? 'favorites.starred' : 'favorites.star')}
+      </MarketButton>
+    )}
     <MarketButton disabled={busy} onClick={() => { void run('share') }}>{t('installed.share')}</MarketButton>
     {installed && availability !== 'missing' && <MarketButton disabled={busy || !profile} onClick={() => { void run('review') }}>
       {t('installed.review')}

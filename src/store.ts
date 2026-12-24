@@ -11,7 +11,8 @@
 import { z } from 'zod'
 import { defineDomain } from '@deepseek-ai/dsh-storage-domain'
 import { stripUnusedSubscription } from './catalog.ts'
-import { marketCatalogSchema } from './contract.ts'
+import { MAX_FAVORITE_PLUGINS, marketCatalogSchema, marketFavoritePluginSchema } from './contract.ts'
+import { mergeFavorites } from './favorites.ts'
 
 /** One uninstall whose stop rows are still in the user's patch file. */
 export const pendingUninstallState = z.object({
@@ -171,5 +172,40 @@ export function adoptDomainState(
     marketSize: stored.marketSize,
     catalogBase: stored.catalogBase,
     dshVersion: stored.dshVersion,
+  }
+}
+
+/**
+ * Durable state for user-starred plugins, kept in its own storage domain
+ * (`safe_market_favorites.json`) so starring/unstarring never rewrites the
+ * multi-megabyte catalog cache in `safe_market.json` and survives cache resets.
+ */
+export const safeMarketFavoritesState = z.object({
+  favorites: z.array(marketFavoritePluginSchema).max(MAX_FAVORITE_PLUGINS).default([]),
+})
+
+export type SafeMarketFavoritesState = z.infer<typeof safeMarketFavoritesState>
+
+export const initialFavoritesDomainState: SafeMarketFavoritesState = {
+  favorites: [],
+}
+
+export const safeMarketFavoritesDomainSpec = defineDomain({
+  name: 'safe_market_favorites',
+  version: 1,
+  global: { schema: safeMarketFavoritesState, initial: initialFavoritesDomainState },
+  tables: {},
+})
+
+export function adoptFavoritesDomainState(
+  current: SafeMarketFavoritesState,
+  stored: SafeMarketFavoritesState,
+): SafeMarketFavoritesState {
+  const currentFavorites = current.favorites ?? []
+  const storedFavorites = stored.favorites ?? []
+  return {
+    favorites: currentFavorites.length > 0
+      ? [...mergeFavorites(storedFavorites, currentFavorites)]
+      : [...storedFavorites],
   }
 }

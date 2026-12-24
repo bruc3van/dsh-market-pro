@@ -1343,6 +1343,97 @@ export const mcpImportResultSchema = z.object({
   error: z.string().max(2000).optional(),
 }).readonly()
 
+export const MAX_FAVORITE_PLUGINS = 500
+// Accommodates `repoPath:<owner>/<name>#<encoded-dir>` up to MAX_REPO_DIRECTORY_LENGTH (1024).
+const FAVORITE_ID_PATTERN = /^(?:package:|repo:|repoPath:)[^\s]{1,1400}$/
+
+function isSafeFavoriteUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
+export type MarketFavoriteSource = 'catalog' | 'installed' | 'official'
+
+export interface MarketFavoriteSnapshot {
+  readonly name: string
+  readonly titleZh?: string
+  readonly titleEn?: string
+  readonly description?: string
+  readonly descriptionEn?: string
+  readonly icon?: string
+  readonly url?: string
+  readonly categoryZh?: string
+  readonly categoryEn?: string
+  readonly installSpec?: string
+  readonly lastVersion?: string
+}
+
+export interface MarketFavoritePlugin {
+  readonly id: string
+  readonly packageName?: string
+  readonly repository?: string
+  readonly repositoryDirectory?: string
+  readonly source: MarketFavoriteSource
+  readonly starredAt: string
+  readonly snapshot: MarketFavoriteSnapshot
+}
+
+export interface MarketFavoritesResult {
+  readonly favorites: readonly MarketFavoritePlugin[]
+  readonly durable: boolean
+}
+
+export interface UpsertFavoritesRequest {
+  readonly items: readonly MarketFavoritePlugin[]
+}
+
+export interface RemoveFavoriteRequest {
+  readonly id: string
+}
+
+export const marketFavoriteSourceSchema = z.enum(['catalog', 'installed', 'official'])
+
+export const marketFavoriteSnapshotSchema = z.object({
+  name: z.string().min(1).max(200),
+  titleZh: z.string().max(200).optional(),
+  titleEn: z.string().max(200).optional(),
+  description: z.string().max(1000).optional(),
+  descriptionEn: z.string().max(1000).optional(),
+  icon: z.string().refine(isMarketIcon).optional(),
+  url: z.string().max(512).refine(isSafeFavoriteUrl).optional(),
+  categoryZh: z.string().max(120).optional(),
+  categoryEn: z.string().max(120).optional(),
+  installSpec: z.string().max(512).refine(isInstallSpec).optional(),
+  lastVersion: z.string().max(128).optional(),
+}).readonly()
+
+export const marketFavoritePluginSchema = z.object({
+  id: z.string().regex(FAVORITE_ID_PATTERN),
+  packageName: packageNameSchema.optional(),
+  repository: z.string().regex(REPOSITORY_SLUG_PATTERN).optional(),
+  repositoryDirectory: z.string().max(MAX_REPO_DIRECTORY_LENGTH).refine(value => value !== '' && normalizeRepoDirectory(value) === value).optional(),
+  source: marketFavoriteSourceSchema,
+  starredAt: z.string().min(1).max(40),
+  snapshot: marketFavoriteSnapshotSchema,
+}).readonly()
+
+export const marketFavoritesResultSchema = z.object({
+  favorites: z.array(marketFavoritePluginSchema).max(MAX_FAVORITE_PLUGINS).readonly(),
+  durable: z.boolean(),
+}).readonly()
+
+export const upsertFavoritesRequestSchema = z.object({
+  items: z.array(marketFavoritePluginSchema).min(1).max(MAX_FAVORITE_PLUGINS).readonly(),
+}).readonly()
+
+export const removeFavoriteRequestSchema = z.object({
+  id: z.string().regex(FAVORITE_ID_PATTERN),
+}).readonly()
+
 /** The dshMarketPro Remote namespace's strict invocation descriptors. */
 export const SAFE_MARKET_INVOCATIONS: readonly InvocationDescriptor[] = [
   {
@@ -1725,6 +1816,67 @@ export const SAFE_MARKET_INVOCATIONS: readonly InvocationDescriptor[] = [
       mode: 'strict',
       typeSymbol: 'dsh-market-pro#McpImportResult',
       create: () => mcpImportResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/listFavorites',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'listFavorites',
+    invocation: { kind: 'direct' },
+    parameters: [],
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#MarketFavoritesResult',
+      create: () => marketFavoritesResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/upsertFavorites',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'upsertFavorites',
+    invocation: { kind: 'direct' },
+    parameters: [
+      {
+        name: 'request',
+        wire: 'request',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: 'dsh-market-pro#UpsertFavoritesRequest',
+          create: () => upsertFavoritesRequestSchema,
+        },
+      },
+    ],
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#MarketFavoritesResult',
+      create: () => marketFavoritesResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/removeFavorite',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'removeFavorite',
+    invocation: { kind: 'direct' },
+    parameters: [
+      {
+        name: 'request',
+        wire: 'request',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: 'dsh-market-pro#RemoveFavoriteRequest',
+          create: () => removeFavoriteRequestSchema,
+        },
+      },
+    ],
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#MarketFavoritesResult',
+      create: () => marketFavoritesResultSchema,
     },
   },
 ]

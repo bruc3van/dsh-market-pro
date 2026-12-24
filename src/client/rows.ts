@@ -33,12 +33,11 @@ export function isNpmCatalogItem(item: Pick<MarketPlugin, 'installStatus' | 'ins
   return item.installInfo?.targets.some(target => packageNameFromInstallSpec(target.install) !== '') === true
 }
 
-/**
- * The category chip that selects the installed set instead of a catalog
- * category. The catalog's own keys are slugs from the shortlist, so a value
- * carrying a colon cannot collide with one.
- */
+/** The category chip that selects the installed set instead of a catalog category. */
 export const INSTALLED_FILTER = 'dsh:installed'
+
+/** The category chip that selects user-starred plugins. */
+export const FAVORITES_FILTER = 'dsh:favorites'
 
 /** The category chip that selects DSH's built-in official/experimental bundles. */
 export const OFFICIAL_EXPERIMENTAL_FILTER = 'dsh:official-experimental'

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { IconCloseOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { MarketInstalledPackage } from '../contract.ts'
+import type { MarketCatalog, MarketInstalledPackage } from '../contract.ts'
+import { buildFavoriteFromInstalled, findFavoriteForInstalled } from '../favorites.ts'
 import { PACKAGE_NAME } from '../shapes.ts'
 import {
   isBatchUninstallSuccess,
@@ -12,9 +13,14 @@ import {
   type BatchUninstaller,
 } from './batchUninstall.ts'
 import type { MarketLocale } from './copy.ts'
+import type { FavoritesController } from './favoritesController.ts'
 import { MarketButton } from './MarketButton.tsx'
 import { useBusyModalGuard } from './modalGuard.ts'
-import { shortName } from './owned.ts'
+import type { NotificationCenter } from './notifications.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, shortName } from './owned.ts'
+
+const NOOP_FAVORITES_SUBSCRIBE = () => () => {}
+const NULL_FAVORITES_SNAPSHOT = () => null
 
 function itemTone(status: BatchUninstallItemStatus): 'ok' | 'warn' | 'error' | 'active' | 'muted' {
   if (status === 'removed') return 'ok'
@@ -49,11 +55,14 @@ function useItemElapsedSeconds(active: boolean, resetKey: number): number {
 }
 
 /** Three-stage sequential batch uninstaller: confirm selection -> run sequentially -> summary. */
-export function BatchUninstallPanel({ open, state, uninstaller, packages, busy = false, t, onClose, onBackground }: {
+export function BatchUninstallPanel({ open, state, uninstaller, packages, catalog = null, favorites, notifications, busy = false, t, onClose, onBackground }: {
   open: boolean
   state: BatchUninstallState
   uninstaller: BatchUninstaller
   packages: readonly MarketInstalledPackage[]
+  catalog?: MarketCatalog | null
+  favorites?: FavoritesController
+  notifications?: NotificationCenter
   busy?: boolean
   t: MarketLocale
   onClose: () => void
@@ -73,16 +82,32 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
     [packages],
   )
   const [selected, setSelected] = useState<readonly string[]>([])
+  const [starBeforeUninstall, setStarBeforeUninstall] = useState(false)
+  const [starring, setStarring] = useState(false)
   const initializedSelection = useRef(false)
+  const mountedRef = useRef(true)
+  const openRef = useRef(open)
+  openRef.current = open
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const favoritesState = useSyncExternalStore(
+    favorites?.subscribe ?? NOOP_FAVORITES_SUBSCRIBE,
+    favorites?.getSnapshot ?? NULL_FAVORITES_SNAPSHOT,
+  )
 
   useEffect(() => {
     if (!open || state.phase !== 'idle') {
       initializedSelection.current = false
+      if (!open) setStarring(false)
       return
     }
     if (!initializedSelection.current) {
       initializedSelection.current = true
       setSelected([])
+      setStarBeforeUninstall(false)
+      setStarring(false)
     }
   }, [open, state.phase])
 
@@ -93,6 +118,22 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
   )
   const chosenCount = chosenTargets.length
   const selectedHasSelf = chosenTargets.some(item => item.self)
+  const packageByName = useMemo(
+    () => new Map(packages.map(pkg => [pkg.packageName, pkg] as const)),
+    [packages],
+  )
+  const unstarredChosenPackages = useMemo(() => {
+    if (favorites === undefined || favoritesState === null) return []
+    const out: MarketInstalledPackage[] = []
+    for (const target of chosenTargets) {
+      const pkg = packageByName.get(target.packageName)
+      if (pkg === undefined) continue
+      if (findFavoriteForInstalled(favoritesState.index, pkg) === undefined) {
+        out.push(pkg)
+      }
+    }
+    return out
+  }, [favorites, favoritesState, chosenTargets, packageByName])
 
   const selectableForSelectAll = useMemo(() => {
     const nonSelf = candidates.filter(item => !item.self).map(item => item.packageName)
@@ -102,11 +143,12 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
     && selectableForSelectAll.every(name => selectedSet.has(name))
 
   const running = state.phase === 'running'
-  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(running)
+  const modalLocked = running || starring
+  const { guardHintVisible, notifyBlockedClose } = useBusyModalGuard(modalLocked)
   const elapsed = useItemElapsedSeconds(running, state.currentIndex)
 
   const close = () => {
-    if (running) {
+    if (modalLocked) {
       notifyBlockedClose()
       return
     }
@@ -130,8 +172,42 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
     setSelected(allSelected ? [] : selectableForSelectAll)
   }
 
-  const start = () => {
-    if (!busy && chosenTargets.length > 0) void uninstaller.start(chosenTargets)
+  const start = async () => {
+    if (busy || starring || chosenTargets.length === 0) return
+    if (starBeforeUninstall && favorites !== undefined && unstarredChosenPackages.length > 0) {
+      const catalogIndex = catalog !== null
+        ? catalogIndexForInstalled(unstarredChosenPackages, allCatalogPlugins(catalog))
+        : new Map()
+      const starredAt = new Date().toISOString()
+      const records = unstarredChosenPackages
+        .map(pkg => buildFavoriteFromInstalled(pkg, { matched: catalogIndex.get(pkg.packageName), starredAt }))
+        .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+      if (records.length > 0) {
+        setStarring(true)
+        try {
+          const result = await favorites.add(records)
+          if (!mountedRef.current || !openRef.current) return
+          if (result.ok) {
+            notifications?.push({
+              tone: 'success',
+              title: t('favorites.toastBatchAddedTitle', { count: String(records.length) }),
+              dedupeKey: 'favorites:batch-add',
+            })
+          } else if (result.error) {
+            notifications?.push({
+              tone: 'error',
+              title: t('favorites.toastFailedTitle'),
+              detail: result.error,
+              dedupeKey: 'favorites:error',
+            })
+          }
+        } finally {
+          if (mountedRef.current) setStarring(false)
+        }
+      }
+    }
+    if (!mountedRef.current || !openRef.current) return
+    void uninstaller.start(chosenTargets)
   }
 
   const total = state.items.length
@@ -171,7 +247,7 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
             <span>{t('installed.chip')}</span>
             <h3>{title}</h3>
           </div>
-          <button type="button" className="dsh_market_directClose" disabled={running} aria-label={t('direct.close')} onClick={close}>
+          <button type="button" className="dsh_market_directClose" disabled={modalLocked} aria-label={t('direct.close')} onClick={close}>
             <IconCloseOutlineRegular size={16} />
           </button>
         </div>
@@ -184,11 +260,11 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
                 <>
                   <div className="dsh_market_batchSelectBar">
                     <span>{t('batchUninstall.selectedCount', { selected: String(chosenCount), total: String(candidates.length) })}</span>
-                    <MarketButton size="sm" intent="quiet" onClick={toggleSelectAll}>
+                    <MarketButton size="sm" intent="quiet" disabled={starring} onClick={toggleSelectAll}>
                       {allSelected ? t('batchUninstall.deselectAll') : t('batchUninstall.selectAll')}
                     </MarketButton>
                   </div>
-                  <fieldset className="dsh_market_installChoices">
+                  <fieldset className="dsh_market_installChoices" disabled={starring}>
                     <div className="dsh_market_updateChoiceList">
                       {candidates.map(item => (
                         <label className="dsh_market_installChoice dsh_market_batchChoice" key={item.packageName}>
@@ -214,6 +290,17 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
                   </fieldset>
                   {selectedHasSelf && (
                     <p className="dsh_market_batchWarn" role="note">{t('batchUninstall.selfWarning')}</p>
+                  )}
+                  {favorites !== undefined && unstarredChosenPackages.length > 0 && (
+                    <label className="dsh_market_batchStarOption">
+                      <input
+                        type="checkbox"
+                        checked={starBeforeUninstall}
+                        disabled={starring}
+                        onChange={(event) => setStarBeforeUninstall(event.target.checked)}
+                      />
+                      <span>{t('favorites.starBeforeBatchUninstall', { count: String(unstarredChosenPackages.length) })}</span>
+                    </label>
                   )}
                 </>
               ) : (
@@ -303,8 +390,8 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, busy =
         <div className="dsh_market_updateActions">
           {state.phase === 'idle' && (
             <>
-              <MarketButton size="md" intent="secondary" onClick={close}>{t('direct.dismiss')}</MarketButton>
-              <MarketButton size="md" intent="danger" disabled={chosenCount === 0 || busy} onClick={start}>
+              <MarketButton size="md" intent="secondary" disabled={starring} onClick={close}>{t('direct.dismiss')}</MarketButton>
+              <MarketButton size="md" intent="danger" disabled={chosenCount === 0 || busy || starring} onClick={() => { void start() }}>
                 {t('batchUninstall.start', { count: String(chosenCount) })}
               </MarketButton>
             </>

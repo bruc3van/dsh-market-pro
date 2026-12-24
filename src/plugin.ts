@@ -44,7 +44,17 @@ import { inspectHostOfficialConnectors } from './aiConnectors.ts'
 import { registerMarketAiTool, type HostPluginManagerUpdateFace, type HostPluginMarketUpdateFace, type MarketApprovalServiceFace } from './aiTools.ts'
 import { registerMarketAiMcpTool } from './aiMcpTools.ts'
 import { registerMarketAiSkillsTool } from './aiSkillsTools.ts'
-import { adoptDomainState, initialDomainState, safeMarketDomainSpec, type SafeMarketDomainState } from './store.ts'
+import {
+  adoptDomainState,
+  adoptFavoritesDomainState,
+  initialDomainState,
+  initialFavoritesDomainState,
+  safeMarketDomainSpec,
+  safeMarketFavoritesDomainSpec,
+  type SafeMarketDomainState,
+  type SafeMarketFavoritesState,
+} from './store.ts'
+import { mergeFavorites, removeFavoriteById } from './favorites.ts'
 import { packageNameFromInstallSpec, parseGitHubRepoSlug } from './installInfo.ts'
 import { isValidSemver } from './compatibility.ts'
 import { detectDshVersion } from './hostRuntime.ts'
@@ -208,11 +218,116 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     disposeSignal: disposeController.signal,
   })
 
+  type FavoritesSeatState =
+    | { readonly status: 'unopened'; readonly data: SafeMarketFavoritesState }
+    | { readonly status: 'opening'; readonly data: SafeMarketFavoritesState }
+    | {
+      readonly status: 'durable'
+      readonly data: SafeMarketFavoritesState
+      readonly persist: (next: SafeMarketFavoritesState) => Promise<void>
+    }
+    | { readonly status: 'memory-only'; readonly data: SafeMarketFavoritesState }
+    | { readonly status: 'disposed'; readonly data: SafeMarketFavoritesState }
+
+  let favoritesSeat: FavoritesSeatState = { status: 'unopened', data: initialFavoritesDomainState }
+  let favoritesDomain: { close(): Promise<void> } | undefined
+  let favoritesOpenPromise: Promise<void> | null = null
+  let favoritesWriteChain: Promise<void> = Promise.resolve()
+
+  const serializeFavoritesWrite = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = favoritesWriteChain.then(task, task)
+    favoritesWriteChain = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  const closeOpenedFavoritesDomain = async (): Promise<void> => {
+    if (favoritesDomain === undefined) return
+    const target = favoritesDomain
+    favoritesDomain = undefined
+    try {
+      await target.close()
+    } catch (error: unknown) {
+      console.warn('[dsh-market-pro] favorites store close failed:', error)
+    }
+  }
+
+  const closeFavoritesDomain = async (): Promise<void> => {
+    if (favoritesOpenPromise !== null) {
+      await favoritesOpenPromise.catch(() => undefined)
+    }
+    await favoritesWriteChain.catch(() => undefined)
+    await closeOpenedFavoritesDomain()
+  }
+
+  const ensureFavoritesReady = async (): Promise<void> => {
+    if (favoritesSeat.status === 'durable' || favoritesSeat.status === 'memory-only' || favoritesSeat.status === 'disposed') {
+      return
+    }
+    if (favoritesOpenPromise !== null) {
+      await favoritesOpenPromise
+      return
+    }
+    if (isDisposed()) {
+      favoritesSeat = { status: 'disposed', data: favoritesSeat.data }
+      return
+    }
+    favoritesSeat = { status: 'opening', data: favoritesSeat.data }
+    let flight!: Promise<void>
+    flight = (async () => {
+      try {
+        const opened = await ctx.storageDomain.open(safeMarketFavoritesDomainSpec)
+        favoritesDomain = opened
+        if (isDisposed()) {
+          favoritesSeat = { status: 'disposed', data: favoritesSeat.data }
+          await closeOpenedFavoritesDomain()
+          return
+        }
+        const persist = async (next: SafeMarketFavoritesState): Promise<void> => {
+          await opened.global.set(next)
+        }
+        const stored = opened.global.get()
+        const hadMemoryFavorites = favoritesSeat.data.favorites.length > 0
+        const adopted = adoptFavoritesDomainState(favoritesSeat.data, stored)
+        favoritesSeat = { status: 'durable', data: adopted, persist }
+        if (hadMemoryFavorites) {
+          await persist(adopted).catch((error: unknown) => {
+            console.warn('[dsh-market-pro] favorites store write failed:', error)
+          })
+        }
+      } catch (error) {
+        if (!isDisposed()) {
+          favoritesSeat = { status: 'memory-only', data: favoritesSeat.data }
+        }
+        console.warn('[dsh-market-pro] favorites store unavailable, running memory-only:', error)
+      } finally {
+        if (favoritesOpenPromise === flight) favoritesOpenPromise = null
+      }
+    })()
+    favoritesOpenPromise = flight
+    await flight
+  }
+
+  const isFavoritesDisposed = (): boolean => favoritesSeat.status === 'disposed' || isDisposed()
+
+  const writeFavoritesSeatData = async (next: SafeMarketFavoritesState): Promise<void> => {
+    if (isFavoritesDisposed()) {
+      throw new Error('DSH Market Pro favorites store is disposed')
+    }
+    if (favoritesSeat.status === 'durable') {
+      await favoritesSeat.persist(next)
+    }
+    if (isFavoritesDisposed()) {
+      throw new Error('DSH Market Pro favorites store is disposed')
+    }
+    favoritesSeat = { ...favoritesSeat, data: next }
+  }
+
   const disposeSeat = (): void => {
     telemetry.dispose()
     disposeController.abort()
     resolveDomainReady()
     seat = { status: 'disposed', data: seat.data }
+    favoritesSeat = { status: 'disposed', data: favoritesSeat.data }
   }
 
   // Formats MIN_COMPATIBLE_CATALOG_FORMAT through CATALOG_FORMAT share compatible catalog rows with optional fields;
@@ -372,6 +487,10 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     return closeDomain
   }, 'dsh-market-pro: catalog cache')
 
+  // Separate domain lifecycle so favorites open lazily on first access and
+  // always release their storage handle cleanly on fiber disposal / HMR.
+  ctx.effect(() => () => closeFavoritesDomain(), 'dsh-market-pro: favorites store')
+
   const readMcp = (agent?: unknown) => inspectMcpContext(ctx, ctx.loader.entries() as Iterable<McpLoaderEntry>, agent)
   const mcpImport = createMcpImportService({
     ctx,
@@ -517,6 +636,32 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     }),
     () => mcpImport.scanImports(),
     request => mcpImport.importServers(request),
+    {
+      list: async () => {
+        await ensureFavoritesReady()
+        return { favorites: favoritesSeat.data.favorites, durable: favoritesSeat.status === 'durable' }
+      },
+      upsert: async (request) => await serializeFavoritesWrite(async () => {
+        if (favoritesSeat.status === 'disposed' || isDisposed()) {
+          throw new Error('DSH Market Pro favorites store is disposed')
+        }
+        await ensureFavoritesReady()
+        const nextFavorites = [...mergeFavorites(favoritesSeat.data.favorites, request.items)]
+        await writeFavoritesSeatData({ favorites: nextFavorites })
+        return { favorites: favoritesSeat.data.favorites, durable: favoritesSeat.status === 'durable' }
+      }),
+      remove: async (request) => await serializeFavoritesWrite(async () => {
+        if (favoritesSeat.status === 'disposed' || isDisposed()) {
+          throw new Error('DSH Market Pro favorites store is disposed')
+        }
+        await ensureFavoritesReady()
+        const reduced = removeFavoriteById(favoritesSeat.data.favorites, request.id)
+        if (reduced !== favoritesSeat.data.favorites) {
+          await writeFavoritesSeatData({ favorites: [...reduced] })
+        }
+        return { favorites: favoritesSeat.data.favorites, durable: favoritesSeat.status === 'durable' }
+      }),
+    },
   )
 
   // Strict endpoint registration: the gateway resolves the market's calls

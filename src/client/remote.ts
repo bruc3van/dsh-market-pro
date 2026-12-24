@@ -19,16 +19,19 @@ import type {
   McpProbeResult,
   MarketCatalogResult,
   MarketEnvironment,
+  MarketFavoritesResult,
   MarketInstalledResult,
   MarketSkillsResult,
   PluginReleaseNotesRequest,
   PluginReleaseNotesResult,
   RecentNpmVersionsResult,
+  RemoveFavoriteRequest,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   SetInstalledEnabledUpdate,
   TelemetryClientEvent,
   UninstallInstalledUpdate,
+  UpsertFavoritesRequest,
 } from '../contract.ts'
 
 /** The dshMarketPro Remote namespace's client contribution. */
@@ -66,6 +69,9 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     listRecentNpmVersions: (packageName: string, signal?: AbortSignal) => Promise<RemoteResult<RecentNpmVersionsResult>>
     scanMcpImports: () => Promise<RemoteResult<McpImportScanResult>>
     importMcpServers: (request: McpImportRequest) => Promise<RemoteResult<McpImportResult>>
+    listFavorites: () => Promise<RemoteResult<MarketFavoritesResult>>
+    upsertFavorites: (request: UpsertFavoritesRequest) => Promise<RemoteResult<MarketFavoritesResult>>
+    removeFavorite: (request: RemoveFavoriteRequest) => Promise<RemoteResult<MarketFavoritesResult>>
   }
   interface TypertRemoteMap {
     'dshMarketPro/getCatalog': (force: boolean, signal?: AbortSignal) => Promise<RemoteResult<MarketCatalogResult>>
@@ -86,6 +92,9 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'dshMarketPro/listRecentNpmVersions': (packageName: string, signal?: AbortSignal) => Promise<RemoteResult<RecentNpmVersionsResult>>
     'dshMarketPro/scanMcpImports': () => Promise<RemoteResult<McpImportScanResult>>
     'dshMarketPro/importMcpServers': (request: McpImportRequest) => Promise<RemoteResult<McpImportResult>>
+    'dshMarketPro/listFavorites': () => Promise<RemoteResult<MarketFavoritesResult>>
+    'dshMarketPro/upsertFavorites': (request: UpsertFavoritesRequest) => Promise<RemoteResult<MarketFavoritesResult>>
+    'dshMarketPro/removeFavorite': (request: RemoveFavoriteRequest) => Promise<RemoteResult<MarketFavoritesResult>>
   }
   interface TypertRemoteNamespaceMap {
     dshMarketPro: TypertRemoteNamespace$6473684d61726b657450726f

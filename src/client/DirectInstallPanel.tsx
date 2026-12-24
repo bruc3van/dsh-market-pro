@@ -1,4 +1,5 @@
 import { MarketButton } from './MarketButton.tsx'
+import { FavoriteStarIcon } from './FavoritesCards.tsx'
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { IconCloseOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { evaluateTargetsCompatibility } from '../compatibility.ts'
@@ -32,11 +33,13 @@ import { installedReviewTargets, type ReviewTarget } from './reviewPrompt.ts'
 import { PluginLogo } from './PluginLogo.tsx'
 
 /** One shared installation remains observable if the recommendation page remounts. */
-export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex, dshVersion, t, onClose, onBackground, onInstalled, onReview, onAgentInstall, reviewBusy, reviewAvailable, reviewMessage }: {
+export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex, dshVersion, starred = false, onToggleFavorite, t, onClose, onBackground, onInstalled, onReview, onAgentInstall, reviewBusy, reviewAvailable, reviewMessage }: {
   open?: boolean
   item: MarketPlugin | null; installer: DirectInstaller
   ownedIndex?: ReadonlyMap<string, MarketInstalledPackage>
   dshVersion?: string
+  starred?: boolean
+  onToggleFavorite?: (item: MarketPlugin) => void
   t: MarketLocale
   onClose: () => void; onBackground?: () => void; onInstalled: () => void
   onReview: (targets: ReviewTarget[]) => Promise<boolean>
@@ -301,6 +304,16 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
               {t(visibleItem.fullName ? 'repo' : 'package.page')}
             </a>
           )}
+          {visibleItem && (allRemainingIncompatible || isIncompatFailure) && onToggleFavorite && (
+            <MarketButton
+              size="md"
+              intent={starred ? 'secondary' : 'primary'}
+              icon={<FavoriteStarIcon filled={starred} size={14} />}
+              onClick={() => onToggleFavorite(visibleItem)}
+            >
+              {t(starred ? 'favorites.starred' : 'favorites.starIncompatAction')}
+            </MarketButton>
+          )}
           <MarketButton size="md" intent="secondary" onClick={dismiss}>{t(showResult ? 'direct.close' : 'direct.dismiss')}</MarketButton>
           {reviewButton}
           {alternateRegistry !== undefined && (
@@ -338,7 +351,7 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
               {reviewBusy ? t('installing') : t('direct.agentInstall')}
             </MarketButton>
           )}
-          {!isIncompatFailure && (
+          {!isIncompatFailure && !allRemainingIncompatible && (
             <MarketButton size="md" intent="primary" disabled={!chosen.length && !showResult} onClick={showResult && state.phase === 'failed' ? () => { void installer.retry() } : start}>{showResult && state.phase === 'failed' ? t('direct.retry') : `${t('direct.confirm')}${chosen.length > 1 ? ` (${chosen.length})` : ''}`}</MarketButton>
           )}
         </>

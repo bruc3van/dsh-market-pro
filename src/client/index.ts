@@ -32,16 +32,19 @@ import type {
   McpProbeResult,
   MarketCatalogResult,
   MarketEnvironment,
+  MarketFavoritesResult,
   MarketInstalledResult,
   MarketSkillsResult,
   PluginReleaseNotesReader,
   PluginReleaseNotesRequest,
   PluginReleaseNotesResult,
   RecentNpmVersionsResult,
+  RemoveFavoriteRequest,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   TelemetryClientEvent,
   TelemetryLocale,
+  UpsertFavoritesRequest,
 } from '../contract.ts'
 import { FEATURED_MCP_SERVERS, mcpIdentityKey } from '../mcpFeatured.ts'
 import { isInstallSpec } from '../installInfo.ts'
@@ -49,6 +52,7 @@ import { PACKAGE_NAME } from '../shapes.ts'
 import { classifyInstallError, extractInstallErrorDetail } from '../telemetryError.ts'
 import { createBatchUninstaller } from './batchUninstall.ts'
 import { createClientCatalogCache } from './catalogCache.ts'
+import { createFavoritesController } from './favoritesController.ts'
 import { createDirectInstaller, type InstallHost } from './directInstall.ts'
 import { getPluginManager } from './pluginManager.ts'
 import { createOfficialBundlesController } from './officialBundles.ts'
@@ -160,6 +164,9 @@ interface SafeMarketFace {
   listRecentNpmVersions?(packageName: string, signal?: AbortSignal): Promise<{ ok: true; value: RecentNpmVersionsResult } | { ok: false; error: { code: string; message: string } }>
   scanMcpImports?(): Promise<{ ok: true; value: McpImportScanResult } | { ok: false; error: { code: string; message: string } }>
   importMcpServers?(request: McpImportRequest): Promise<{ ok: true; value: McpImportResult } | { ok: false; error: { code: string; message: string } }>
+  listFavorites?(): Promise<{ ok: true; value: MarketFavoritesResult } | { ok: false; error: { code: string; message: string } }>
+  upsertFavorites?(request: UpsertFavoritesRequest): Promise<{ ok: true; value: MarketFavoritesResult } | { ok: false; error: { code: string; message: string } }>
+  removeFavorite?(request: RemoveFavoriteRequest): Promise<{ ok: true; value: MarketFavoritesResult } | { ok: false; error: { code: string; message: string } }>
 }
 
 /** The slice of the Host's session namespace the folder action calls. */
@@ -358,6 +365,36 @@ export function apply(ctx: ClientContext): void {
     }
   }
 
+  const favorites = createFavoritesController({
+    list: async () => {
+      const remote = market
+      if (remote === undefined || typeof remote.listFavorites !== 'function') {
+        throw new Error('the dshMarketPro Remote is not mounted')
+      }
+      const result = await remote.listFavorites()
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      return result.value
+    },
+    upsert: async (request) => {
+      const remote = market
+      if (remote === undefined || typeof remote.upsertFavorites !== 'function') {
+        throw new Error('the dshMarketPro Remote is not mounted')
+      }
+      const result = await remote.upsertFavorites(request)
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      return result.value
+    },
+    remove: async (request) => {
+      const remote = market
+      if (remote === undefined || typeof remote.removeFavorite !== 'function') {
+        throw new Error('the dshMarketPro Remote is not mounted')
+      }
+      const result = await remote.removeFavorite(request)
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+      return result.value
+    },
+  })
+
   const sendTelemetry = (event: TelemetryClientEvent): void => {
     try {
       const snap = scope.getSnapshot()
@@ -385,7 +422,7 @@ export function apply(ctx: ClientContext): void {
     if (mounted === undefined) {
       throw new Error('dsh-market-pro: the dshMarketPro Remote namespace did not mount')
     }
-    await Promise.all([loadSettings(), loadEnvironment()])
+    await Promise.all([loadSettings(), loadEnvironment(), favorites.load(true)])
     if (market === mounted) sendClientHello()
     return () => {
       settingsGeneration += 1
@@ -400,7 +437,7 @@ export function apply(ctx: ClientContext): void {
   ctx.on('connection/reset', () => {
     directoryBrowser.reset()
     catalogCache.invalidate()
-    void Promise.all([loadSettings(), loadEnvironment()]).then(() => {
+    void Promise.all([loadSettings(), loadEnvironment(), favorites.load(true)]).then(() => {
       sendClientHello()
     })
   })
@@ -1356,6 +1393,7 @@ export function apply(ctx: ClientContext): void {
     pluginDowngrader,
     batchUninstaller,
     skillInstaller,
+    favorites,
     notifications,
     subscribeTaskFocus,
     loadCatalog,

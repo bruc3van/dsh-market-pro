@@ -27,17 +27,20 @@ import type {
   InstallFeaturedSkillResult,
   MarketCatalogResult,
   MarketEnvironment,
+  MarketFavoritesResult,
   MarketInstalledResult,
   MarketSkillsResult,
   PluginReleaseNotesReader,
   PluginReleaseNotesRequest,
   PluginReleaseNotesResult,
   RecentNpmVersionsResult,
+  RemoveFavoriteRequest,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   SetInstalledEnabledUpdate,
   TelemetryClientEvent,
   UninstallInstalledUpdate,
+  UpsertFavoritesRequest,
 } from './contract.ts'
 
 /** Market service: the reduced catalog, the plugin's durable settings, and the installed-panel verbs. */
@@ -68,6 +71,11 @@ export class SafeMarketRuntime extends TypertRemoteService {
     private readonly readReleaseNotes?: PluginReleaseNotesReader,
     private readonly scanImports?: () => Promise<McpImportScanResult>,
     private readonly importServers?: (request: McpImportRequest) => Promise<McpImportResult>,
+    private readonly favorites?: {
+      readonly list: () => Promise<MarketFavoritesResult>
+      readonly upsert: (request: UpsertFavoritesRequest) => Promise<MarketFavoritesResult>
+      readonly remove: (request: RemoveFavoriteRequest) => Promise<MarketFavoritesResult>
+    },
   ) {
     super(ctx, 'dshMarketPro')
   }
@@ -272,5 +280,26 @@ export class SafeMarketRuntime extends TypertRemoteService {
       }
     }
     return await this.importServers(request)
+  }
+
+  /** List user-starred plugins persisted for this profile. */
+  @Remote
+  async listFavorites(): Promise<MarketFavoritesResult> {
+    if (this.favorites === undefined) return { favorites: [], durable: false }
+    return await this.favorites.list()
+  }
+
+  /** Add or update one or more starred plugins in durable profile storage. */
+  @Remote
+  async upsertFavorites(request: UpsertFavoritesRequest): Promise<MarketFavoritesResult> {
+    if (this.favorites === undefined) return { favorites: [], durable: false }
+    return await this.favorites.upsert(request)
+  }
+
+  /** Remove one starred plugin by canonical favorite id. */
+  @Remote
+  async removeFavorite(request: RemoveFavoriteRequest): Promise<MarketFavoritesResult> {
+    if (this.favorites === undefined) return { favorites: [], durable: false }
+    return await this.favorites.remove(request)
   }
 }

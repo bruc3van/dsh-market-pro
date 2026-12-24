@@ -24,6 +24,8 @@ import type { DowngradeState, PluginDowngrader } from './pluginDowngrade.ts'
 import { PluginDowngradePanel } from './PluginDowngradePanel.tsx'
 import { BatchUpdatePanel } from './BatchUpdatePanel.tsx'
 import { BatchUninstallPanel } from './BatchUninstallPanel.tsx'
+import { notifyFavoriteOutcome, type FavoritesController, type FavoritesState } from './favoritesController.ts'
+import { CardFavoriteButton, FavoritesCards, ShareCardIcon, filterFavoriteCards, resolveFavoriteCards } from './FavoritesCards.tsx'
 import { SharePluginsPanel } from './SharePluginsPanel.tsx'
 import { ShareSinglePluginPanel } from './ShareSinglePluginPanel.tsx'
 import type { ShareCardTelemetryPayload } from './shareCard.ts'
@@ -61,6 +63,7 @@ import type {
   InstallFeaturedSkillRequest,
   InstallFeaturedSkillResult,
   MarketCatalog,
+  MarketFavoritePlugin,
   MarketFeatured,
   MarketInstalledPackage,
   MarketInstalledResult,
@@ -71,11 +74,22 @@ import type {
   SafeMarketSettingsUpdate,
   TelemetryEcosystemLinkKind,
 } from '../contract.ts'
+import {
+  buildFavoriteFromCatalog,
+  buildFavoriteFromInstalled,
+  buildFavoriteFromOfficial,
+  findFavoriteForCatalog,
+  findFavoriteForInstalled,
+  findFavoriteForPackageName,
+  type FavoriteFilter,
+  type FavoriteLookupIndex,
+  type FavoriteSort,
+} from '../favorites.ts'
 import { FEATURED_CATEGORY, PACKAGE_NAME, SUBSCRIPTION_CATEGORY, isSafeVersion } from '../shapes.ts'
 import type { MarketLocale } from './copy.ts'
 import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
 import {
-  INSTALLED_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, isNpmCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
+  FAVORITES_FILTER, INSTALLED_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, isNpmCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
 } from './rows.ts'
 import { SkillsView } from './SkillsView.tsx'
 import type { FeaturedSkill } from '../skillsFeatured.ts'
@@ -164,6 +178,7 @@ export interface MarketSectionInjected {
   pluginDowngrader?: PluginDowngrader
   batchUninstaller?: BatchUninstaller
   skillInstaller?: SkillInstaller
+  favorites?: FavoritesController
   notifications?: NotificationCenter
   subscribeTaskFocus?: (listener: (target: MarketTaskTarget) => void) => () => void
   hooks: { scope: SafeMarketSource }
@@ -293,15 +308,6 @@ type MarketOverlay =
   | { readonly kind: 'batch-uninstall' }
   | { readonly kind: 'share' }
   | { readonly kind: 'share-single'; readonly plugin: SingleSharePlugin }
-
-function ShareCardIcon({ size = 13 }: { readonly size?: number }): ReactElement {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 15V3m0 0-4 4m4-4 4 4" />
-      <path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />
-    </svg>
-  )
-}
 
 function CardShareButton({ name, disabled, t, onClick }: {
   readonly name: string
@@ -756,7 +762,7 @@ function WeeklyDownloadsBadge({ downloads, mirror, t }: {
  * stays one grid and the eye does not have to re-learn the layout when the
  * filter changes.
  */
-function InstalledCard({ t, english, item, matched, reason, installed, snapshot, card, installBusy, readiness, onReview, onShare, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, connectorAccounts, onOpenConnector }: {
+function InstalledCard({ t, english, item, matched, reason, installed, snapshot, card, installBusy, readiness, starred = false, onToggleFavorite, onStarBeforeUninstall, onReview, onShare, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableVersion, ignoredRule, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, connectorAccounts, onOpenConnector }: {
   t: MarketLocale
   english: boolean
   item: MarketInstalledPackage
@@ -767,6 +773,9 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
   card: CardState | undefined
   installBusy: boolean
   readiness: WorkspaceReadiness
+  starred?: boolean
+  onToggleFavorite?: () => void
+  onStarBeforeUninstall?: () => Promise<void>
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
   onShare?: (plugin: SingleSharePlugin) => void
   getPluginReleaseNotes?: PluginReleaseNotesReader
@@ -782,6 +791,13 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
 }): ReactElement {
   const { action, refresh, requestUninstall, cancelUninstall, toggle, uninstall } = installed
   const [updateMenuOpen, setUpdateMenuOpen] = useState(false)
+  const [starBeforeUninstall, setStarBeforeUninstall] = useState(false)
+  const [starringBeforeUninstall, setStarringBeforeUninstall] = useState(false)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const officialConnector = findOfficialConnectorByPackage(item.packageName)
   const connectorAccountsState = useSyncExternalStore(
     connectorAccounts?.subscribe ?? NOOP_SUBSCRIBE,
@@ -796,8 +812,17 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
   const anyBusy = action.status === 'toggling' || action.status === 'uninstalling'
   const toggling = action.status === 'toggling' && action.packageName === item.packageName
   const uninstalling = action.status === 'uninstalling' && action.packageName === item.packageName
-  const busyRow = toggling || uninstalling
+  const busyRow = toggling || uninstalling || starringBeforeUninstall
   const confirmRow = (action.status === 'confirming-uninstall' && action.packageName === item.packageName) || uninstalling
+  const confirmingRef = useRef(confirmRow)
+  confirmingRef.current = confirmRow
+  const incompatibleState = stateOf(item) === 'incompatible'
+  useEffect(() => {
+    if (!confirmRow) {
+      setStarBeforeUninstall(false)
+      setStarringBeforeUninstall(false)
+    }
+  }, [confirmRow])
   const reviewNeedsWorkspace = card?.status === 'needs-workspace' || (readiness === 'none' && card === undefined)
   const reviewDisabled = anyBusy || installBusy || snapshot.profile === null
 
@@ -829,7 +854,18 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
           <span className="dsh_market_name" title={displayName}>{displayName}</span>
           <span className="dsh_market_packageName" title={item.packageName}>{item.packageName}</span>
         </div>
-        <span className="dsh_market_installedState" data-state={stateOf(item)}>{stateLabels[stateOf(item)]}</span>
+        <div className="dsh_market_headActions">
+          <span className="dsh_market_installedState" data-state={stateOf(item)}>{stateLabels[stateOf(item)]}</span>
+          {onToggleFavorite && (
+            <CardFavoriteButton
+              starred={starred}
+              name={displayName}
+              disabled={busyRow}
+              t={t}
+              onClick={onToggleFavorite}
+            />
+          )}
+        </div>
       </div>
       <div className="dsh_market_meta dsh_market_skillBadges">
         {officialConnector !== undefined && <span className="dsh_market_categoryTag">{t('connectors.badge.official')}</span>}
@@ -932,10 +968,33 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
                 <span className="dsh_market_cardNotice" aria-live="polite">
                   {t('installed.confirmUninstall', { name: shortName(item.packageName) })}
                 </span>
+                {!starred && onStarBeforeUninstall && (
+                  <label className="dsh_market_uninstallStarOption" data-highlight={incompatibleState ? 'true' : undefined}>
+                    <input
+                      type="checkbox"
+                      checked={starBeforeUninstall}
+                      disabled={busyRow || installBusy}
+                      onChange={(event) => setStarBeforeUninstall(event.target.checked)}
+                    />
+                    <span>{t(incompatibleState ? 'favorites.starBeforeUninstallIncompat' : 'favorites.starBeforeUninstall')}</span>
+                  </label>
+                )}
                 <MarketButton
                   intent="danger"
                   disabled={busyRow || installBusy}
-                  onClick={() => { if (!installBusy) uninstall(item) }}
+                  onClick={() => {
+                    if (installBusy || busyRow) return
+                    if (starBeforeUninstall && !starred && onStarBeforeUninstall) {
+                      setStarringBeforeUninstall(true)
+                      void onStarBeforeUninstall().finally(() => {
+                        if (!mountedRef.current) return
+                        setStarringBeforeUninstall(false)
+                        if (confirmingRef.current) uninstall(item)
+                      })
+                    } else {
+                      uninstall(item)
+                    }
+                  }}
                 >
                   {t('installed.confirm')}
                 </MarketButton>
@@ -1197,7 +1256,7 @@ function MarketLoadingState({ t, mode, installedCount = 0, onViewInstalled }: {
 }
 
 /** The installed set as a card grid, with its own status lines above it. */
-function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, onReview, onSharePlugin, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters, connectorAccounts, onOpenConnector }: {
+function InstalledCards({ t, installed, needle, installedFilter, updatableCount, ignoredCount, catalog, catalogEnabled = true, english, snapshot, cards, installBusy, readiness, favoritesIndex, onToggleFavoriteInstalled, onStarInstalled, onReview, onSharePlugin, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onSwitchToAll, onSwitchToFeatured, onOpenSettings, onShowAllInstalled, onClearFilters, connectorAccounts, onOpenConnector }: {
   t: MarketLocale
   installed: ReturnType<typeof useInstalled>
   needle: string
@@ -1211,6 +1270,9 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
   cards: Readonly<Record<string, CardState>>
   installBusy: boolean
   readiness: WorkspaceReadiness
+  favoritesIndex?: FavoriteLookupIndex
+  onToggleFavoriteInstalled?: (item: MarketInstalledPackage, matched?: MarketPlugin) => void
+  onStarInstalled?: (item: MarketInstalledPackage, matched?: MarketPlugin) => Promise<void>
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
   onSharePlugin?: (plugin: SingleSharePlugin) => void
   getPluginReleaseNotes?: PluginReleaseNotesReader
@@ -1369,6 +1431,7 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
         <ul className="dsh_market_cards dsh_market_cardsUniform">
           {shown.map(item => {
             const matched = catalogByPackage.get(item.packageName)
+            const starred = favoritesIndex !== undefined && findFavoriteForInstalled(favoritesIndex, item) !== undefined
             return (
               <InstalledCard
                 key={item.packageName}
@@ -1382,6 +1445,9 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
               card={cards[installedReviewCardKey(item.packageName)]}
               installBusy={installBusy}
               readiness={readiness}
+              starred={starred}
+              onToggleFavorite={onToggleFavoriteInstalled ? () => onToggleFavoriteInstalled(item, matched) : undefined}
+              onStarBeforeUninstall={onStarInstalled ? () => onStarInstalled(item, matched) : undefined}
               onReview={onReview}
               onShare={onSharePlugin}
               onCheckUpdate={onCheckUpdate}
@@ -1408,6 +1474,8 @@ function OfficialExperimentalCards({
   english,
   dshVersion,
   officialBundles,
+  favoritesIndex,
+  onToggleFavoriteOfficial,
   needle,
   officialFilter,
   installDisabled = false,
@@ -1420,6 +1488,8 @@ function OfficialExperimentalCards({
   readonly english: boolean
   readonly dshVersion?: string
   readonly officialBundles: OfficialBundlesController
+  readonly favoritesIndex?: FavoriteLookupIndex
+  readonly onToggleFavoriteOfficial?: (bundle: HostBundleInfo) => void
   readonly needle: string
   readonly officialFilter: 'all' | 'enabled' | 'disabled'
   readonly installDisabled?: boolean
@@ -1519,14 +1589,24 @@ function OfficialExperimentalCards({
                     <span className="dsh_market_name" title={display.title}>{display.title}</span>
                     <span className="dsh_market_packageName" title={bundle.name}>{bundle.name}</span>
                   </div>
-                  <div className="dsh_market_officialToggle">
-                    <Switch
-                      checked={bundle.enabled}
-                      label={t('official.toggleAria', { name: display.title })}
-                      disabled={mutationDisabled || display.switchDisabled}
-                      title={bundle.readOnlyReason ? t('official.readOnly') : undefined}
-                      onChange={next => { void officialBundles.toggle(bundle, next, onInstallOnDemand) }}
-                    />
+                  <div className="dsh_market_headActions">
+                    {onToggleFavoriteOfficial && (
+                      <CardFavoriteButton
+                        starred={favoritesIndex !== undefined && findFavoriteForPackageName(favoritesIndex, bundle.name) !== undefined}
+                        name={display.title}
+                        t={t}
+                        onClick={() => onToggleFavoriteOfficial(bundle)}
+                      />
+                    )}
+                    <div className="dsh_market_officialToggle">
+                      <Switch
+                        checked={bundle.enabled}
+                        label={t('official.toggleAria', { name: display.title })}
+                        disabled={mutationDisabled || display.switchDisabled}
+                        title={bundle.readOnlyReason ? t('official.readOnly') : undefined}
+                        onChange={next => { void officialBundles.toggle(bundle, next, onInstallOnDemand) }}
+                      />
+                    </div>
                   </div>
                 </div>
                 <div className="dsh_market_meta dsh_market_skillBadges">
@@ -1645,8 +1725,10 @@ function OfficialExperimentalCards({
 }
 
 /** The Plugins page. */
-function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, connectorAccounts, onOpenConnector, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, installedRevision, appliedUpdateRevision, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, onOpenBatchUninstall, shareOpen, onCloseShare, onSharePlugin, onShareTelemetry, getShareNickname, notifications, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
+function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, officialBundles, connectorAccounts, onOpenConnector, onInstallOfficialBundle, chooseWorkspace, workspaceReadiness, cards, installBusy, onReviewDraft, onOpenSettings, directInstaller, setDirectItem, onInstallSpec, favorites, installedRevision, appliedUpdateRevision, onCheckUpdate, getPluginReleaseNotes, onOpenDowngrade, onOpenBatchUninstall, shareOpen, onCloseShare, onSharePlugin, onShareTelemetry, getShareNickname, notifications, availableUpdates, ignoredUpdates, onIgnoreUpdateVersion, onIgnoreAllUpdates, onUnignoreUpdates, onPackageUninstalled, onInstalledPackagesChange, onProbeUpdates, onRegisterRefresh, onOwnedIndexChange }: {
   setDirectItem: (item: MarketPlugin) => void
+  onInstallSpec?: (spec: string, title: string) => void
+  favorites?: FavoritesController
   installedRevision: number
   appliedUpdateRevision: number
   getPluginReleaseNotes?: PluginReleaseNotesReader
@@ -1707,6 +1789,8 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   const [category, setCategory] = useState(() => (snapshot.settingsReady && !enabled ? INSTALLED_FILTER : FEATURED_CATEGORY))
   const [installedFilter, setInstalledFilter] = useState<'all' | 'updatable' | 'ignored'>('all')
   const [officialFilter, setOfficialFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
+  const [favoriteFilter, setFavoriteFilter] = useState<FavoriteFilter>('all')
+  const [favoriteSort, setFavoriteSort] = useState<FavoriteSort>('recent')
   const [selectedCategories, setSelectedCategories] = useState<readonly string[]>([])
   const [compatibleOnly, setCompatibleOnly] = useState(false)
   const [npmOnly, setNpmOnly] = useState(false)
@@ -1747,11 +1831,20 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     officialBundles?.subscribe ?? (() => () => {}),
     officialBundles?.getSnapshot ?? (() => null),
   )
+  const favoritesState = useSyncExternalStore<FavoritesState | null>(
+    favorites?.subscribe ?? NOOP_SUBSCRIBE,
+    favorites?.getSnapshot ?? NULL_SNAPSHOT,
+  )
   useEffect(() => {
     if (snapshot.settingsReady) void officialBundles?.load()
   }, [snapshot.settingsReady, officialBundles])
   useEffect(() => {
-    if (snapshot.settingsReady && !enabled && category !== INSTALLED_FILTER && category !== OFFICIAL_EXPERIMENTAL_FILTER) {
+    if (snapshot.settingsReady && favorites !== undefined && favorites.getSnapshot().status === 'idle') {
+      void favorites.load()
+    }
+  }, [snapshot.settingsReady, favorites])
+  useEffect(() => {
+    if (snapshot.settingsReady && !enabled && category !== INSTALLED_FILTER && category !== OFFICIAL_EXPERIMENTAL_FILTER && category !== FAVORITES_FILTER) {
       setCategory(INSTALLED_FILTER)
     }
   }, [snapshot.settingsReady, enabled, category])
@@ -1773,6 +1866,8 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   }, [installedResult, installedReadFailed, onProbeUpdates])
   const installedSelected = category === INSTALLED_FILTER
   const officialSelected = category === OFFICIAL_EXPERIMENTAL_FILTER
+  const favoritesSelected = category === FAVORITES_FILTER
+  const showFavoritesChip = favorites !== undefined
   const showOfficialChip = officialState !== null
     && (officialState.status === 'loading'
       || officialState.status === 'error'
@@ -1888,7 +1983,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
   }, [lastMonthOnly, catalog, showLastMonth])
   const featuredSelected = category === FEATURED_CATEGORY && catalog?.featured !== undefined
   const featuredChipPressed = category === FEATURED_CATEGORY && showFeatured
-  const allSelected = !installedSelected && !officialSelected && !featuredChipPressed
+  const allSelected = !installedSelected && !officialSelected && !favoritesSelected && !featuredChipPressed
   const npmCatalogCount = useMemo(
     () => (catalog === null ? 0 : catalog.items.filter(isNpmCatalogItem).length),
     [catalog],
@@ -1915,6 +2010,45 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     [selectedCategories, filterCategories],
   )
   const dshVersion = snapshot.dshVersion?.trim() || undefined
+  const resolvedFavorites = useMemo(
+    () => (favoritesState === null
+      ? []
+      : resolveFavoriteCards({
+          favorites: favoritesState.favorites,
+          catalog,
+          ownedIndex,
+          officialBundles: officialState?.status === 'ready' ? officialState.bundles : [],
+          dshVersion,
+          english,
+        })),
+    [favoritesState, catalog, ownedIndex, officialState, dshVersion, english],
+  )
+  const shownFavorites = useMemo(
+    () => (favoritesSelected
+      ? filterFavoriteCards(resolvedFavorites, {
+          filter: favoriteFilter,
+          sort: favoriteSort,
+          needle,
+          dshVersion,
+        })
+      : []),
+    [favoritesSelected, resolvedFavorites, favoriteFilter, favoriteSort, needle, dshVersion],
+  )
+  const favoritesUninstalledCount = useMemo(
+    () => resolvedFavorites.filter(entry => !entry.isInstalled).length,
+    [resolvedFavorites],
+  )
+  const favoritesInstalledCount = resolvedFavorites.length - favoritesUninstalledCount
+  const favoritesCompatibleCount = useMemo(
+    () => (dshVersion === undefined
+      ? 0
+      : resolvedFavorites.filter(entry =>
+          entry.isInstalled
+            ? !entry.installedIncompatible
+            : (entry.compatIssue === undefined && entry.official?.error?.code !== 'incompatible-version'),
+        ).length),
+    [resolvedFavorites, dshVersion],
+  )
   const featuredRandomEnabled = snapshot.value.featuredRandomEnabled !== false
   const orderedFeatured = useMemo<MarketFeatured | undefined>(() => {
     const featured = catalog?.featured
@@ -1939,7 +2073,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     }
     return counts
   }, [compatFilterActive, npmFilterActive, lastMonthFilterActive, catalog, featuredSelected, dshVersion, matchesLastMonth])
-  const shown = useMemo<readonly { item: MarketPlugin; reason?: string }[]>(() => catalog === null || installedSelected || officialSelected
+  const shown = useMemo<readonly { item: MarketPlugin; reason?: string }[]>(() => catalog === null || installedSelected || officialSelected || favoritesSelected
     ? []
     : featuredSelected
       ? sortFeaturedEntries(
@@ -1955,16 +2089,16 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
           && (!lastMonthFilterActive || matchesLastMonth(item))),
         sort,
         catalog.fetchedAt,
-      ).map(item => ({ item })), [catalog, orderedFeatured, installedSelected, officialSelected, featuredSelected, featuredSort, npmFilterActive, lastMonthFilterActive, matchesLastMonth, needle, english, activeCategories, sort, compatFilterActive, dshVersion])
+      ).map(item => ({ item })), [catalog, orderedFeatured, installedSelected, officialSelected, favoritesSelected, featuredSelected, featuredSort, npmFilterActive, lastMonthFilterActive, matchesLastMonth, needle, english, activeCategories, sort, compatFilterActive, dshVersion])
   const allMatchCount = useMemo(() => {
-    if (catalog === null || installedSelected || officialSelected || shown.length > 0) return 0
+    if (catalog === null || installedSelected || officialSelected || favoritesSelected || shown.length > 0) return 0
     if (!featuredSelected && !lastMonthFilterActive && activeCategories.length === 0) return 0
     return allCatalogMatchCount(catalog.items, catalog.featured, needle, english, {
       compatibleOnly: compatFilterActive,
       dshVersion,
       npmOnly: !featuredSelected && !lastMonthFilterActive && npmFilterActive,
     })
-  }, [catalog, installedSelected, officialSelected, shown.length, featuredSelected, lastMonthFilterActive, activeCategories.length, needle, english, compatFilterActive, dshVersion, npmFilterActive])
+  }, [catalog, installedSelected, officialSelected, favoritesSelected, shown.length, featuredSelected, lastMonthFilterActive, activeCategories.length, needle, english, compatFilterActive, dshVersion, npmFilterActive])
   const paged = pageOf(shown, page)
   useLayoutEffect(() => {
     scrollResultsToTop('instant')
@@ -1974,14 +2108,17 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     scrollResultsToTop()
   }, [catalog, category, selectedCategories, compatFilterActive, npmFilterActive, lastMonthFilterActive, sort, featuredSort, query, english, featuredRandomEnabled])
 
-  const canRefresh = snapshot.settingsReady && (enabled || installedSelected || officialSelected)
+  const canRefresh = snapshot.settingsReady && (enabled || installedSelected || officialSelected || favoritesSelected)
   const installedRefreshing = installed.state.status === 'loading'
     || (installed.state.status === 'ready' && installed.state.refresh?.status === 'loading')
+  const favoritesRefreshing = favoritesState?.status === 'loading'
   const refreshBusy = enabled
-    ? refreshing || (installedSelected && installedRefreshing)
+    ? refreshing || (installedSelected && installedRefreshing) || (favoritesSelected && favoritesRefreshing)
     : officialSelected
       ? officialState?.status === 'loading'
-      : installedRefreshing
+      : favoritesSelected
+        ? favoritesRefreshing || installedRefreshing
+        : installedRefreshing
   const refreshDisabled = refreshBusy || (enabled && state.status === 'loading')
   const refreshLabel = refreshBusy ? t('refreshing') : t('refresh')
   const dshTag = formatVersionTag(dshVersion)
@@ -2011,6 +2148,9 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     if (enabled) load(true)
     if (officialSelected) {
       void officialBundles?.refresh()
+    } else if (favoritesSelected) {
+      void favorites?.load(true)
+      installed.reload()
     } else if (installedSelected) {
       installed.reload()
     } else {
@@ -2094,6 +2234,116 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     setCategory(FEATURED_CATEGORY)
   }
 
+  const toggleCatalogFavorite = (item: MarketPlugin, owned?: MarketInstalledPackage): void => {
+    if (favorites === undefined || favoritesState === null) return
+    const existing = findFavoriteForCatalog(favoritesState.index, item)
+    const candidate = buildFavoriteFromCatalog(item, { owned, starredAt: new Date().toISOString() })
+    if (candidate === null && existing === undefined) return
+    const label = (english ? item.titleEn : item.titleZh) || item.name
+    const target = candidate ?? existing!
+    void favorites.toggle(target, index => findFavoriteForCatalog(index, item)).then(outcome => notifyFavoriteOutcome({
+      notifications,
+      favorites,
+      t,
+      name: label,
+      id: target.id,
+      outcome,
+    }))
+  }
+
+  const toggleInstalledFavorite = (item: MarketInstalledPackage, matched?: MarketPlugin): void => {
+    if (favorites === undefined || favoritesState === null) return
+    const existing = findFavoriteForInstalled(favoritesState.index, item)
+    const candidate = buildFavoriteFromInstalled(item, { matched, starredAt: new Date().toISOString() })
+    if (candidate === null && existing === undefined) return
+    const label = (english ? (item.titleEn || matched?.titleEn) : (item.titleZh || matched?.titleZh)) || shortName(item.packageName)
+    const target = candidate ?? existing!
+    void favorites.toggle(target, index => findFavoriteForInstalled(index, item)).then(outcome => notifyFavoriteOutcome({
+      notifications,
+      favorites,
+      t,
+      name: label,
+      id: target.id,
+      outcome,
+    }))
+  }
+
+  const starInstalledBeforeUninstall = async (item: MarketInstalledPackage, matched?: MarketPlugin): Promise<void> => {
+    if (favorites === undefined) return
+    const candidate = buildFavoriteFromInstalled(item, { matched, starredAt: new Date().toISOString() })
+    if (candidate === null) return
+    const label = (english ? (item.titleEn || matched?.titleEn) : (item.titleZh || matched?.titleZh)) || shortName(item.packageName)
+    const result = await favorites.add([candidate])
+    notifyFavoriteOutcome({
+      notifications,
+      favorites,
+      t,
+      name: label,
+      id: candidate.id,
+      outcome: { ok: result.ok, starred: result.ok, ...(result.error !== undefined ? { error: result.error } : {}) },
+    })
+  }
+
+  const toggleOfficialFavorite = (bundle: HostBundleInfo): void => {
+    if (favorites === undefined || favoritesState === null) return
+    const existing = findFavoriteForPackageName(favoritesState.index, bundle.name)
+    const zhDisplay = officialBundleDisplay(bundle, false)
+    const enDisplay = officialBundleDisplay(bundle, true)
+    const candidate = buildFavoriteFromOfficial({
+      packageName: bundle.name,
+      titleZh: zhDisplay.title,
+      titleEn: enDisplay.title,
+      description: zhDisplay.description,
+      descriptionEn: enDisplay.description,
+      icon: zhDisplay.icon,
+      version: bundle.version,
+      installSpec: bundle.installTarget?.spec,
+    }, { starredAt: new Date().toISOString() })
+    if (candidate === null && existing === undefined) return
+    const label = english ? enDisplay.title : zhDisplay.title
+    const target = candidate ?? existing!
+    void favorites.toggle(target, index => findFavoriteForPackageName(index, bundle.name)).then(outcome => notifyFavoriteOutcome({
+      notifications,
+      favorites,
+      t,
+      name: label,
+      id: target.id,
+      outcome,
+    }))
+  }
+
+  const removeFavoriteEntry = (favorite: MarketFavoritePlugin): void => {
+    if (favorites === undefined) return
+    const label = (english ? favorite.snapshot.titleEn : favorite.snapshot.titleZh) || favorite.snapshot.name
+    void favorites.remove(favorite.id).then(outcome => notifyFavoriteOutcome({
+      notifications,
+      favorites,
+      t,
+      name: label,
+      id: favorite.id,
+      outcome: {
+        ok: outcome.ok,
+        starred: !outcome.ok,
+        ...(outcome.removed !== undefined ? { removed: outcome.removed } : {}),
+        ...(outcome.error !== undefined ? { error: outcome.error } : {}),
+      },
+    }))
+  }
+
+  const manageInstalledPackage = (packageName: string): void => {
+    setInstalledFilter('all')
+    setQuery(packageName)
+    setCategory(INSTALLED_FILTER)
+    scrollResultsToTop()
+  }
+
+  const manageOfficialBundle = (packageName: string): void => {
+    setOfficialFilter('all')
+    setQuery(packageName)
+    setCategory(OFFICIAL_EXPERIMENTAL_FILTER)
+    scrollResultsToTop()
+  }
+
   const hasFilters = query.trim() !== '' || activeCategories.length > 0 || compatFilterActive || npmFilterActive || lastMonthFilterActive
 
   return (
@@ -2150,12 +2400,18 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             onClick={() => switchToAll(false)}>
             {t('all')} {catalog !== null && <span>{catalog.items.length}</span>}
           </button>
+          {showFavoritesChip && (
+            <button type="button" className="dsh_market_scopeButton" aria-pressed={favoritesSelected}
+              onClick={() => setCategory(FAVORITES_FILTER)}>
+              {t('favorites.chip')} <span>{favoritesState?.favorites.length ?? 0}</span>
+            </button>
+          )}
           <button type="button" className="dsh_market_scopeButton" aria-pressed={installedSelected}
             onClick={() => setCategory(INSTALLED_FILTER)}>
             {t('installed.chip')} <span>{installed.count}</span>
           </button>
         </div>
-        {(enabled || installedSelected || officialSelected) && (
+        {(enabled || installedSelected || officialSelected || favoritesSelected) && (
           <div className="dsh_market_filterActions">
             <div className="dsh_market_pluginSearch">
               <input
@@ -2172,6 +2428,34 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 <span>{t('search')}</span>
               </span>
             </div>
+            {favoritesSelected && (
+              <>
+                <MarketSelector
+                  value={favoriteFilter}
+                  onChange={setFavoriteFilter}
+                  label={t('favorites.filter.aria')}
+                  className="dsh_market_sort"
+                  options={[
+                    { value: 'all', label: t('favorites.filter.all'), count: resolvedFavorites.length },
+                    { value: 'uninstalled', label: t('favorites.filter.uninstalled'), count: favoritesUninstalledCount },
+                    ...(dshVersion !== undefined
+                      ? [{ value: 'compatible' as const, label: t('favorites.filter.compatible'), count: favoritesCompatibleCount }]
+                      : []),
+                    { value: 'installed', label: t('favorites.filter.installed'), count: favoritesInstalledCount },
+                  ]}
+                />
+                <MarketSelector
+                  value={favoriteSort}
+                  onChange={setFavoriteSort}
+                  label={t('favorites.sort.aria')}
+                  className="dsh_market_sort"
+                  options={[
+                    { value: 'recent', label: t('favorites.sort.recent') },
+                    { value: 'name', label: t('favorites.sort.name') },
+                  ]}
+                />
+              </>
+            )}
             {installedSelected && (
               <MarketSelector
                 value={installedFilter}
@@ -2210,7 +2494,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                 {t('installed.batchUninstall')}
               </MarketButton>
             )}
-            {!installedSelected && !officialSelected && catalog !== null && (filterCategories.length > 0 || dshVersion !== undefined || showNpmOnlyFilter || showLastMonthFilter) && (
+            {!installedSelected && !officialSelected && !favoritesSelected && catalog !== null && (filterCategories.length > 0 || dshVersion !== undefined || showNpmOnlyFilter || showLastMonthFilter) && (
               <CatalogFilterPopover
                 t={t}
                 selectedCategories={activeCategories}
@@ -2264,6 +2548,8 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             english={english}
             dshVersion={snapshot.dshVersion}
             officialBundles={officialBundles}
+            favoritesIndex={favoritesState?.index}
+            onToggleFavoriteOfficial={favorites ? toggleOfficialFavorite : undefined}
             needle={needle}
             officialFilter={officialFilter}
             installDisabled={installBusy}
@@ -2273,6 +2559,34 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             onShowAllOfficial={() => { setOfficialFilter('all'); setQuery('') }}
           />
           )
+        : favoritesSelected && favoritesState !== null
+          ? (
+            <FavoritesCards
+              t={t}
+              english={english}
+              favoritesState={favoritesState}
+              resolved={resolvedFavorites}
+              shown={shownFavorites}
+              filter={favoriteFilter}
+              needle={needle}
+              catalog={catalog}
+              catalogEnabled={enabled}
+              installBusy={installBusy}
+              canDirectInstall={Boolean(directInstaller)}
+              onReload={() => { void favorites?.load(true) }}
+              onRemoveFavorite={removeFavoriteEntry}
+              onOpenDirectInstall={setDirectItem}
+              onInstallSpec={onInstallSpec}
+              onInstallOfficialBundle={onInstallOfficialBundle}
+              onManageInstalled={manageInstalledPackage}
+              onManageOfficial={showOfficialChip ? manageOfficialBundle : undefined}
+              onSharePlugin={onSharePlugin}
+              onSwitchToFeatured={catalog?.featured !== undefined ? switchToFeatured : undefined}
+              onSwitchToAll={() => switchToAll(false, true)}
+              onShowAllFavorites={() => { setFavoriteFilter('all'); setQuery('') }}
+              onClearFilters={clearFilters}
+            />
+            )
         : installedSelected
         ? (
           <InstalledCards
@@ -2289,6 +2603,9 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
             cards={cards}
             installBusy={installBusy}
             readiness={readiness}
+            favoritesIndex={favoritesState?.index}
+            onToggleFavoriteInstalled={favorites ? toggleInstalledFavorite : undefined}
+            onStarInstalled={favorites ? starInstalledBeforeUninstall : undefined}
             onReview={reviewInstalledPackage}
             onSharePlugin={onSharePlugin}
             onCheckUpdate={onCheckUpdate}
@@ -2427,7 +2744,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
               </>
               )}
 
-      {!installedSelected && !officialSelected && shown.length > 0 && (
+      {!installedSelected && !officialSelected && !favoritesSelected && shown.length > 0 && (
         <ul className="dsh_market_cards dsh_market_cardsUniform">
           {paged.items.map(({ item, reason }) => {
             const owned = ownedBy(ownedIndex, item)
@@ -2440,37 +2757,42 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
               : remainingCompat
             const canInstallMore = moreTargets && remainingCompat === undefined
             const description = english ? item.descriptionEn || item.description : item.description
+            const displayTitle = (english ? item.titleEn : item.titleZh) || item.name
+            const starred = favoritesState !== null && findFavoriteForCatalog(favoritesState.index, item) !== undefined
+            const showGitHubStars = reason === undefined && item.category !== FEATURED_CATEGORY && item.category !== SUBSCRIPTION_CATEGORY
             return (
               <li key={marketKey(item)} className="dsh_market_card dsh_market_catalogCard">
                 <div className="dsh_market_head">
                   <PluginLogo src={item.icon ?? owned?.icon} name={item.name} fullName={item.fullName} />
                   <div className="dsh_market_identity">
-                    <span className="dsh_market_name" title={(english ? item.titleEn : item.titleZh) || item.name}>{(english ? item.titleEn : item.titleZh) || item.name}</span>
+                    <span className="dsh_market_name" title={displayTitle}>{displayTitle}</span>
                     <span className="dsh_market_packageName" title={item.packageName || item.fullName}>{item.packageName || item.fullName}</span>
                   </div>
-                  {/* Says "you already have this" where the eye lands first,
-                      so the card's verb below is read as the upgrade it is.
-                      The version is shown only in a shape that cannot carry a
-                      line of its own into the layout. */}
-                  {owned !== undefined && (
-                    <span className="dsh_market_owned" title={owned.packageName}>
-                      {isSafeVersion(owned.version)
-                        ? t('installedHere', { version: owned.version })
-                        : t('installedHereUnknown')}
-                    </span>
-                  )}
-                  {/* The picks are ordered by the editor, not by stars, so
-                      their cards do not show a count that suggests a ranking;
-                      a card built from a pick's install block (found by a
-                      search in All) has no count to show at all. */}
-                  {reason === undefined && item.category !== FEATURED_CATEGORY && item.category !== SUBSCRIPTION_CATEGORY && (
-                    <span className="dsh_market_stars" title={`${String(item.stars)} ${t('stars')}`}>
-                      {`★ ${starCount(item.stars)}`}
-                    </span>
-                  )}
+                  <div className="dsh_market_headActions">
+                    {owned !== undefined && (
+                      <span className="dsh_market_owned" title={owned.packageName}>
+                        {isSafeVersion(owned.version)
+                          ? t('installedHere', { version: owned.version })
+                          : t('installedHereUnknown')}
+                      </span>
+                    )}
+                    {favorites !== undefined && (
+                      <CardFavoriteButton
+                        starred={starred}
+                        name={displayTitle}
+                        t={t}
+                        onClick={() => toggleCatalogFavorite(item, owned)}
+                      />
+                    )}
+                  </div>
                 </div>
                 <p className="dsh_market_meta">
                   <span className="dsh_market_categoryTag">{english ? item.categoryEn : item.categoryZh}</span>
+                  {showGitHubStars && (
+                    <span className="dsh_market_categoryTag dsh_market_metaStarTag" title={`${String(item.stars)} ${t('stars')}`}>
+                      {`★ ${starCount(item.stars)}`}
+                    </span>
+                  )}
                   <WeeklyDownloadsBadge downloads={item.npmWeeklyDownloads} mirror={item.npmWeeklyDownloadsMirror} t={t} />
                   {compatIssue !== undefined && (
                     <Tooltip label={formatPreInstallCompatText(compatIssue, t)} side="top" portal maxWidth={300}>
@@ -2524,7 +2846,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
         </ul>
       )}
 
-      {catalog !== null && !installedSelected && !officialSelected && (
+      {catalog !== null && !installedSelected && !officialSelected && !favoritesSelected && (
         <p className="dsh_market_note">
           {t('snapshot', { date: catalog.fetchedAt.slice(0, 10), scanned: String(catalog.scanned) })}
           {' · '}
@@ -2533,7 +2855,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
         </p>
       )}
       </div>
-      {!installedSelected && !officialSelected && shown.length > 0 && <nav className="dsh_market_pagination" aria-label={t('pagination.label')}>
+      {!installedSelected && !officialSelected && !favoritesSelected && shown.length > 0 && <nav className="dsh_market_pagination" aria-label={t('pagination.label')}>
         <span className="dsh_market_pageRange">{t('pagination.range', { start: String(paged.start), end: String(paged.end), total: String(paged.total) })}</span>
         <div className="dsh_market_pager">
           <Tooltip label={t('pagination.previous')} side="top" portal disabled={paged.current === 0}>
@@ -2617,7 +2939,7 @@ const MIN_BATCH_UPDATE_COUNT = 2
 
 export function MarketSection({
   useScope, updateSettings, retrySettings, loadCatalog, peekCatalog, getPluginReleaseNotes, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
-  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, officialConnectors, connectorAccounts, pluginUpdater, pluginDowngrader, batchUninstaller, skillInstaller, notifications, subscribeTaskFocus, reportShareCard, reportEcosystemClick, getShareNickname, mcp, close, t,
+  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, officialConnectors, connectorAccounts, pluginUpdater, pluginDowngrader, batchUninstaller, skillInstaller, favorites, notifications, subscribeTaskFocus, reportShareCard, reportEcosystemClick, getShareNickname, mcp, close, t,
 }: MarketSectionProps): ReactElement {
   const snapshot = useScope(value => value)
   // The slot props carry a translate function, not a locale tag; the
@@ -2715,9 +3037,36 @@ export function MarketSection({
   const updateState = useSyncExternalStore(pluginUpdater?.subscribe ?? (() => () => {}), pluginUpdater?.getSnapshot ?? (() => null))
   const batchUninstallState = useSyncExternalStore(batchUninstaller?.subscribe ?? (() => () => {}), batchUninstaller?.getSnapshot ?? (() => null))
   const skillInstallState = useSyncExternalStore(skillInstaller?.subscribe ?? (() => () => {}), skillInstaller?.getSnapshot ?? (() => null))
+  const favoritesState = useSyncExternalStore(favorites?.subscribe ?? NOOP_SUBSCRIBE, favorites?.getSnapshot ?? NULL_SNAPSHOT)
   const [installedRevision, setInstalledRevision] = useState(0)
   const [installedPackages, setInstalledPackages] = useState<readonly MarketInstalledPackage[]>([])
   const [ownedIndex, setOwnedIndex] = useState<ReadonlyMap<string, MarketInstalledPackage>>(() => new Map())
+  const installFavoriteSpec = useCallback((spec: string, title: string) => {
+    if (!directInstaller || isMutationBlocked('manual-install')) return
+    setOverlay({ kind: 'manual-install' })
+    void directInstaller.startManual(spec, {
+      saveExact: !spec.startsWith('link:'),
+      enabled: true,
+      title,
+    })
+  }, [directInstaller, isMutationBlocked])
+  const toggleDirectItemFavorite = useCallback((item: MarketPlugin) => {
+    if (!favorites || !favoritesState) return
+    const existing = findFavoriteForCatalog(favoritesState.index, item)
+    const owned = ownedBy(ownedIndex, item)
+    const candidate = buildFavoriteFromCatalog(item, { owned, starredAt: new Date().toISOString() })
+    if (candidate === null && existing === undefined) return
+    const label = (english ? item.titleEn : item.titleZh) || item.name
+    const target = candidate ?? existing!
+    void favorites.toggle(target, index => findFavoriteForCatalog(index, item)).then(outcome => notifyFavoriteOutcome({
+      notifications,
+      favorites,
+      t,
+      name: label,
+      id: target.id,
+      outcome,
+    }))
+  }, [favorites, favoritesState, ownedIndex, english, notifications, t])
   const refreshInstalled = useCallback(() => setInstalledRevision(value => value + 1), [])
   const handleManualInstalled = useCallback(() => {
     refreshInstalled()
@@ -3324,7 +3673,10 @@ export function MarketSection({
         </div>
       </div>
       <p className="dsh_market_subtitle">{t('intro.slogan')}</p>
-      {directInstaller && <DirectInstallPanel open={overlay.kind === 'direct-install'} item={directItem} installer={directInstaller} ownedIndex={ownedIndex} dshVersion={snapshot.dshVersion} t={t}
+      {directInstaller && <DirectInstallPanel open={overlay.kind === 'direct-install'} item={directItem} installer={directInstaller} ownedIndex={ownedIndex} dshVersion={snapshot.dshVersion}
+        starred={directItem !== null && favoritesState !== null && findFavoriteForCatalog(favoritesState.index, directItem) !== undefined}
+        onToggleFavorite={favorites ? toggleDirectItemFavorite : undefined}
+        t={t}
         onClose={closeInstallPanel}
         onBackground={() => {
           setOverlay(current => (current.kind === 'direct-install' ? { kind: 'none' } : current))
@@ -3364,6 +3716,9 @@ export function MarketSection({
           state={batchUninstallState}
           uninstaller={batchUninstaller}
           packages={installedPackages}
+          catalog={peekCatalog?.()?.catalog ?? null}
+          favorites={favorites}
+          notifications={notifications}
           busy={installBusy}
           t={t}
           onClose={() => setOverlay(current => (current.kind === 'batch-uninstall' ? { kind: 'none' } : current))}
@@ -3523,6 +3878,8 @@ export function MarketSection({
       >
         <PluginsPage
           setDirectItem={openDirectItem}
+          onInstallSpec={directInstaller ? installFavoriteSpec : undefined}
+          favorites={favorites}
           installedRevision={installedRevision}
           appliedUpdateRevision={appliedUpdateRevision}
           onCheckUpdate={checkUpdate}
