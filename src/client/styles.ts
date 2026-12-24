@@ -3522,6 +3522,33 @@ button.dsh_market_dangerButton { color: var(--dsw-alias-state-error-primary); }
   .dsh_market_bgTaskChipGroup[data-tone="running"] .dsh_market_bgTaskDot { animation: none; }
 }
 
+/* Official connector cards share the same geometry as installed plugin and MCP cards. */
+.dsh_market_card.dsh_market_connectorCard {
+  box-sizing: border-box;
+  gap: 10px;
+  padding: 16px;
+}
+.dsh_market_connectorCard > .dsh_market_head { align-items: center; gap: 10px; }
+.dsh_market_connectorCard .dsh_market_name { font-size: 14px; line-height: 20px; }
+.dsh_market_connectorCard > .dsh_market_desc { -webkit-line-clamp: 2; color: var(--dsw-alias-label-secondary); }
+.dsh_market_connectorCard > .dsh_market_head,
+.dsh_market_connectorCard > .dsh_market_skillBadges,
+.dsh_market_connectorCard > .dsh_market_desc,
+.dsh_market_connectorCard > .dsh_market_foot { flex: none; }
+.dsh_market_connectorCard > .dsh_market_skillBadges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dsh_market_connectorCard .dsh_market_cardError,
+.dsh_market_connectorCard .dsh_market_cardNotice {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
 /* Official connector account status box (full mode in ConnectorsView, compact mode in McpCard). */
 .dsh_market_accountBox {
   display: flex;
