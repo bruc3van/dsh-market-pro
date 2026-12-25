@@ -10,6 +10,7 @@ import type {
   PluginUpdateProgress, PluginUpdateResult, PluginVersionList, Registry,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import { createInstallRequestId } from './installRequestId.ts'
+import { PACKAGE_NAME } from '../shapes.ts'
 import { expectedNpmTarget } from '../installInfo.ts'
 import { pendingUpdateBuilds, blocksHotUpdates, selectionWasRestored, updateKeepingSelection, type SelectionRestore } from '../pluginUpdateRecovery.ts'
 import { isPrereleaseVersion, pickDefaultUpdateChoice, pickRegistryUpdateCandidate } from '../updateCandidate.ts'
@@ -209,15 +210,26 @@ async function gitUpdateChoices(
   isCurrent: () => boolean,
   fallbackRuntimeVersion?: string,
   includePrerelease = false,
+  refreshedUrls?: Map<string, Promise<unknown>>,
 ): Promise<{ choices: UpdateChoice[]; warnings: string[] }> {
   const warnings: string[] = []
   let fallback: UpdateChoice[] = []
   for (const source of sources) {
     let offset: number | null = 0
     let fetchedAt: number | undefined
+    const existingRefresh = refreshedUrls?.get(source.url)
+    if (existingRefresh !== undefined) {
+      await existingRefresh.catch(() => undefined)
+      if (!isCurrent()) return { choices: [], warnings: [] }
+    }
+    const shouldRefresh = refreshedUrls === undefined || existingRefresh === undefined
     while (offset !== null) {
-      const answer = await indexes.search(source.url, { text: packageName, sort: { kind: 'index' }, offset, limit: 100,
-        ...(fetchedAt === undefined ? { refresh: true } : { fetchedAt }) })
+      const searchPromise = indexes.search(source.url, { text: packageName, sort: { kind: 'index' }, offset, limit: 100,
+        ...(fetchedAt === undefined ? (shouldRefresh ? { refresh: true } : {}) : { fetchedAt }) })
+      if (fetchedAt === undefined && shouldRefresh && refreshedUrls !== undefined && !refreshedUrls.has(source.url)) {
+        refreshedUrls.set(source.url, searchPromise)
+      }
+      const answer = await searchPromise
       if (!isCurrent()) return { choices: [], warnings: [] }
       if (!answer.ok) { warnings.push(`${source.url}: ${answer.error.message}`); break }
       const page = answer.value
@@ -331,7 +343,10 @@ export function createPluginUpdater(
   let fullProbeSeq = 0
   let policySeq = 0
   let hasProbed = false
+  const PROBE_CONCURRENCY = 5
+  const PROBE_TTL_MS = 5 * 60 * 1_000
   const packageProbeSeq = new Map<string, number>()
+  const packageProbedAt = new Map<string, { readonly probedAt: number; readonly version: string; readonly allowPrerelease: boolean }>()
   let activeRequest: ActiveUpdateRequest = { kind: 'none' }
   const listeners = new Set<() => void>()
   const set = (patch: Partial<UpdateState>) => {
@@ -345,7 +360,7 @@ export function createPluginUpdater(
   const updater = {
     getSnapshot: () => state,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
-    async probe(packageNames?: readonly string[]) {
+    async probe(packageNames?: readonly string[], options?: { readonly useTtl?: boolean }) {
       const api = host()
       if (!api?.listVersions || !api.updateBundle) return
       hasProbed = true
@@ -366,6 +381,7 @@ export function createPluginUpdater(
         for (const name of Object.keys(detectedAvailable)) {
           if (!eligible.has(name)) {
             detectedAvailable = withAvailable(detectedAvailable, name, '')
+            packageProbedAt.delete(name)
             pruned = true
           }
         }
@@ -376,7 +392,23 @@ export function createPluginUpdater(
           }
         }
         if (pruned) set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
-        const targets = inventory.value.filter(item => item.installed && bundleUpdateKind(item) !== undefined && (wanted === undefined || wanted.has(item.name)))
+        const now = Date.now()
+        const rawTargets = inventory.value.filter((item) => {
+          if (!item.installed || bundleUpdateKind(item) === undefined) return false
+          if (wanted !== undefined && !wanted.has(item.name)) return false
+          if (!options?.useTtl) return true
+          const cached = packageProbedAt.get(item.name)
+          return cached === undefined
+            || cached.version !== (item.version ?? '')
+            || cached.allowPrerelease !== allowPrerelease
+            || now - cached.probedAt >= PROBE_TTL_MS
+        })
+        // Probe self package first so market self-update surfaces without waiting on slow third-party registries.
+        const targets = [
+          ...rawTargets.filter(item => item.name === PACKAGE_NAME),
+          ...rawTargets.filter(item => item.name !== PACKAGE_NAME),
+        ]
+        if (targets.length === 0) return
         const targetSeqs = new Map<string, number>()
         for (const bundle of targets) {
           const seq = (packageProbeSeq.get(bundle.name) ?? 0) + 1
@@ -384,18 +416,29 @@ export function createPluginUpdater(
           targetSeqs.set(bundle.name, seq)
         }
         const indexes = market()
-        let gitSources: readonly MarketIndexSummary[] | undefined
-        for (const bundle of targets) {
+        let gitSourcesPromise: Promise<{ readonly ok: boolean; readonly sources: readonly MarketIndexSummary[] }> | undefined
+        const gitRefreshedUrls = new Map<string, Promise<unknown>>()
+        const loadGitSources = (): Promise<{ readonly ok: boolean; readonly sources: readonly MarketIndexSummary[] }> => {
+          if (!indexes) return Promise.resolve({ ok: false, sources: [] })
+          if (gitSourcesPromise === undefined) {
+            gitSourcesPromise = indexes.listIndexes().then(
+              listed => (listed.ok ? { ok: true, sources: listed.value } : { ok: false, sources: [] }),
+              () => ({ ok: false, sources: [] }),
+            )
+          }
+          return gitSourcesPromise
+        }
+        const probeBundle = async (bundle: (typeof targets)[number]): Promise<void> => {
           if (!isFullAlive()) return
           const isBundleAlive = (): boolean => isFullAlive() && packageProbeSeq.get(bundle.name) === targetSeqs.get(bundle.name)
-          if (!isBundleAlive()) continue
-          if (state.ignored[bundle.name]?.mode === 'all') continue
+          if (!isBundleAlive()) return
+          if (state.ignored[bundle.name]?.mode === 'all') return
           const kind = bundleUpdateKind(bundle)
           if (kind === 'registry') {
             const answer = await api.listVersions(bundle.name, {})
-            if (!isFullAlive()) return
-            if (!isBundleAlive()) continue
-            if (!answer.ok) continue
+            if (!isFullAlive() || !isBundleAlive()) return
+            if (!answer.ok) return
+            packageProbedAt.set(bundle.name, { probedAt: Date.now(), version: bundle.version ?? '', allowPrerelease })
             if (answer.value.status === 'refused') {
               if (answer.value.problem === 'not-updatable' || answer.value.problem === 'not-found') {
                 const nextAvail = withAvailable(detectedAvailable, bundle.name, '')
@@ -406,7 +449,7 @@ export function createPluginUpdater(
                   set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
                 }
               }
-              continue
+              return
             }
             const candidate = pickRegistryUpdateCandidate(answer.value.versions, allowPrerelease)
             const nextVersion = candidate?.version ?? ''
@@ -426,21 +469,21 @@ export function createPluginUpdater(
               set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
             }
           } else if (kind === 'git' && indexes) {
-            if (gitSources === undefined) {
-              const listed = await indexes.listIndexes()
-              if (!isFullAlive()) return
-              gitSources = listed.ok ? listed.value : []
-            }
-            const { choices } = await gitUpdateChoices(
+            const gitSourcesResult = await loadGitSources()
+            if (!isFullAlive() || !isBundleAlive()) return
+            const { choices, warnings } = await gitUpdateChoices(
               indexes,
-              gitSources,
+              gitSourcesResult.sources,
               bundle.name,
               isBundleAlive,
               getDshVersion?.(),
               allowPrerelease,
+              gitRefreshedUrls,
             )
-            if (!isFullAlive()) return
-            if (!isBundleAlive()) continue
+            if (!isFullAlive() || !isBundleAlive()) return
+            if (gitSourcesResult.ok && warnings.length === 0) {
+              packageProbedAt.set(bundle.name, { probedAt: Date.now(), version: bundle.version ?? '', allowPrerelease })
+            }
             const nextVersion = defaultCandidate(choices, allowPrerelease)
             const chosen = nextVersion !== '' ? choices.find(choice => choice.version === nextVersion) : undefined
             const detail: AvailableUpdate | null = chosen ? {
@@ -460,6 +503,14 @@ export function createPluginUpdater(
             }
           }
         }
+        let cursor = 0
+        const workers = Math.min(PROBE_CONCURRENCY, targets.length)
+        await Promise.all(Array.from({ length: workers }, async () => {
+          while (cursor < targets.length && isFullAlive()) {
+            const bundle = targets[cursor++]!
+            await probeBundle(bundle)
+          }
+        }))
       } catch {
         // Silent background probe: errors surface only when the user opens the update dialog.
       }
@@ -757,6 +808,7 @@ export function createPluginUpdater(
     },
     clearPackageState(packageName: string) {
       packageProbeSeq.set(packageName, (packageProbeSeq.get(packageName) ?? 0) + 1)
+      packageProbedAt.delete(packageName)
       const nextDetectedAvailable = withAvailable(detectedAvailable, packageName, '')
       const nextDetectedDetails = withAvailableDetail(detectedDetails, packageName, null)
       const nextIgnored = withoutIgnoredUpdate(state.ignored, packageName)
@@ -779,6 +831,7 @@ export function createPluginUpdater(
     },
     syncPrereleasePolicy(allowPrerelease: boolean, options?: { readonly onlyIfProbed?: boolean }) {
       policySeq += 1
+      packageProbedAt.clear()
       const prunedNames: string[] = []
       if (!allowPrerelease) {
         let pruned = false

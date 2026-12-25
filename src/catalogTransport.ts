@@ -12,6 +12,12 @@ const inflateAsync = promisify(inflate)
 /** One attempt against one base; a chain of three costs at most three times this. */
 export const FETCH_TIMEOUT_MS = 20_000
 
+/** Maximum stall between consecutive chunks while streaming a response body. */
+export const STREAM_IDLE_TIMEOUT_MS = 15_000
+
+/** Hard ceiling for a single streaming body download on slow links. */
+export const STREAM_TOTAL_TIMEOUT_MS = 60_000
+
 /** Bound both the response stream and decompression. The compact v4 feed is ~11.6 MiB. */
 export const MAX_CATALOG_BYTES = 64 * 1024 * 1024
 
@@ -54,62 +60,74 @@ export async function fetchFollowing(
   acceptEncoding = 'gzip',
   options?: FetchFollowingOptions,
 ): Promise<Response> {
-  const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS)
-  const signal = abortSignal === undefined ? timeout : AbortSignal.any([timeout, abortSignal])
   const initial = new URL(url)
   if ((initial.protocol !== 'https:' && initial.protocol !== 'http:') || initial.username !== '' || initial.password !== '') {
     throw new Error(`catalog requested an unsupported URL (${initial.protocol})`)
   }
+  const headerController = new AbortController()
+  const headerTimer = setTimeout(() => {
+    headerController.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+  }, FETCH_TIMEOUT_MS)
+  headerTimer.unref?.()
+  const signal = abortSignal === undefined
+    ? headerController.signal
+    : AbortSignal.any([headerController.signal, abortSignal])
   const origin = initial.origin
   let current = initial.href
-  for (let hop = 0; ; hop += 1) {
-    const currentUrl = new URL(current)
-    const sameOrigin = currentUrl.origin === origin
-    const response = await fetch(current, {
-      signal,
-      redirect: 'manual',
-      // A cold catalog read is ~15–19 MB of JSON; asking for gzip turns that
-      // into ~4–6 MB over the wire. gzip specifically (not br): its magic
-      // number lets `readJson` decode the body even when the host fetch
-      // wrapper hands compressed bytes through with an unexpected header shape.
-      // Passing `'identity'` (used for `.tgz` downloads) skips redundant wire
-      // compression.
-      headers: etag !== '' && sameOrigin
-        ? { 'accept-encoding': acceptEncoding, 'if-none-match': etag }
-        : { 'accept-encoding': acceptEncoding },
-    })
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response
-    const location = response.headers.get('location')
-    if (location === null || location === '') {
+  try {
+    for (let hop = 0; ; hop += 1) {
+      const currentUrl = new URL(current)
+      const sameOrigin = currentUrl.origin === origin
+      const response = await fetch(current, {
+        signal,
+        redirect: 'manual',
+        // A cold catalog read is ~15–19 MB of JSON; asking for gzip turns that
+        // into ~4–6 MB over the wire. gzip specifically (not br): its magic
+        // number lets `readJson` decode the body even when the host fetch
+        // wrapper hands compressed bytes through with an unexpected header shape.
+        // Passing `'identity'` (used for `.tgz` downloads) skips redundant wire
+        // compression.
+        headers: etag !== '' && sameOrigin
+          ? { 'accept-encoding': acceptEncoding, 'if-none-match': etag }
+          : { 'accept-encoding': acceptEncoding },
+      })
+      if (![301, 302, 303, 307, 308].includes(response.status)) return response
+      const location = response.headers.get('location')
+      if (location === null || location === '') {
+        await response.body?.cancel().catch(() => undefined)
+        throw new Error(`catalog HTTP ${String(response.status)} without a location`)
+      }
+      if (hop + 1 > MAX_REDIRECTS) {
+        await response.body?.cancel().catch(() => undefined)
+        throw new Error('catalog redirected too many times')
+      }
+      let next: URL
+      try {
+        next = new URL(location, current)
+      } catch (error) {
+        await response.body?.cancel().catch(() => undefined)
+        throw error
+      }
+      if (
+        (next.protocol !== 'https:' && !(next.protocol === 'http:' && currentUrl.protocol === 'http:'))
+        || next.username !== ''
+        || next.password !== ''
+      ) {
+        await response.body?.cancel().catch(() => undefined)
+        throw new Error(`catalog redirected to an unsupported URL (${next.protocol})`)
+      }
+      if (options?.validateUrl !== undefined && !options.validateUrl(next, currentUrl)) {
+        await response.body?.cancel().catch(() => undefined)
+        throw new Error('catalog redirected to a disallowed host')
+      }
+      // Drain the redirect body so the connection can be reused.
       await response.body?.cancel().catch(() => undefined)
-      throw new Error(`catalog HTTP ${String(response.status)} without a location`)
+      current = next.href
     }
-    if (hop + 1 > MAX_REDIRECTS) {
-      await response.body?.cancel().catch(() => undefined)
-      throw new Error('catalog redirected too many times')
-    }
-    let next: URL
-    try {
-      next = new URL(location, current)
-    } catch (error) {
-      await response.body?.cancel().catch(() => undefined)
-      throw error
-    }
-    if (
-      (next.protocol !== 'https:' && !(next.protocol === 'http:' && currentUrl.protocol === 'http:'))
-      || next.username !== ''
-      || next.password !== ''
-    ) {
-      await response.body?.cancel().catch(() => undefined)
-      throw new Error(`catalog redirected to an unsupported URL (${next.protocol})`)
-    }
-    if (options?.validateUrl !== undefined && !options.validateUrl(next, currentUrl)) {
-      await response.body?.cancel().catch(() => undefined)
-      throw new Error('catalog redirected to a disallowed host')
-    }
-    // Drain the redirect body so the connection can be reused.
-    await response.body?.cancel().catch(() => undefined)
-    current = next.href
+  } finally {
+    // Release the header timeout once headers arrive so slow-but-steady body
+    // downloads are governed by the streaming idle/total timeouts instead.
+    clearTimeout(headerTimer)
   }
 }
 
@@ -119,10 +137,14 @@ export async function fetchFollowing(
  * catalog payloads, while preserving gzip magic-number detection when the host
  * fetch wrapper strips or alters `content-encoding`.
  */
-export async function readJson(response: Response, maxBytes = MAX_CATALOG_BYTES): Promise<unknown> {
+export async function readJson(response: Response, maxBytes = MAX_CATALOG_BYTES, signal?: AbortSignal): Promise<unknown> {
   const tooLarge = maxBytes === MAX_CATALOG_BYTES
     ? 'catalog exceeds the 64 MiB size limit'
     : `response exceeds the ${String(maxBytes)} byte size limit`
+  if (signal?.aborted) {
+    void response.body?.cancel().catch(() => undefined)
+    throw signal.reason ?? new DOMException('The operation was aborted', 'AbortError')
+  }
   if (Number(response.headers.get('content-length')) > maxBytes) {
     void response.body?.cancel().catch(() => undefined)
     throw new Error(tooLarge)
@@ -131,10 +153,33 @@ export async function readJson(response: Response, maxBytes = MAX_CATALOG_BYTES)
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let length = 0
+  let streamError: unknown = null
+  const onAbort = (): void => {
+    streamError = signal?.reason ?? new DOMException('The operation was aborted', 'AbortError')
+    void reader.cancel(streamError).catch(() => undefined)
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const totalTimer = setTimeout(() => {
+    streamError = new Error('catalog response body timed out')
+    void reader.cancel(streamError).catch(() => undefined)
+  }, STREAM_TOTAL_TIMEOUT_MS)
+  totalTimer.unref?.()
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  const resetIdleTimer = (): void => {
+    if (idleTimer !== undefined) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => {
+      streamError = new Error('catalog response stream stalled')
+      void reader.cancel(streamError).catch(() => undefined)
+    }, STREAM_IDLE_TIMEOUT_MS)
+    idleTimer.unref?.()
+  }
   try {
+    resetIdleTimer()
     for (;;) {
       const { done, value } = await reader.read()
+      if (streamError !== null) throw streamError
       if (done) break
+      resetIdleTimer()
       length += value.byteLength
       if (length > maxBytes) {
         void reader.cancel().catch(() => undefined)
@@ -142,7 +187,11 @@ export async function readJson(response: Response, maxBytes = MAX_CATALOG_BYTES)
       }
       chunks.push(value)
     }
+    if (streamError !== null) throw streamError
   } finally {
+    signal?.removeEventListener('abort', onAbort)
+    clearTimeout(totalTimer)
+    if (idleTimer !== undefined) clearTimeout(idleTimer)
     reader.releaseLock()
   }
   let bytes: Uint8Array = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, length)
@@ -316,7 +365,7 @@ export async function runMirrorRace<T>(options: MirrorRaceOptions<T>): Promise<T
           if (!verdict.accept) {
             sawRejected = true
             race = { ...race, active: race.active - 1 }
-            if (race.nextIndex < targets.length && race.active === 0) {
+            if (race.nextIndex < targets.length && (race.active === 0 || idx === race.nextIndex - 1)) {
               clearHedgeTimer()
               launchNext()
               return
@@ -336,7 +385,7 @@ export async function runMirrorRace<T>(options: MirrorRaceOptions<T>): Promise<T
             return
           }
           failures[idx] = `${baseLabel(target)}: ${errorText(error)}`
-          if (race.nextIndex < targets.length && race.active === 0) {
+          if (race.nextIndex < targets.length && (race.active === 0 || idx === race.nextIndex - 1)) {
             clearHedgeTimer()
             launchNext()
             return

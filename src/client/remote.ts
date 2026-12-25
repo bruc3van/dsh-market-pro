@@ -9,6 +9,8 @@ import { SAFE_MARKET_INVOCATIONS } from '../contract.ts'
 import type {
   DeleteInstalledSkillRequest,
   DeleteInstalledSkillResult,
+  FeaturedMcpCatalogResult,
+  FeaturedSkillsCatalogResult,
   InstallFeaturedSkillRequest,
   InstallFeaturedSkillResult,
   McpAdoptRequest,
@@ -30,6 +32,9 @@ import type {
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   SetInstalledEnabledUpdate,
+  ShareCardArtRequest,
+  ShareCardArtResult,
+  SyncCatalogRequest,
   TelemetryAck,
   TelemetryClientEvent,
   UninstallInstalledUpdate,
@@ -74,9 +79,17 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     listFavorites: () => Promise<RemoteResult<MarketFavoritesResult>>
     upsertFavorites: (request: UpsertFavoritesRequest) => Promise<RemoteResult<MarketFavoritesResult>>
     removeFavorite: (request: RemoveFavoriteRequest) => Promise<RemoteResult<MarketFavoritesResult>>
+    syncCatalog: (request: SyncCatalogRequest, signal?: AbortSignal) => Promise<RemoteResult<MarketCatalogResult>>
+    getShareCardArt: (request: ShareCardArtRequest) => Promise<RemoteResult<ShareCardArtResult>>
+    getFeaturedMcp: () => Promise<RemoteResult<FeaturedMcpCatalogResult>>
+    getFeaturedSkills: () => Promise<RemoteResult<FeaturedSkillsCatalogResult>>
   }
   interface TypertRemoteMap {
     'dshMarketPro/getCatalog': (force: boolean, signal?: AbortSignal) => Promise<RemoteResult<MarketCatalogResult>>
+    'dshMarketPro/syncCatalog': (request: SyncCatalogRequest, signal?: AbortSignal) => Promise<RemoteResult<MarketCatalogResult>>
+    'dshMarketPro/getShareCardArt': (request: ShareCardArtRequest) => Promise<RemoteResult<ShareCardArtResult>>
+    'dshMarketPro/getFeaturedMcp': () => Promise<RemoteResult<FeaturedMcpCatalogResult>>
+    'dshMarketPro/getFeaturedSkills': () => Promise<RemoteResult<FeaturedSkillsCatalogResult>>
     'dshMarketPro/getPluginReleaseNotes': (request: PluginReleaseNotesRequest, signal?: AbortSignal) => Promise<RemoteResult<PluginReleaseNotesResult>>
     'dshMarketPro/listSkills': (sessionId: string, signal?: AbortSignal) => Promise<RemoteResult<MarketSkillsResult>>
     'dshMarketPro/describe': () => Promise<RemoteResult<MarketEnvironment>>

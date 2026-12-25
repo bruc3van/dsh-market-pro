@@ -2,6 +2,7 @@
  * Read the full catalog and published subscription (or a legacy v2 feed).
  * Remote metadata is validated before entering the client wire contract.
  */
+import { createHash } from 'node:crypto'
 import { readCategoryTable, resolveCompleteCatalogLists } from './catalogHydration.ts'
 import {
   errorText,
@@ -583,7 +584,48 @@ export function deriveMarket(
 /** The catalog reader: memory first, then the network. */
 export interface CatalogSource {
   read: (force: boolean, signal?: AbortSignal) => Promise<{ catalog: MarketCatalog | null; stale: boolean; error: string }>
+  sync?: (
+    request: { readonly force: boolean; readonly knownSnapshotId?: string },
+    signal?: AbortSignal,
+  ) => Promise<{ catalog: MarketCatalog | null; stale: boolean; error: string; notModified?: boolean; refreshedAt?: string }>
   warmup: () => void
+}
+
+interface SnapshotFingerprintContext {
+  readonly dshVersion?: string
+  readonly sidecarEtag?: string
+  readonly sidecarHydrated?: boolean
+  readonly requiresRebuild?: boolean
+}
+
+function computeCatalogSnapshotId(catalog: MarketCatalog, ctx: SnapshotFingerprintContext = {}): string {
+  const first = catalog.items[0]?.fullName ?? ''
+  const last = catalog.items[catalog.items.length - 1]?.fullName ?? ''
+  const stamp = catalog.publishedAt || catalog.fetchedAt
+  let keywordCount = 0
+  for (const item of catalog.items) keywordCount += item.keywords?.length ?? 0
+  const hash = createHash('sha256')
+  hash.update([
+    catalog.feedVersion ?? '',
+    stamp,
+    String(catalog.scanned),
+    String(catalog.items.length),
+    String(catalog.featured?.count ?? 0),
+    first,
+    last,
+    catalog.ecosystem?.updatedAt ?? '',
+    String(keywordCount),
+    ctx.dshVersion ?? '',
+    ctx.sidecarHydrated ? '1' : '0',
+    ctx.requiresRebuild ? '1' : '0',
+    ctx.sidecarEtag ?? '',
+  ].join('\0'))
+  return hash.digest('hex').slice(0, 32)
+}
+
+function withSnapshotId(catalog: MarketCatalog, ctx: SnapshotFingerprintContext = {}, forceRecompute = false): MarketCatalog {
+  if (!forceRecompute && catalog.snapshotId) return catalog
+  return { ...catalog, snapshotId: computeCatalogSnapshotId(catalog, ctx) }
 }
 
 function freshnessStampOf(catalog: MarketCatalog): string {
@@ -761,7 +803,7 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
       throw new Error(`catalog HTTP ${String(response.status)}`)
     }
     if (base !== CN_MIRROR_CATALOG_BASE) onHeaders?.()
-    const body = await readJson(response)
+    const body = await readJson(response, MAX_CATALOG_BYTES, abortSignal)
     const manifest = body !== null && typeof body === 'object' ? body as PackageManifest : null
     if (manifest !== null && manifest.schema_version === undefined && typeof manifest.dist?.tarball === 'string') {
       const versionTag = npmmirrorVersionTag(manifest)
@@ -831,10 +873,20 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
     }
   }
 
+  const currentFingerprintContext = (): SnapshotFingerprintContext => ({
+    dshVersion: options.dshVersion,
+    sidecarEtag: sidecarSnapshot.status === 'loaded' ? sidecarSnapshot.etag : '',
+    sidecarHydrated: sidecarSnapshot.status === 'loaded',
+    requiresRebuild: snapshot.status === 'loaded' && snapshot.requiresRebuild === true,
+  })
+
   const commitOutcome = (outcome: AttemptOutcome): MarketCatalog => {
     if (outcome.kind === 'not-modified') {
       if (snapshot.status !== 'loaded') throw new Error('catalog HTTP 304')
-      const nextCatalog = { ...snapshot.catalog, refreshedAt: new Date().toISOString() }
+      const nextCatalog = withSnapshotId(
+        { ...snapshot.catalog, refreshedAt: new Date().toISOString() },
+        currentFingerprintContext(),
+      )
       snapshot = {
         status: 'loaded',
         catalog: nextCatalog,
@@ -852,9 +904,15 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
         activeBase: outcome.sidecar.activeBase,
       }
     }
+    const stampedCatalog = withSnapshotId(outcome.catalog, {
+      dshVersion: options.dshVersion,
+      sidecarEtag: outcome.sidecar?.etag ?? '',
+      sidecarHydrated: outcome.sidecar !== undefined,
+      requiresRebuild: false,
+    }, true)
     snapshot = {
       status: 'loaded',
-      catalog: outcome.catalog,
+      catalog: stampedCatalog,
       marketEtag: outcome.marketEtag,
       activeBase: outcome.activeBase,
     }
@@ -891,7 +949,7 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
       throw new SidecarHttpError(response.status)
     }
     onHeaders?.()
-    const body = await readJson(response)
+    const body = await readJson(response, MAX_CATALOG_BYTES, abortSignal)
     const meta = parseSelectionMeta(body)
     if (meta === undefined) throw new Error('sidecar payload is empty or invalid')
     if (isSidecarVersionSkewed(catalogEnvelope, meta)) throw new Error('sidecar version skewed')
@@ -1069,28 +1127,37 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
     void startRefresh()
   }
 
+  const readCatalog = async (force: boolean, signal?: AbortSignal) => {
+    // A caller that arrives already aborted must not start the network
+    // read its answer would have needed.
+    if (signal?.aborted) throw signal.reason ?? new Error('This operation was aborted')
+    if (snapshot.status === 'empty' && options.cache?.ready !== undefined) await waitForCache(signal)
+    seedFromCache()
+    if (signal?.aborted) throw signal.reason ?? new Error('This operation was aborted')
+    if (!force && snapshot.status === 'loaded') {
+      if (!fresh()) maybeRevalidateInBackground()
+      return { catalog: snapshot.catalog, stale: snapshot.requiresRebuild === true, error: '' }
+    }
+    return await raceWithSignal(startRefresh(), signal)
+  }
+
   return {
-    read: async (force, signal) => {
-      // A caller that arrives already aborted must not start the network
-      // read its answer would have needed.
-      if (signal?.aborted) throw signal.reason ?? new Error('This operation was aborted')
-      if (snapshot.status === 'empty' && options.cache?.ready !== undefined) await waitForCache(signal)
-      seedFromCache()
-      if (signal?.aborted) throw signal.reason ?? new Error('This operation was aborted')
-      if (!force && snapshot.status === 'loaded') {
-        if (!fresh()) maybeRevalidateInBackground()
-        return { catalog: snapshot.catalog, stale: snapshot.requiresRebuild === true, error: '' }
+    read: readCatalog,
+    sync: async (request, signal) => {
+      const result = await readCatalog(request.force, signal)
+      if (result.catalog === null) return result
+      const ctx = currentFingerprintContext()
+      const stamped = withSnapshotId(result.catalog, ctx, ctx.requiresRebuild === true)
+      if (request.knownSnapshotId && stamped.snapshotId === request.knownSnapshotId) {
+        return {
+          catalog: null,
+          notModified: true,
+          refreshedAt: stamped.refreshedAt,
+          stale: result.stale,
+          error: result.error,
+        }
       }
-      // One network read at a time: the tab can be reopened while the first
-      // is still running, and two downloads answer the same question. The
-      // shared request is bound to the per-attempt fetch timeout only —
-      // caller lifetimes never abort it, because the abort of one caller must
-      // not hand every other caller a dead answer. A caller that aborts stops
-      // waiting for its own copy of the result; the read itself finishes and
-      // serves whoever is still listening. `force` against an already running
-      // read merges into it (that read IS the fresh download force asked
-      // for), so no force gesture is dropped or duplicated.
-      return await raceWithSignal(startRefresh(), signal)
+      return stamped === result.catalog ? result : { ...result, catalog: stamped }
     },
     warmup: () => {
       if (options.disposeSignal?.aborted) return

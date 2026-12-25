@@ -22,6 +22,8 @@ import type { IConversation } from '@deepseek-ai/dsh-client-ui-conversation/clie
 import type {
   DeleteInstalledSkillRequest,
   DeleteInstalledSkillResult,
+  FeaturedMcpCatalogResult,
+  FeaturedSkillsCatalogResult,
   InstallFeaturedSkillRequest,
   InstallFeaturedSkillResult,
   McpAdoptResult,
@@ -42,11 +44,16 @@ import type {
   RemoveFavoriteRequest,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
+  ShareCardArtRequest,
+  ShareCardArtResult,
+  SyncCatalogRequest,
   TelemetryClientEvent,
   TelemetryLocale,
   UpsertFavoritesRequest,
 } from '../contract.ts'
-import { FEATURED_MCP_SERVERS, mcpIdentityKey } from '../mcpFeatured.ts'
+import { mcpIdentityKey } from '../mcpFeaturedLogic.ts'
+import { getFeaturedMcpSnapshot, restartPendingFeaturedCatalogs, retryErroredFeaturedCatalogs, setFeaturedMcpLoader, setFeaturedSkillsLoader } from './featuredCatalog.ts'
+import { setShareCardArtLoader } from './shareCardRenderer.ts'
 import { isInstallSpec } from '../installInfo.ts'
 import { PACKAGE_NAME } from '../shapes.ts'
 import { classifyInstallError, extractInstallErrorDetail } from '../telemetryError.ts'
@@ -54,7 +61,7 @@ import { createBatchUninstaller } from './batchUninstall.ts'
 import { createClientCatalogCache } from './catalogCache.ts'
 import { createFavoritesController } from './favoritesController.ts'
 import { createDirectInstaller, type InstallHost } from './directInstall.ts'
-import { getPluginManager } from './pluginManager.ts'
+import { getPluginManager, invalidatePluginManagerCache } from './pluginManager.ts'
 import { createOfficialBundlesController } from './officialBundles.ts'
 import { createConnectorAccountsController, pickConnectorText, type ConnectorAccountsHost } from './connectorAccounts.ts'
 import { createOfficialConnectorsController } from './officialConnectors.ts'
@@ -147,6 +154,10 @@ function createMarketStore<T>(initial: T): {
 /** The mounted dshMarketPro namespace service's callable face. */
 interface SafeMarketFace {
   getCatalog(force: boolean, signal?: AbortSignal): Promise<{ ok: true; value: MarketCatalogResult } | { ok: false; error: { code: string; message: string } }>
+  syncCatalog?(request: SyncCatalogRequest, signal?: AbortSignal): Promise<{ ok: true; value: MarketCatalogResult } | { ok: false; error: { code: string; message: string } }>
+  getShareCardArt?(request: ShareCardArtRequest): Promise<{ ok: true; value: ShareCardArtResult } | { ok: false; error: { code: string; message: string } }>
+  getFeaturedMcp?(): Promise<{ ok: true; value: FeaturedMcpCatalogResult } | { ok: false; error: { code: string; message: string } }>
+  getFeaturedSkills?(): Promise<{ ok: true; value: FeaturedSkillsCatalogResult } | { ok: false; error: { code: string; message: string } }>
   getPluginReleaseNotes?(request: PluginReleaseNotesRequest, signal: AbortSignal): Promise<{ ok: true; value: PluginReleaseNotesResult } | { ok: false; error: { code: string; message: string } }>
   listSkills(sessionId: string, signal?: AbortSignal): Promise<{ ok: true; value: MarketSkillsResult } | { ok: false; error: { code: string; message: string } }>
   describe(): Promise<{ ok: true; value: MarketEnvironment } | { ok: false; error: { code: string; message: string } }>
@@ -156,7 +167,7 @@ interface SafeMarketFace {
   setInstalledEnabled(update: { packageName: string; enabled: boolean }): Promise<{ ok: true; value: MarketInstalledResult } | { ok: false; error: { code: string; message: string } }>
   uninstallInstalled(update: { packageName: string }): Promise<{ ok: true; value: MarketInstalledResult } | { ok: false; error: { code: string; message: string } }>
   inspectMcp(sessionId: string | null): Promise<{ ok: true; value: McpHostContext } | { ok: false; error: { code: string; message: string } }>
-  probeMcp(name: string): Promise<{ ok: true; value: McpProbeResult } | { ok: false; error: { code: string; message: string } }>
+  probeMcp(name: string, signal?: AbortSignal): Promise<{ ok: true; value: McpProbeResult } | { ok: false; error: { code: string; message: string } }>
   adoptMcp(request: { loaderId: string }): Promise<{ ok: true; value: McpAdoptResult } | { ok: false; error: { code: string; message: string } }>
   installFeaturedSkill?(request: InstallFeaturedSkillRequest, signal?: AbortSignal): Promise<{ ok: true; value: InstallFeaturedSkillResult } | { ok: false; error: { code: string; message: string } }>
   deleteInstalledSkill?(request: DeleteInstalledSkillRequest): Promise<{ ok: true; value: DeleteInstalledSkillResult } | { ok: false; error: { code: string; message: string } }>
@@ -199,10 +210,6 @@ function detectClientLocale(resolveLang?: () => string): TelemetryLocale {
   }
   return 'other'
 }
-
-const FEATURED_MCP_BY_IDENTITY = new Map(
-  FEATURED_MCP_SERVERS.map(server => [mcpIdentityKey(server), server.id] as const),
-)
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => { setTimeout(resolve, ms) })
@@ -275,13 +282,45 @@ export function apply(ctx: ClientContext): void {
   let syncUpdaterChannel: ((enabled: boolean, options?: { readonly onlyIfProbed?: boolean }) => void) | undefined
   let refreshOfficialConnectors: (() => void) | undefined
 
-  const fetchCatalog = async (force: boolean): Promise<MarketCatalogResult> => {
+  const fetchCatalog = async (
+    force: boolean,
+    options?: { readonly signal?: AbortSignal; readonly knownSnapshotId?: string },
+  ): Promise<MarketCatalogResult> => {
     const remote = market
     if (remote === undefined) throw new Error('the dshMarketPro Remote is not mounted')
-    const result = await remote.getCatalog(force)
+    const result = typeof remote.syncCatalog === 'function'
+      ? await remote.syncCatalog(
+          { force, ...(options?.knownSnapshotId ? { knownSnapshotId: options.knownSnapshotId } : {}) },
+          options?.signal,
+        )
+      : await remote.getCatalog(force, options?.signal)
     if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
     return result.value
   }
+  setShareCardArtLoader(async (theme) => {
+    const remote = market
+    if (remote === undefined || typeof remote.getShareCardArt !== 'function') return ''
+    const result = await remote.getShareCardArt({ theme })
+    return result.ok ? result.value.dataUrl : ''
+  })
+  setFeaturedMcpLoader(async () => {
+    const remote = market
+    if (remote === undefined || typeof remote.getFeaturedMcp !== 'function') {
+      throw new Error('the dshMarketPro Remote is not mounted')
+    }
+    const result = await remote.getFeaturedMcp()
+    if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+    return result.value.items
+  })
+  setFeaturedSkillsLoader(async () => {
+    const remote = market
+    if (remote === undefined || typeof remote.getFeaturedSkills !== 'function') {
+      throw new Error('the dshMarketPro Remote is not mounted')
+    }
+    const result = await remote.getFeaturedSkills()
+    if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
+    return result.value
+  })
   const catalogCache = createClientCatalogCache(fetchCatalog)
   const loadCatalog = (force: boolean): Promise<MarketCatalogResult> => catalogCache.load(force)
   const peekCatalog = (): MarketCatalogResult | null => catalogCache.peek()
@@ -424,6 +463,7 @@ export function apply(ctx: ClientContext): void {
     if (mounted === undefined) {
       throw new Error('dsh-market-pro: the dshMarketPro Remote namespace did not mount')
     }
+    retryErroredFeaturedCatalogs()
     await Promise.all([loadSettings(), loadEnvironment(), favorites.load(true)])
     if (market === mounted) sendClientHello()
     return () => {
@@ -439,37 +479,67 @@ export function apply(ctx: ClientContext): void {
   // Reconnect may have rebuilt the host: the durable switch and the
   // deployment facts are re-read rather than assumed to have survived.
   ctx.on('connection/reset', () => {
+    invalidatePluginManagerCache(ctx)
     directoryBrowser.reset()
     catalogCache.invalidate()
     favorites.reset()
+    restartPendingFeaturedCatalogs()
     void Promise.all([loadSettings(), loadEnvironment(), favorites.load(true)]).then(() => {
       sendClientHello()
     })
   })
 
-  // Invalidate both entry points when installed providers change.
+  // Invalidate both entry points when installed providers change, coalescing bursts.
   const skillRevision = createMarketStore(0)
-  const refreshSkills = () => skillRevision.set(skillRevision.getSnapshot() + 1)
-  ctx.effect(() => ctx.remote.$on('plugin-manager/changed', refreshSkills), 'dsh-market-pro: skill providers changed')
+  const FOCUS_REFRESH_COOLDOWN_MS = 15_000
+  const CHANGED_DEBOUNCE_MS = 150
+  let lastFocusRefreshAt = 0
+  let skillRefreshTimer: ReturnType<typeof setTimeout> | undefined
+  const refreshSkills = () => {
+    clearTimeout(skillRefreshTimer)
+    skillRefreshTimer = setTimeout(() => {
+      skillRefreshTimer = undefined
+      skillRevision.set(skillRevision.getSnapshot() + 1)
+    }, CHANGED_DEBOUNCE_MS)
+  }
+  const refreshSkillsOnFocus = () => {
+    const now = Date.now()
+    if (now - lastFocusRefreshAt < FOCUS_REFRESH_COOLDOWN_MS) return
+    lastFocusRefreshAt = now
+    skillRevision.set(skillRevision.getSnapshot() + 1)
+  }
   ctx.effect(() => {
-    window.addEventListener('focus', refreshSkills)
-    return () => window.removeEventListener('focus', refreshSkills)
+    const off = ctx.remote.$on('plugin-manager/changed', () => {
+      invalidatePluginManagerCache(ctx)
+      refreshSkills()
+    })
+    return () => {
+      clearTimeout(skillRefreshTimer)
+      off()
+    }
+  }, 'dsh-market-pro: skill providers changed')
+  ctx.effect(() => {
+    window.addEventListener('focus', refreshSkillsOnFocus)
+    return () => window.removeEventListener('focus', refreshSkillsOnFocus)
   }, 'dsh-market-pro: refresh skills on focus')
 
   const skillsFor = (sessionId?: NonNullable<ReturnType<typeof currentSessionOf>>) => {
     const selection = () => marketSessionOf(sessions.list.getSnapshot(), sessionId)
     return {
-      listSkills: async (): Promise<MarketSkillsResult> => {
+      listSkills: async (signal?: AbortSignal): Promise<MarketSkillsResult> => {
         const { phase, id } = selection()
         if (phase !== 'ready') return { skills: [], complete: true, error: SESSIONS_PENDING }
         if (id === undefined) return { skills: [], complete: true, error: NO_SESSION }
         if (market === undefined) throw new Error('the dshMarketPro Remote is not mounted')
-        const result = await market.listSkills(id)
+        const result = await market.listSkills(id, signal)
         if (!result.ok) throw new Error(result.error.code + ': ' + result.error.message)
         return result.value
       },
       skillsSession: {
-        getSnapshot: () => JSON.stringify([selection(), skillRevision.getSnapshot()]),
+        getSnapshot: () => {
+          const sel = selection()
+          return `${sel.phase}|${sel.id ?? ''}|${String(skillRevision.getSnapshot())}`
+        },
         subscribe: (listener: () => void) => {
           const disposeList = sessions.list.subscribe(listener)
           const disposeRevision = skillRevision.subscribe(listener)
@@ -489,9 +559,25 @@ export function apply(ctx: ClientContext): void {
   }
 
   const subscribeInstalledChanges = (listener: () => void): (() => void) => {
-    const offChanged = ctx.remote.$on('plugin-manager/changed', listener)
-    const offReset = ctx.on('connection/reset', listener)
-    return () => { offChanged(); offReset() }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const schedule = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        listener()
+      }, CHANGED_DEBOUNCE_MS)
+    }
+    const offChanged = ctx.remote.$on('plugin-manager/changed', schedule)
+    const offReset = ctx.on('connection/reset', () => {
+      clearTimeout(timer)
+      timer = undefined
+      listener()
+    })
+    return () => {
+      clearTimeout(timer)
+      offChanged()
+      offReset()
+    }
   }
 
   const setInstalledEnabled = async (packageName: string, enabled: boolean): Promise<MarketInstalledResult> => {
@@ -1274,9 +1360,9 @@ export function apply(ctx: ClientContext): void {
       if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`)
       return result.value
     },
-    probe: async name => {
+    probe: async (name, signal) => {
       if (market === undefined) throw new Error('the dshMarketPro Remote is not mounted')
-      return await market.probeMcp(name)
+      return await market.probeMcp(name, signal)
     },
     adopt: async (loaderId) => {
       const remote = market
@@ -1350,7 +1436,7 @@ export function apply(ctx: ClientContext): void {
         command: draft.command,
         args: draft.args,
       })
-      const featuredId = identity !== '' ? FEATURED_MCP_BY_IDENTITY.get(identity) : undefined
+      const featuredId = identity !== '' ? getFeaturedMcpSnapshot().idByIdentity.get(identity) : undefined
       if (featuredId === undefined) return
       const hints = {
         stage,

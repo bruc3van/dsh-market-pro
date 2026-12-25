@@ -135,12 +135,14 @@ export function useSearchDock(page: string) {
     const element = root.current
     if (!element) return
     let dockState: SearchDockState = INITIAL_SEARCH_DOCK_STATE
-    // Centre the docked box on the tab labels. Measured for the bar being
-    // docked, at the moment it docks: a page's bar can mount long after the
-    // last resize (the Skills search waits for its list), and a position
-    // computed only on resize would leave that bar where it stood.
+    let cachedBar: HTMLElement | null = null
+    const resolveBar = () => {
+      if (cachedBar !== null && cachedBar.isConnected) return cachedBar
+      cachedBar = bar() ?? null
+      return cachedBar
+    }
     const place = () => {
-      const control = bar()
+      const control = resolveBar()
       const tab = element.querySelector<HTMLElement>('.dsh_market_tabs [role="tab"]')
       if (!control || !tab) return
       const tabRect = tab.getBoundingClientRect()
@@ -152,16 +154,18 @@ export function useSearchDock(page: string) {
       const modeChanged = next.mode !== dockState.mode
       dockState = next
       if (!modeChanged) return
-      before.current = bar()?.getBoundingClientRect() ?? null
+      before.current = resolveBar()?.getBoundingClientRect() ?? null
       if (next.mode === 'compact') place()
       setCompact(next.mode === 'compact')
     }
     const geometry = () => {
-      if (dockState.mode === 'compact') place()
+      cachedBar = null
+      const control = resolveBar()
+      if (control !== null && dockState.mode === 'compact') place()
       dispatch({
         type: 'resize',
         rootWidth: element.clientWidth,
-        focusInside: Boolean(bar()?.contains(document.activeElement)),
+        focusInside: Boolean(control?.contains(document.activeElement)),
       })
     }
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(geometry) : null
@@ -169,19 +173,41 @@ export function useSearchDock(page: string) {
     const tabs = element.querySelector('.dsh_market_tabs')
     if (tabs) observer?.observe(tabs)
     geometry()
-    const scroll = (event: Event) => {
-      const list = event.target
-      if (!(list instanceof HTMLElement) || !list.matches('.dsh_market_results') || !bar()) return
+    let pendingList: HTMLElement | null = null
+    let scrollRaf: number | null = null
+    const flushScroll = () => {
+      scrollRaf = null
+      const list = pendingList
+      pendingList = null
+      if (!list) return
+      const control = resolveBar()
+      if (!control) return
       dispatch({
         type: 'scroll',
         scrollTop: list.scrollTop,
         clientHeight: list.clientHeight,
         rootWidth: element.clientWidth,
-        focusInside: Boolean(bar()?.contains(document.activeElement)),
+        focusInside: Boolean(control.contains(document.activeElement)),
       })
     }
-    element.addEventListener('scroll', scroll, true)
-    return () => { observer?.disconnect(); element.removeEventListener('scroll', scroll, true) }
+    const scroll = (event: Event) => {
+      const list = event.target
+      if (!(list instanceof HTMLElement) || !list.matches('.dsh_market_results')) return
+      if (!resolveBar()) return
+      pendingList = list
+      if (scrollRaf !== null) return
+      if (typeof requestAnimationFrame === 'function') {
+        scrollRaf = requestAnimationFrame(flushScroll)
+      } else {
+        flushScroll()
+      }
+    }
+    element.addEventListener('scroll', scroll, { capture: true, passive: true })
+    return () => {
+      if (scrollRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(scrollRaf)
+      observer?.disconnect()
+      element.removeEventListener('scroll', scroll, { capture: true })
+    }
   }, [page])
   useLayoutEffect(() => {
     const element = root.current
@@ -193,12 +219,10 @@ export function useSearchDock(page: string) {
     let observedTabStrip: HTMLElement | null = null
     let observedControls: HTMLElement | null = null
     let observer: ResizeObserver | null = null
-    const measureNarrow = () => {
-      const rootRect = element.getBoundingClientRect()
+    let narrowRaf: number | null = null
+    const refreshNodes = () => {
       const tabStrip = element.querySelector<HTMLElement>('.dsh_market_tabStrip')
-      const tabStripRect = tabStrip?.getBoundingClientRect()
       const controls = element.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden]) .dsh_market_controls')
-      const controlsRect = controls?.getBoundingClientRect()
       if (observer) {
         if (tabStrip !== observedTabStrip) {
           if (observedTabStrip) observer.unobserve(observedTabStrip)
@@ -210,9 +234,31 @@ export function useSearchDock(page: string) {
           if (controls) observer.observe(controls)
           observedControls = controls
         }
+      } else {
+        observedTabStrip = tabStrip
+        observedControls = controls
       }
+    }
+    const measureNarrow = () => {
+      const rootWidth = element.clientWidth
+      if (inPluginTab || rootWidth <= 0 || rootWidth > NARROW_SCROLL_MAX_WIDTH) {
+        setNarrowState(previous => (
+          previous.unifiedScroll === INITIAL_NARROW_SCROLL_STATE.unifiedScroll
+          && previous.tabsStuck === INITIAL_NARROW_SCROLL_STATE.tabsStuck
+          && previous.controlsHidden === INITIAL_NARROW_SCROLL_STATE.controlsHidden
+            ? previous
+            : INITIAL_NARROW_SCROLL_STATE
+        ))
+        return
+      }
+      if (!observedTabStrip?.isConnected || !observedControls?.isConnected) {
+        refreshNodes()
+      }
+      const rootRect = element.getBoundingClientRect()
+      const tabStripRect = observedTabStrip?.getBoundingClientRect()
+      const controlsRect = observedControls?.getBoundingClientRect()
       const next = resolveNarrowScrollState({
-        rootWidth: element.clientWidth,
+        rootWidth,
         inPluginTab,
         scrollTop: element.scrollTop,
         rootTop: rootRect.top,
@@ -228,13 +274,30 @@ export function useSearchDock(page: string) {
           : next
       ))
     }
-    observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measureNarrow) : null
+    const scheduleMeasure = () => {
+      if (narrowRaf !== null) return
+      if (typeof requestAnimationFrame === 'function') {
+        narrowRaf = requestAnimationFrame(() => {
+          narrowRaf = null
+          measureNarrow()
+        })
+      } else {
+        measureNarrow()
+      }
+    }
+    const onResize = () => {
+      refreshNodes()
+      scheduleMeasure()
+    }
+    observer = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
     observer?.observe(element)
+    refreshNodes()
     measureNarrow()
-    element.addEventListener('scroll', measureNarrow, { passive: true })
+    element.addEventListener('scroll', scheduleMeasure, { passive: true })
     return () => {
+      if (narrowRaf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(narrowRaf)
       observer?.disconnect()
-      element.removeEventListener('scroll', measureNarrow)
+      element.removeEventListener('scroll', scheduleMeasure)
     }
   }, [page])
   useLayoutEffect(() => {
@@ -244,10 +307,18 @@ export function useSearchDock(page: string) {
     const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
     if (!control || !old || reducedMotion || typeof control.animate !== 'function') return
     const next = control.getBoundingClientRect()
-    const animation = control.animate([
-      { transform: `translate(${old.left - next.left}px, ${old.top - next.top}px)`, width: `${old.width}px` },
-      { transform: 'translate(0, 0)', width: `${next.width}px` },
-    ], { duration: 180, easing: 'ease-out' })
+    const dx = old.left - next.left
+    const dy = old.top - next.top
+    const keyframes: Keyframe[] = old.width < next.width
+      ? [
+          { transform: `translate3d(${dx}px, ${dy}px, 0)`, clipPath: `inset(0 ${Math.round(next.width - old.width)}px 0 0 round 10px)` },
+          { transform: 'translate3d(0, 0, 0)', clipPath: 'inset(0 0 0 0 round 10px)' },
+        ]
+      : [
+          { transform: `translate3d(${dx}px, ${dy}px, 0)`, opacity: 0.85 },
+          { transform: 'translate3d(0, 0, 0)', opacity: 1 },
+        ]
+    const animation = control.animate(keyframes, { duration: 200, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' })
     return () => animation.cancel()
   }, [compact])
   return { root, compact, ...narrowState }

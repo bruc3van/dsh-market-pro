@@ -62,23 +62,65 @@ export function BackToTop({ root, page, label, unifiedScroll = false }: {
     const hostBody = element.closest('.dsh_market_pluginTab') !== null
       ? element.closest<HTMLElement>('[data-plugin-body]')
       : null
+    let observedScroller: HTMLElement | null = null
+    let rafId: number | null = null
+    let resize: ResizeObserver | null = null
+    const syncObservedScroller = (next: HTMLElement | null) => {
+      if (next === observedScroller) return
+      if (resize !== null) {
+        if (observedScroller !== null && observedScroller !== element) {
+          resize.unobserve(observedScroller)
+        }
+        if (next !== null && next !== element) {
+          resize.observe(next)
+        }
+      }
+      observedScroller = next
+    }
     const update = () => {
+      if (element.closest('[hidden]') !== null) {
+        setVisible(false)
+        return
+      }
       const scroller = resolveBackToTopScroller(element)
+      syncObservedScroller(scroller)
       setVisible(Boolean(scroller && scroller.scrollTop > Math.max(240, scroller.clientHeight * .5)))
     }
+    const scheduleUpdate = () => {
+      if (rafId !== null) return
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = null
+          update()
+        })
+      } else {
+        update()
+      }
+    }
+    const onResize = () => {
+      scheduleUpdate()
+    }
+    resize = typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null
+    resize?.observe(element)
     update()
     const scrollTarget: HTMLElement = hostBody ?? element
     const capture = hostBody === null
-    scrollTarget.addEventListener('scroll', update, capture)
-    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
-    resize?.observe(element)
-    const scroller = hostBody ?? resolveBackToTopScroller(element)
-    if (scroller && scroller !== element) resize?.observe(scroller)
-    return () => { scrollTarget.removeEventListener('scroll', update, capture); resize?.disconnect() }
+    scrollTarget.addEventListener('scroll', scheduleUpdate, { capture, passive: true })
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+      scrollTarget.removeEventListener('scroll', scheduleUpdate, { capture })
+      resize?.disconnect()
+    }
   }, [root, page, unifiedScroll])
-  if (!visible) return null
-  return <Tooltip label={label} side="top" portal><button type="button" className="dsh_market_backToTop" aria-label={label}
+  return <Tooltip label={label} side="top" portal disabled={!visible}><button
+    type="button"
+    className="dsh_market_backToTop"
+    data-visible={visible ? 'true' : 'false'}
+    aria-label={label}
+    aria-hidden={!visible || undefined}
+    tabIndex={visible ? 0 : -1}
     onClick={() => {
+      if (!visible) return
       const element = root.current
       const scroller = resolveBackToTopScroller(element)
       if (!element || !scroller) return

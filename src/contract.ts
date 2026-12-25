@@ -14,6 +14,8 @@ import { z } from 'zod'
 import { boundDshEngineRange, isDshVersionRequirementKey } from './compatibility.ts'
 import { isInstallSpec, MAX_REPO_DIRECTORY_LENGTH, normalizeRepoDirectory, type InstallInfo } from './installInfo.ts'
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
+import { FEATURED_MCP_CATEGORIES, type FeaturedMcpServer } from './mcpFeaturedLogic.ts'
+import { FEATURED_SKILL_CATEGORIES, type FeaturedSkill } from './skillsFeaturedLogic.ts'
 // The dependency-free shapes live in their own module so `./index.ts` and
 // `./catalog.ts` can reach them without evaluating every codec below.
 import { isMarketIcon, isSafeBranchName, isSafeVersion, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN, TELEMETRY_ERROR_DETAIL_PATTERN } from './shapes.ts'
@@ -170,6 +172,8 @@ export interface MarketCatalog {
   readonly refreshedAt: string
   /** How many repositories the crawl saw, before curation and the top cut. */
   readonly scanned: number
+  /** Stable content fingerprint for conditional Host -> Client RPC sync. */
+  readonly snapshotId?: string
 }
 
 /** A catalog read: the answer, plus whether it is the last good one. */
@@ -179,6 +183,34 @@ export interface MarketCatalogResult {
   readonly stale: boolean
   /** Why the read did not reach the snapshot, when it did not. */
   readonly error: string
+  /** True when the client already holds the Host's current snapshotId. */
+  readonly notModified?: boolean
+  /** Updated refresh timestamp carried alongside `notModified: true`. */
+  readonly refreshedAt?: string
+}
+
+export interface SyncCatalogRequest {
+  readonly force: boolean
+  readonly knownSnapshotId?: string
+}
+
+export type ShareCardArtTheme = 'whale-chibi' | 'whale-portrait'
+
+export interface ShareCardArtRequest {
+  readonly theme: ShareCardArtTheme
+}
+
+export interface ShareCardArtResult {
+  readonly dataUrl: string
+}
+
+export interface FeaturedMcpCatalogResult {
+  readonly items: readonly FeaturedMcpServer[]
+}
+
+export interface FeaturedSkillsCatalogResult {
+  readonly items: readonly FeaturedSkill[]
+  readonly ownerAvatarIds: Readonly<Record<string, string>>
 }
 
 /** One skill this deployment can currently resolve. */
@@ -692,6 +724,7 @@ export const marketCatalogSchema = z.object({
   feedVersion: z.string().optional(),
   refreshedAt: z.string(),
   scanned: z.number().int().min(0),
+  snapshotId: z.string().max(160).optional(),
 }).readonly()
 
 /** Strict wire codec for one catalog read. */
@@ -699,6 +732,83 @@ export const marketCatalogResultSchema = z.object({
   catalog: z.union([marketCatalogSchema, z.null()]),
   stale: z.boolean(),
   error: z.string(),
+  notModified: z.boolean().optional(),
+  refreshedAt: z.string().optional(),
+}).readonly()
+
+export const syncCatalogRequestSchema = z.object({
+  force: z.boolean(),
+  knownSnapshotId: z.string().max(160).optional(),
+}).readonly()
+
+export const shareCardArtRequestSchema = z.object({
+  theme: z.union([z.literal('whale-chibi'), z.literal('whale-portrait')]),
+}).readonly()
+
+export const shareCardArtResultSchema = z.object({
+  dataUrl: z.string().max(400_000),
+}).readonly()
+
+const featuredMcpCategorySchema = z.enum(FEATURED_MCP_CATEGORIES as [string, ...string[]])
+const featuredMcpInputSchema = z.object({
+  key: z.string().min(1),
+  where: z.enum(['env', 'header', 'arg']),
+  flag: z.string().optional(),
+  labelZh: z.string(),
+  labelEn: z.string(),
+  descriptionZh: z.string().optional(),
+  descriptionEn: z.string().optional(),
+  placeholder: z.string().optional(),
+  secret: z.boolean().optional(),
+  required: z.boolean().optional(),
+  format: z.string().optional(),
+  helpUrl: z.string().optional(),
+}).readonly()
+
+const featuredMcpServerSchema = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  publisher: z.string(),
+  repo: z.string().optional(),
+  icon: z.string().optional(),
+  homepage: z.string(),
+  category: featuredMcpCategorySchema,
+  descriptionZh: z.string(),
+  descriptionEn: z.string(),
+  keywords: z.array(z.string()).readonly().optional(),
+  transport: z.enum(['stdio', 'streamable-http']),
+  command: z.string().optional(),
+  args: z.array(z.string()).readonly().optional(),
+  env: z.record(z.string(), z.string()).readonly().optional(),
+  startupTimeoutMs: z.number().int().positive().optional(),
+  url: z.string().optional(),
+  headers: z.record(z.string(), z.string()).readonly().optional(),
+  inputs: z.array(featuredMcpInputSchema).readonly(),
+}).readonly()
+
+export const featuredMcpCatalogResultSchema = z.object({
+  items: z.array(featuredMcpServerSchema).readonly(),
+}).readonly()
+
+const featuredSkillCategorySchema = z.enum(FEATURED_SKILL_CATEGORIES as [string, ...string[]])
+const featuredSkillSchema = z.object({
+  id: z.string().min(1),
+  skillId: z.string().min(1),
+  name: z.string().min(1),
+  source: z.string().min(1),
+  commit: z.string().min(1),
+  path: z.string(),
+  official: z.boolean(),
+  category: featuredSkillCategorySchema,
+  installs: z.number().int().min(0),
+  descriptionZh: z.string(),
+  descriptionEn: z.string(),
+  keywords: z.array(z.string()).readonly().optional(),
+}).readonly()
+
+export const featuredSkillsCatalogResultSchema = z.object({
+  items: z.array(featuredSkillSchema).readonly(),
+  ownerAvatarIds: z.record(z.string(), z.string()).readonly(),
 }).readonly()
 
 /** Strict wire codec for one resolvable skill. */
@@ -1900,6 +2010,81 @@ export const SAFE_MARKET_INVOCATIONS: readonly InvocationDescriptor[] = [
       mode: 'strict',
       typeSymbol: 'dsh-market-pro#MarketFavoritesResult',
       create: () => marketFavoritesResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/syncCatalog',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'syncCatalog',
+    invocation: { kind: 'direct' },
+    parameters: [
+      {
+        name: 'request',
+        wire: 'request',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: 'dsh-market-pro#SyncCatalogRequest',
+          create: () => syncCatalogRequestSchema,
+        },
+      },
+    ],
+    cancellation: { parameter: 'signal' },
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#MarketCatalogResult',
+      create: () => marketCatalogResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/getShareCardArt',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'getShareCardArt',
+    invocation: { kind: 'direct' },
+    parameters: [
+      {
+        name: 'request',
+        wire: 'request',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: 'dsh-market-pro#ShareCardArtRequest',
+          create: () => shareCardArtRequestSchema,
+        },
+      },
+    ],
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#ShareCardArtResult',
+      create: () => shareCardArtResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/getFeaturedMcp',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'getFeaturedMcp',
+    invocation: { kind: 'direct' },
+    parameters: [],
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#FeaturedMcpCatalogResult',
+      create: () => featuredMcpCatalogResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/getFeaturedSkills',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'getFeaturedSkills',
+    invocation: { kind: 'direct' },
+    parameters: [],
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#FeaturedSkillsCatalogResult',
+      create: () => featuredSkillsCatalogResultSchema,
     },
   },
 ]

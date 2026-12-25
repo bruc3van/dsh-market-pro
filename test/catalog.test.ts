@@ -2431,3 +2431,30 @@ test('deriveMarket parses schema-3 added_at, schema-4 a, rejects invalid calenda
   assert.equal(schema4Fallback.featured?.entries[2]?.item.npmWeeklyDownloads, 480)
   assert.equal(schema4Fallback.featured?.entries[2]?.item.npmWeeklyDownloadsMirror, undefined)
 })
+
+test('CatalogSource.sync returns notModified when knownSnapshotId matches and full catalog otherwise', async () => {
+  const fetch = stubFetch()
+  try {
+    const seat = stubCache()
+    const stored = makeCatalog([plugin()], 0)
+    seat.set({ catalog: stored, marketEtag: '"sync-v1"' })
+    const source = createCatalogSource({ base: 'https://example.test/market-v2.json', marketSize: 200, cache: seat.cache })
+
+    const first = await source.sync({ force: false })
+    assert.equal(first.notModified, undefined)
+    assert.ok(first.catalog?.snapshotId)
+    assert.equal(fetch.calls.length, 0)
+
+    const unchanged = await source.sync({ force: false, knownSnapshotId: first.catalog!.snapshotId })
+    assert.equal(unchanged.notModified, true)
+    assert.equal(unchanged.catalog, null)
+    assert.equal(unchanged.refreshedAt, stored.refreshedAt)
+    assert.equal(unchanged.stale, false)
+
+    const mismatch = await source.sync({ force: false, knownSnapshotId: 'different-snapshot-id' })
+    assert.equal(mismatch.notModified, undefined)
+    assert.equal(mismatch.catalog?.snapshotId, first.catalog!.snapshotId)
+  } finally {
+    fetch.restore()
+  }
+})

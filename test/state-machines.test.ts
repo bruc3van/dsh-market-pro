@@ -297,7 +297,12 @@ test('Market retries an initial settings failure before loading the online catal
 })
 
 test('Skills picker keeps the install target exclusive and reports directory selection errors', async () => {
-  const { SkillsView } = await loadClientBundle("export { SkillsView } from './src/client/SkillsView.tsx'")
+  const { SkillsView, seedFeaturedSkills, FEATURED_SKILLS } = await loadClientBundle(`
+    export { SkillsView } from './src/client/SkillsView.tsx'
+    export { seedFeaturedSkills } from './src/client/featuredCatalog.ts'
+    export { FEATURED_SKILLS } from './src/skillsFeatured.ts'
+  `)
+  seedFeaturedSkills(FEATURED_SKILLS)
   let failPick!: (error: Error) => void
   let installCalls = 0
   let agentCalls = 0

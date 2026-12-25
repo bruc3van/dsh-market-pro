@@ -21,6 +21,7 @@
 import type {} from '@deepseek-ai/dsh-app-boot'
 import { resolveActiveProfile } from './activeProfile.ts'
 import { createRequire } from 'node:module'
+import { readFile } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 // Type-only: brings the `ctx.typert` Context merge into this program.
 import type {} from '@deepseek-ai/dsh-typert-registry'
@@ -49,11 +50,16 @@ import {
   adoptFavoritesDomainState,
   initialDomainState,
   initialFavoritesDomainState,
+  initialTelemetryDomainState,
   safeMarketDomainSpec,
   safeMarketFavoritesDomainSpec,
+  safeMarketTelemetryDomainSpec,
   type SafeMarketDomainState,
   type SafeMarketFavoritesState,
+  type SafeMarketTelemetryState,
 } from './store.ts'
+import { FEATURED_MCP_SERVERS } from './mcpFeatured.ts'
+import { FEATURED_SKILLS, FEATURED_SKILL_OWNER_AVATAR_IDS } from './skillsFeatured.ts'
 import { mergeFavorites, removeFavoriteById } from './favorites.ts'
 import { packageNameFromInstallSpec, parseGitHubRepoSlug } from './installInfo.ts'
 import { isValidSemver } from './compatibility.ts'
@@ -102,7 +108,14 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   let syncAiAssistant: (() => void) | undefined
   const clearTelemetryIdentityIfDisabled = (): void => {
     if (readSettings().telemetryEnabled) return
-    if (seat.status === 'opening') telemetryClearedWhileOpening = true
+    if (seat.status === 'opening' || telemetrySeat.status === 'opening') telemetryClearedWhileOpening = true
+    if (
+      telemetrySeat.data.telemetryId !== ''
+      || telemetrySeat.data.telemetryLastPingDay !== ''
+      || telemetrySeat.data.telemetryLastPingKind !== ''
+    ) {
+      updateTelemetrySeatData(initialTelemetryDomainState)
+    }
     if (
       seat.data.telemetryId !== ''
       || seat.data.telemetryLastPingDay !== ''
@@ -147,6 +160,16 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     | { readonly status: 'disposed'; readonly data: SafeMarketDomainState }
 
   let seat: StorageSeatState = { status: 'opening', data: initialDomainState }
+  type TelemetrySeatState =
+    | { readonly status: 'opening'; readonly data: SafeMarketTelemetryState }
+    | {
+      readonly status: 'durable'
+      readonly data: SafeMarketTelemetryState
+      readonly persist: (next: SafeMarketTelemetryState) => void
+    }
+    | { readonly status: 'memory-only'; readonly data: SafeMarketTelemetryState }
+    | { readonly status: 'disposed'; readonly data: SafeMarketTelemetryState }
+  let telemetrySeat: TelemetrySeatState = { status: 'opening', data: initialTelemetryDomainState }
   let telemetryClearedWhileOpening = false
   const disposeController = new AbortController()
   const isDisposed = (): boolean => seat.status === 'disposed' || disposeController.signal.aborted
@@ -156,6 +179,21 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   const updateSeatData = (next: SafeMarketDomainState): void => {
     seat = { ...seat, data: next }
     if (seat.status === 'durable') seat.persist(next)
+  }
+
+  const updateTelemetrySeatData = (next: SafeMarketTelemetryState): void => {
+    telemetrySeat = { ...telemetrySeat, data: next }
+    if (telemetrySeat.status === 'durable') {
+      telemetrySeat.persist(next)
+    } else if (seat.status === 'durable' && telemetrySeat.status === 'memory-only') {
+      // Fallback when the dedicated telemetry domain is unavailable: keep writing via catalog domain.
+      updateSeatData({
+        ...seat.data,
+        telemetryId: next.telemetryId,
+        telemetryLastPingDay: next.telemetryLastPingDay,
+        telemetryLastPingKind: next.telemetryLastPingKind,
+      })
+    }
   }
 
   const selfVersion = readSelfVersion()
@@ -207,23 +245,23 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   const telemetry = createTelemetryReporter({
     pluginVersion: selfVersion,
     dshVersion: dshVersion || 'unknown',
+    batchWindowMs: 1_500,
     isEnabled: () => !hostTelemetryDisabled && readSettings().telemetryEnabled,
     resolvePublicPluginTarget,
     resolvePublicEcosystemTarget,
     storage: {
       ready: domainReady,
-      isDurable: () => seat.status === 'durable',
+      isDurable: () => telemetrySeat.status === 'durable' || seat.status === 'durable',
       read: () => ({
-        telemetryId: seat.data.telemetryId,
-        telemetryLastPingDay: seat.data.telemetryLastPingDay,
-        telemetryLastPingKind: seat.data.telemetryLastPingKind,
+        telemetryId: telemetrySeat.data.telemetryId,
+        telemetryLastPingDay: telemetrySeat.data.telemetryLastPingDay,
+        telemetryLastPingKind: telemetrySeat.data.telemetryLastPingKind,
       }),
       write: (patch) => {
-        updateSeatData({
-          ...seat.data,
-          ...(patch.telemetryId !== undefined ? { telemetryId: patch.telemetryId } : {}),
-          ...(patch.telemetryLastPingDay !== undefined ? { telemetryLastPingDay: patch.telemetryLastPingDay } : {}),
-          ...(patch.telemetryLastPingKind !== undefined ? { telemetryLastPingKind: patch.telemetryLastPingKind } : {}),
+        updateTelemetrySeatData({
+          telemetryId: patch.telemetryId ?? telemetrySeat.data.telemetryId,
+          telemetryLastPingDay: patch.telemetryLastPingDay ?? telemetrySeat.data.telemetryLastPingDay,
+          telemetryLastPingKind: patch.telemetryLastPingKind ?? telemetrySeat.data.telemetryLastPingKind,
         })
       },
     },
@@ -339,6 +377,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     disposeController.abort()
     resolveDomainReady()
     seat = { status: 'disposed', data: seat.data }
+    telemetrySeat = { status: 'disposed', data: telemetrySeat.data }
     favoritesSeat = { status: 'disposed', data: favoritesSeat.data }
   }
 
@@ -402,20 +441,29 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
 
   ctx.effect(async () => {
     let domain: { close(): Promise<void> } | undefined
+    let telemetryDomain: { close(): Promise<void> } | undefined
     let writeChain: Promise<void> = Promise.resolve()
+    let telemetryWriteChain: Promise<void> = Promise.resolve()
     const closeDomain = async (): Promise<void> => {
-      await writeChain.catch(() => undefined)
-      if (domain === undefined) return
-      const target = domain
+      await Promise.all([
+        writeChain.catch(() => undefined),
+        telemetryWriteChain.catch(() => undefined),
+      ])
+      const targets = [domain, telemetryDomain]
       domain = undefined
-      try {
-        await target.close()
-      } catch (error: unknown) {
-        console.warn('[dsh-market-pro] catalog cache close failed:', error)
+      telemetryDomain = undefined
+      for (const target of targets) {
+        if (target === undefined) continue
+        try {
+          await target.close()
+        } catch (error: unknown) {
+          console.warn('[dsh-market-pro] catalog cache close failed:', error)
+        }
       }
     }
     if (isDisposed()) return closeDomain
     let legacyPending: SafeMarketDomainState['pendingUninstall'] = []
+    let legacyTelemetry: SafeMarketTelemetryState = initialTelemetryDomainState
     try {
       const opened = await ctx.storageDomain.open(safeMarketDomainSpec)
       domain = opened
@@ -437,21 +485,21 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
       const hadMemoryCatalog = seat.data.catalog !== null
       const clearTelemetry = !readSettings().telemetryEnabled || telemetryClearedWhileOpening
       const adopted = adoptDomainState(seat.data, stored, usable, { clearTelemetry })
+      legacyTelemetry = {
+        telemetryId: adopted.telemetryId,
+        telemetryLastPingDay: adopted.telemetryLastPingDay,
+        telemetryLastPingKind: adopted.telemetryLastPingKind,
+      }
       const telemetryChanged =
         adopted.telemetryId !== stored.telemetryId
         || adopted.telemetryLastPingDay !== stored.telemetryLastPingDay
         || adopted.telemetryLastPingKind !== stored.telemetryLastPingKind
       seat = { status: 'durable', data: adopted, persist }
-      resolveDomainReady()
       if (
         hadMemoryCatalog
         || telemetryChanged
         || (adopted.catalog !== null && stored.catalog !== null && adopted.catalog !== stored.catalog)
       ) {
-        // A read landed while the domain was opening, stored telemetry state was
-        // cleared/updated, or the adopted disk catalog was compacted (legacy
-        // subscription stripped): flush now instead of keeping stale or bloated
-        // data on disk.
         persist(adopted)
       }
       legacyPending = adopted.pendingUninstall
@@ -459,18 +507,64 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
       if (!isDisposed()) {
         seat = { status: 'memory-only', data: seat.data }
       }
-      resolveDomainReady()
-      // A damaged or version-mismatched store must not take the market down
-      // with it: the catalog and the skills page still run from memory, and
-      // the next successful read simply cannot survive the restart.
       console.warn('[dsh-market-pro] catalog cache unavailable, running memory-only:', error)
     }
+
+    if (!isDisposed()) {
+      const clearTelemetry = !readSettings().telemetryEnabled || telemetryClearedWhileOpening
+      try {
+        const openedTelemetry = await ctx.storageDomain.open(safeMarketTelemetryDomainSpec)
+        telemetryDomain = openedTelemetry
+        if (isDisposed()) {
+          await closeDomain()
+          return closeDomain
+        }
+        const persistTelemetry = (next: SafeMarketTelemetryState): void => {
+          telemetryWriteChain = telemetryWriteChain.then(
+            () => openedTelemetry.global.set(next),
+            () => openedTelemetry.global.set(next),
+          ).catch((error: unknown) => {
+            console.warn('[dsh-market-pro] telemetry store write failed:', error)
+          })
+        }
+        const storedTelemetry = openedTelemetry.global.get()
+        const adoptedTelemetry: SafeMarketTelemetryState = clearTelemetry
+          ? initialTelemetryDomainState
+          : telemetrySeat.data.telemetryId !== ''
+            ? {
+                telemetryId: telemetrySeat.data.telemetryId,
+                telemetryLastPingDay: telemetrySeat.data.telemetryLastPingDay || (storedTelemetry.telemetryId === telemetrySeat.data.telemetryId ? storedTelemetry.telemetryLastPingDay : ''),
+                telemetryLastPingKind: telemetrySeat.data.telemetryLastPingKind || (storedTelemetry.telemetryId === telemetrySeat.data.telemetryId ? storedTelemetry.telemetryLastPingKind : ''),
+              }
+            : storedTelemetry.telemetryId !== ''
+              ? storedTelemetry
+              : legacyTelemetry
+        telemetrySeat = { status: 'durable', data: adoptedTelemetry, persist: persistTelemetry }
+        if (
+          adoptedTelemetry.telemetryId !== storedTelemetry.telemetryId
+          || adoptedTelemetry.telemetryLastPingDay !== storedTelemetry.telemetryLastPingDay
+          || adoptedTelemetry.telemetryLastPingKind !== storedTelemetry.telemetryLastPingKind
+        ) {
+          persistTelemetry(adoptedTelemetry)
+        }
+      } catch {
+        if (!isDisposed()) {
+          telemetrySeat = {
+            status: 'memory-only',
+            data: clearTelemetry ? initialTelemetryDomainState : legacyTelemetry,
+          }
+        }
+      }
+    }
+    resolveDomainReady()
     if (isDisposed()) {
       await closeDomain()
       return closeDomain
     }
     if (readSettings().enabled) catalog.warmup()
-    if (seat.status === 'durable' && !hostTelemetryDisabled && readSettings().telemetryEnabled) telemetry.scheduleBootPing()
+    if ((telemetrySeat.status === 'durable' || seat.status === 'durable') && !hostTelemetryDisabled && readSettings().telemetryEnabled) {
+      telemetry.scheduleBootPing()
+    }
     // A pending-uninstall record an older build kept in the domain store:
     // seed the file seat so this boot's sweep still takes its rows back,
     // then forget the field — the file is the seat from now on. Failures here
@@ -646,6 +740,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
       ...(dshVersion !== '' ? { dshVersion } : {}),
       pluginManager: () => safeGet<HostPluginManagerVersionsFace>('pluginManager'),
       signal,
+      disposeSignal: disposeController.signal,
     }),
     createPluginReleaseNotesReader({
       listInstalled: () => installed.list(),
@@ -681,6 +776,33 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
         return { favorites: favoritesSeat.data.favorites, durable: favoritesSeat.status === 'durable' }
       }),
     },
+    (() => {
+      const artCache = new Map<string, string>()
+      const readArtDataUrl = async (theme: 'whale-chibi' | 'whale-portrait'): Promise<string> => {
+        const cached = artCache.get(theme)
+        if (cached !== undefined) return cached
+        const candidates = [
+          new URL(`./share-card-art/${theme}.webp`, import.meta.url),
+          new URL(`../src/client/share-card-art/${theme}.webp`, import.meta.url),
+        ]
+        for (const candidate of candidates) {
+          try {
+            const bytes = await readFile(candidate)
+            const dataUrl = `data:image/webp;base64,${bytes.toString('base64')}`
+            artCache.set(theme, dataUrl)
+            return dataUrl
+          } catch {
+            // Try next candidate path (bundle vs source-launch mode).
+          }
+        }
+        return ''
+      }
+      return {
+        getShareCardArt: async ({ theme }) => ({ dataUrl: await readArtDataUrl(theme) }),
+        getFeaturedMcp: async () => ({ items: FEATURED_MCP_SERVERS }),
+        getFeaturedSkills: async () => ({ items: FEATURED_SKILLS, ownerAvatarIds: FEATURED_SKILL_OWNER_AVATAR_IDS }),
+      }
+    })(),
   )
 
   // Strict endpoint registration: the gateway resolves the market's calls

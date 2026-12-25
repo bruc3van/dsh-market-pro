@@ -2,6 +2,33 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-typert-registry/client'
 
+const LIST_BUNDLES_COALESCE_MS = 500
+
+interface ListBundlesCache {
+  inFlight?: Promise<unknown>
+  value?: unknown
+  expiresAt: number
+}
+
+const listBundlesByManager = new WeakMap<object, ListBundlesCache>()
+
+export function invalidatePluginManagerCache(ctx: Context): void {
+  const manager = ctx.reflect.get('remote.pluginManager') as object | undefined
+  if (manager !== undefined) listBundlesByManager.delete(manager)
+}
+
+function invalidateListBundlesCache(manager: object): void {
+  listBundlesByManager.delete(manager)
+}
+
+function wrapMutator<F extends ((...args: never[]) => unknown) | undefined>(manager: object, fn: F): F {
+  if (typeof fn !== 'function') return fn
+  return ((...args: unknown[]) => {
+    invalidateListBundlesCache(manager)
+    return Promise.resolve((fn as (...a: unknown[]) => unknown).apply(manager, args)).finally(() => invalidateListBundlesCache(manager))
+  }) as unknown as F
+}
+
 export function getPluginManager(ctx: Context) {
   const manager = ctx.reflect.get('remote.pluginManager') as Context['remote']['pluginManager'] | undefined
   if (!manager?.listBundles) return undefined
@@ -10,14 +37,55 @@ export function getPluginManager(ctx: Context) {
   const { listBundles } = manager
   const list: (options?: object) => ReturnType<typeof listBundles> = listBundles
   const acceptsOptions = ctx.typert.remotes.get('pluginManager/listBundles')?.parameters.length === 1
+  const readBundles = (names?: string[]) => {
+    if (names !== undefined) {
+      return acceptsOptions ? list({ names }) : list()
+    }
+    const now = Date.now()
+    let entry = listBundlesByManager.get(manager)
+    if (entry !== undefined) {
+      if (entry.inFlight !== undefined) return entry.inFlight as ReturnType<typeof listBundles>
+      if (entry.value !== undefined && entry.expiresAt > now) {
+        return Promise.resolve(entry.value) as ReturnType<typeof listBundles>
+      }
+    } else {
+      entry = { expiresAt: 0 }
+      listBundlesByManager.set(manager, entry)
+    }
+    const pending = Promise.resolve(acceptsOptions ? list({}) : list()).then(
+      (result) => {
+        if (listBundlesByManager.get(manager) === entry) {
+          entry.inFlight = undefined
+          if ((result as { readonly ok?: boolean } | undefined)?.ok === true) {
+            entry.value = result
+            entry.expiresAt = Date.now() + LIST_BUNDLES_COALESCE_MS
+          } else {
+            entry.value = undefined
+            entry.expiresAt = 0
+          }
+        }
+        return result
+      },
+      (error) => {
+        if (listBundlesByManager.get(manager) === entry) {
+          entry.inFlight = undefined
+          entry.value = undefined
+          entry.expiresAt = 0
+        }
+        throw error
+      },
+    )
+    entry.inFlight = pending
+    return pending as ReturnType<typeof listBundles>
+  }
   return {
     filteredListing: acceptsOptions,
-    listBundles: (names?: string[]) => acceptsOptions ? list(names ? { names } : {}) : list(),
+    listBundles: readBundles,
     listVersions: manager.listVersions,
-    updateBundle: manager.updateBundle,
-    setBundleEnabled: manager.setBundleEnabled,
-    removeBundle: manager.removeBundle,
-    installBundle: manager.installBundle,
+    updateBundle: wrapMutator(manager, manager.updateBundle),
+    setBundleEnabled: wrapMutator(manager, manager.setBundleEnabled),
+    removeBundle: wrapMutator(manager, manager.removeBundle),
+    installBundle: wrapMutator(manager, manager.installBundle),
     waitForInstall: manager.waitForInstall,
   }
 }

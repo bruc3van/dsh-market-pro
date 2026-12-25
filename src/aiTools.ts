@@ -509,73 +509,106 @@ async function scanInstalledUpdates(
   const errors: { readonly packageName: string; readonly reason: string }[] = []
   let upToDateCount = 0
 
+  const listVersions = manager.listVersions.bind(manager)
   const market = deps.pluginMarket?.()
-  let gitSources: readonly { readonly url: string }[] | undefined
+  let gitSourcesPromise: Promise<readonly { readonly url: string }[]> | undefined
+  const loadGitSources = (): Promise<readonly { readonly url: string }[]> => {
+    if (!market) return Promise.resolve([])
+    if (gitSourcesPromise === undefined) {
+      gitSourcesPromise = Promise.resolve(market.listIndexes())
+    }
+    return gitSourcesPromise
+  }
 
-  for (const bundle of matched) {
-    signal?.throwIfAborted()
-    const kind = bundleUpdateKind(bundle)
-    if (kind === undefined) {
-      notUpdatable.push(bundle.name)
-      continue
-    }
-    try {
-      if (kind === 'registry') {
-        const list = await manager.listVersions(bundle.name, {}, signal)
-        if (list.status === 'refused') {
-          errors.push({ packageName: bundle.name, reason: sanitizeUntrustedText(list.reason, 200) })
-          continue
-        }
-        const candidate = pickRegistryUpdateCandidate(list.versions, includePrerelease)
-        if (!candidate) {
-          upToDateCount += 1
-          continue
-        }
-        updatable.push({
-          packageName: bundle.name,
-          installed: list.installed || bundle.version || '',
-          latest: normalizeVersion(candidate.version),
-          prerelease: candidate.prerelease,
-          kind: 'registry',
-          self: bundle.name === PACKAGE_NAME,
-          source: { registry: list.registry },
-        })
-      } else if (kind === 'git') {
-        if (!market) {
-          errors.push({ packageName: bundle.name, reason: 'Git update discovery requires the official pluginMarket service.' })
-          continue
-        }
-        if (gitSources === undefined) {
-          gitSources = await Promise.resolve(market.listIndexes())
-        }
-        if (gitSources.length === 0) {
-          errors.push({ packageName: bundle.name, reason: 'No subscription index is configured for Git updates.' })
-          continue
-        }
-        const resolved = await resolveGitUpdate(market, gitSources, bundle.name, null, includePrerelease, signal)
-        if (!resolved.found) {
-          if (resolved.warnings.length > 0) {
-            errors.push({ packageName: bundle.name, reason: sanitizeUntrustedText(resolved.warnings.join('; '), 240) })
-          } else {
-            upToDateCount += 1
-          }
-          continue
-        }
-        updatable.push({
-          packageName: bundle.name,
-          installed: bundle.version ?? '',
-          latest: resolved.found.version,
-          prerelease: resolved.found.prerelease,
-          kind: 'git',
-          self: bundle.name === PACKAGE_NAME,
-          source: { spec: resolved.found.spec },
-        })
+  type ScanItemOutcome =
+    | { readonly kind: 'not-updatable'; readonly name: string }
+    | { readonly kind: 'up-to-date' }
+    | { readonly kind: 'updatable'; readonly item: ResolvedPluginUpdate }
+    | { readonly kind: 'error'; readonly packageName: string; readonly reason: string }
+
+  const outcomes: Array<ScanItemOutcome | undefined> = Array.from({ length: matched.length })
+  let cursor = 0
+  const concurrency = Math.min(5, matched.length)
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (cursor < matched.length) {
+      signal?.throwIfAborted()
+      const idx = cursor++
+      const bundle = matched[idx]!
+      const kind = bundleUpdateKind(bundle)
+      if (kind === undefined) {
+        outcomes[idx] = { kind: 'not-updatable', name: bundle.name }
+        continue
       }
-    } catch (error) {
-      if (signal?.aborted) throw error
-      const reason = error instanceof Error ? error.message : String(error)
-      errors.push({ packageName: bundle.name, reason: sanitizeUntrustedText(reason, 200) })
+      try {
+        if (kind === 'registry') {
+          const list = await listVersions(bundle.name, {}, signal)
+          if (list.status === 'refused') {
+            outcomes[idx] = { kind: 'error', packageName: bundle.name, reason: sanitizeUntrustedText(list.reason, 200) }
+            continue
+          }
+          const candidate = pickRegistryUpdateCandidate(list.versions, includePrerelease)
+          if (!candidate) {
+            outcomes[idx] = { kind: 'up-to-date' }
+            continue
+          }
+          outcomes[idx] = {
+            kind: 'updatable',
+            item: {
+              packageName: bundle.name,
+              installed: list.installed || bundle.version || '',
+              latest: normalizeVersion(candidate.version),
+              prerelease: candidate.prerelease,
+              kind: 'registry',
+              self: bundle.name === PACKAGE_NAME,
+              source: { registry: list.registry },
+            },
+          }
+        } else if (kind === 'git') {
+          if (!market) {
+            outcomes[idx] = { kind: 'error', packageName: bundle.name, reason: 'Git update discovery requires the official pluginMarket service.' }
+            continue
+          }
+          const gitSources = await loadGitSources()
+          if (gitSources.length === 0) {
+            outcomes[idx] = { kind: 'error', packageName: bundle.name, reason: 'No subscription index is configured for Git updates.' }
+            continue
+          }
+          const resolved = await resolveGitUpdate(market, gitSources, bundle.name, null, includePrerelease, signal)
+          if (!resolved.found) {
+            if (resolved.warnings.length > 0) {
+              outcomes[idx] = { kind: 'error', packageName: bundle.name, reason: sanitizeUntrustedText(resolved.warnings.join('; '), 240) }
+            } else {
+              outcomes[idx] = { kind: 'up-to-date' }
+            }
+            continue
+          }
+          outcomes[idx] = {
+            kind: 'updatable',
+            item: {
+              packageName: bundle.name,
+              installed: bundle.version ?? '',
+              latest: resolved.found.version,
+              prerelease: resolved.found.prerelease,
+              kind: 'git',
+              self: bundle.name === PACKAGE_NAME,
+              source: { spec: resolved.found.spec },
+            },
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error
+        const reason = error instanceof Error ? error.message : String(error)
+        outcomes[idx] = { kind: 'error', packageName: bundle.name, reason: sanitizeUntrustedText(reason, 200) }
+      }
     }
+  }))
+
+  for (const outcome of outcomes) {
+    if (outcome === undefined) continue
+    if (outcome.kind === 'not-updatable') notUpdatable.push(outcome.name)
+    else if (outcome.kind === 'up-to-date') upToDateCount += 1
+    else if (outcome.kind === 'updatable') updatable.push(outcome.item)
+    else errors.push({ packageName: outcome.packageName, reason: outcome.reason })
   }
 
   return {
@@ -612,100 +645,129 @@ async function resolvePinnedUpdates(
   signal?.throwIfAborted()
   const bundles = await manager.listBundles()
   const byName = new Map(bundles.filter(item => item.installed === true).map(item => [item.name, item]))
+  const listVersions = manager.listVersions.bind(manager)
   const plan: ResolvedPluginUpdate[] = []
   const unavailable: { readonly packageName: string; readonly version: string; readonly reason: string }[] = []
   const market = deps.pluginMarket?.()
-  let gitSources: readonly { readonly url: string }[] | undefined
+  let gitSourcesPromise: Promise<readonly { readonly url: string }[]> | undefined
+  const loadGitSources = (): Promise<readonly { readonly url: string }[]> => {
+    if (!market) return Promise.resolve([])
+    if (gitSourcesPromise === undefined) {
+      gitSourcesPromise = Promise.resolve(market.listIndexes())
+    }
+    return gitSourcesPromise
+  }
 
-  for (const item of requested) {
-    signal?.throwIfAborted()
-    const targetVersion = normalizeVersion(item.version)
-    const bundle = byName.get(item.packageName)
-    if (!bundle) {
-      unavailable.push({ packageName: item.packageName, version: targetVersion, reason: 'Plugin is not installed in this profile.' })
-      continue
-    }
-    const kind = bundleUpdateKind(bundle)
-    if (kind === undefined) {
-      unavailable.push({ packageName: item.packageName, version: targetVersion, reason: 'Official plugin manager does not allow updating this installation.' })
-      continue
-    }
-    if (retry && retry.packageName === bundle.name && retry.latest === targetVersion
-      && retry.kind === kind && bundle.version === targetVersion && manager.installBundle) {
-      plan.push(retry)
-      continue
-    }
-    try {
-      if (kind === 'registry') {
-        const list = await manager.listVersions(bundle.name, {}, signal)
-        if (list.status === 'refused') {
-          unavailable.push({ packageName: bundle.name, version: targetVersion, reason: sanitizeUntrustedText(list.reason, 200) })
-          continue
-        }
-        const match = list.versions.find(v => normalizeVersion(v.version) === targetVersion)
-        if (!match) {
-          unavailable.push({ packageName: bundle.name, version: targetVersion, reason: `Confirmed version ${targetVersion} is not available as a newer release on the registry.` })
-          continue
-        }
-        if (!match.bundle) {
-          unavailable.push({ packageName: bundle.name, version: targetVersion, reason: `Confirmed version ${targetVersion} lacks a dsh.bundle declaration.` })
-          continue
-        }
-        if (match.incompatible !== undefined) {
-          const info = classifyIncompatibleItems([match.incompatible], deps.dshVersion)
-          const req = info.requirementsText ? ` (${sanitizeUntrustedText(info.requirementsText, 120)})` : ''
-          const reason = info.direction === 'host-too-old'
-            ? `Confirmed version ${targetVersion} requires a newer DSH host${req}; upgrade DSH first.`
-            : info.direction === 'plugin-too-old'
-              ? `Confirmed version ${targetVersion} only supports older DSH releases${req} and is incompatible with this DSH host.`
-              : `Confirmed version ${targetVersion} is incompatible with this DSH host${req}.`
-          unavailable.push({ packageName: bundle.name, version: targetVersion, reason })
-          continue
-        }
-        plan.push({
-          packageName: bundle.name,
-          installed: list.installed || bundle.version || '',
-          latest: normalizeVersion(match.version),
-          prerelease: match.prerelease,
-          kind: 'registry',
-          self: bundle.name === PACKAGE_NAME,
-          source: { registry: list.registry },
-        })
-      } else {
-        if (!market) {
-          unavailable.push({ packageName: bundle.name, version: targetVersion, reason: 'Git update discovery requires the official pluginMarket service.' })
-          continue
-        }
-        if (gitSources === undefined) {
-          gitSources = await Promise.resolve(market.listIndexes())
-        }
-        if (gitSources.length === 0) {
-          unavailable.push({ packageName: bundle.name, version: targetVersion, reason: 'No subscription index is configured for Git updates.' })
-          continue
-        }
-        const resolved = await resolveGitUpdate(market, gitSources, bundle.name, targetVersion, true, signal)
-        if (!resolved.found) {
-          const detail = resolved.warnings.length > 0
-            ? sanitizeUntrustedText(resolved.warnings.join('; '), 220)
-            : `Confirmed version ${targetVersion} is not available as a compatible update in configured subscription indexes.`
-          unavailable.push({ packageName: bundle.name, version: targetVersion, reason: detail })
-          continue
-        }
-        plan.push({
-          packageName: bundle.name,
-          installed: bundle.version ?? '',
-          latest: resolved.found.version,
-          prerelease: resolved.found.prerelease,
-          kind: 'git',
-          self: bundle.name === PACKAGE_NAME,
-          source: { spec: resolved.found.spec },
-        })
+  type PinnedOutcome =
+    | { readonly kind: 'plan'; readonly item: ResolvedPluginUpdate }
+    | { readonly kind: 'unavailable'; readonly item: { readonly packageName: string; readonly version: string; readonly reason: string } }
+
+  const outcomes: Array<PinnedOutcome | undefined> = Array.from({ length: requested.length })
+  let cursor = 0
+  const concurrency = Math.min(5, requested.length)
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (cursor < requested.length) {
+      signal?.throwIfAborted()
+      const idx = cursor++
+      const item = requested[idx]!
+      const targetVersion = normalizeVersion(item.version)
+      const bundle = byName.get(item.packageName)
+      if (!bundle) {
+        outcomes[idx] = { kind: 'unavailable', item: { packageName: item.packageName, version: targetVersion, reason: 'Plugin is not installed in this profile.' } }
+        continue
       }
-    } catch (error) {
-      if (signal?.aborted) throw error
-      const reason = error instanceof Error ? error.message : String(error)
-      unavailable.push({ packageName: bundle.name, version: targetVersion, reason: sanitizeUntrustedText(reason, 200) })
+      const kind = bundleUpdateKind(bundle)
+      if (kind === undefined) {
+        outcomes[idx] = { kind: 'unavailable', item: { packageName: item.packageName, version: targetVersion, reason: 'Official plugin manager does not allow updating this installation.' } }
+        continue
+      }
+      if (retry && retry.packageName === bundle.name && retry.latest === targetVersion
+        && retry.kind === kind && bundle.version === targetVersion && manager.installBundle) {
+        outcomes[idx] = { kind: 'plan', item: retry }
+        continue
+      }
+      try {
+        if (kind === 'registry') {
+          const list = await listVersions(bundle.name, {}, signal)
+          if (list.status === 'refused') {
+            outcomes[idx] = { kind: 'unavailable', item: { packageName: bundle.name, version: targetVersion, reason: sanitizeUntrustedText(list.reason, 200) } }
+            continue
+          }
+          const match = list.versions.find(v => normalizeVersion(v.version) === targetVersion)
+          if (!match) {
+            outcomes[idx] = { kind: 'unavailable', item: { packageName: bundle.name, version: targetVersion, reason: `Confirmed version ${targetVersion} is not available as a newer release on the registry.` } }
+            continue
+          }
+          if (!match.bundle) {
+            outcomes[idx] = { kind: 'unavailable', item: { packageName: bundle.name, version: targetVersion, reason: `Confirmed version ${targetVersion} lacks a dsh.bundle declaration.` } }
+            continue
+          }
+          if (match.incompatible !== undefined) {
+            const info = classifyIncompatibleItems([match.incompatible], deps.dshVersion)
+            const req = info.requirementsText ? ` (${sanitizeUntrustedText(info.requirementsText, 120)})` : ''
+            const reason = info.direction === 'host-too-old'
+              ? `Confirmed version ${targetVersion} requires a newer DSH host${req}; upgrade DSH first.`
+              : info.direction === 'plugin-too-old'
+                ? `Confirmed version ${targetVersion} only supports older DSH releases${req} and is incompatible with this DSH host.`
+                : `Confirmed version ${targetVersion} is incompatible with this DSH host${req}.`
+            outcomes[idx] = { kind: 'unavailable', item: { packageName: bundle.name, version: targetVersion, reason } }
+            continue
+          }
+          outcomes[idx] = {
+            kind: 'plan',
+            item: {
+              packageName: bundle.name,
+              installed: list.installed || bundle.version || '',
+              latest: normalizeVersion(match.version),
+              prerelease: match.prerelease,
+              kind: 'registry',
+              self: bundle.name === PACKAGE_NAME,
+              source: { registry: list.registry },
+            },
+          }
+        } else {
+          if (!market) {
+            outcomes[idx] = { kind: 'unavailable', item: { packageName: bundle.name, version: targetVersion, reason: 'Git update discovery requires the official pluginMarket service.' } }
+            continue
+          }
+          const gitSources = await loadGitSources()
+          if (gitSources.length === 0) {
+            outcomes[idx] = { kind: 'unavailable', item: { packageName: bundle.name, version: targetVersion, reason: 'No subscription index is configured for Git updates.' } }
+            continue
+          }
+          const resolved = await resolveGitUpdate(market, gitSources, bundle.name, targetVersion, true, signal)
+          if (!resolved.found) {
+            const detail = resolved.warnings.length > 0
+              ? sanitizeUntrustedText(resolved.warnings.join('; '), 220)
+              : `Confirmed version ${targetVersion} is not available as a compatible update in configured subscription indexes.`
+            outcomes[idx] = { kind: 'unavailable', item: { packageName: bundle.name, version: targetVersion, reason: detail } }
+            continue
+          }
+          outcomes[idx] = {
+            kind: 'plan',
+            item: {
+              packageName: bundle.name,
+              installed: bundle.version ?? '',
+              latest: resolved.found.version,
+              prerelease: resolved.found.prerelease,
+              kind: 'git',
+              self: bundle.name === PACKAGE_NAME,
+              source: { spec: resolved.found.spec },
+            },
+          }
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error
+        const reason = error instanceof Error ? error.message : String(error)
+        outcomes[idx] = { kind: 'unavailable', item: { packageName: bundle.name, version: targetVersion, reason: sanitizeUntrustedText(reason, 200) } }
+      }
     }
+  }))
+
+  for (const outcome of outcomes) {
+    if (outcome === undefined) continue
+    if (outcome.kind === 'plan') plan.push(outcome.item)
+    else unavailable.push(outcome.item)
   }
 
   return {

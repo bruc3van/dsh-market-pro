@@ -1,4 +1,4 @@
-import { useMemo, type ReactElement } from 'react'
+import { useMemo, useState, type ReactElement } from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
   MarketCatalog,
@@ -67,6 +67,7 @@ export function CardFavoriteButton({
   readonly t: MarketLocale
   readonly onClick: () => void
 }): ReactElement {
+  const [popping, setPopping] = useState(false)
   const label = starred ? t('favorites.unstarAria', { name }) : t('favorites.starAria', { name })
   const tooltip = starred ? t('favorites.unstar') : t('favorites.star')
   return (
@@ -75,10 +76,15 @@ export function CardFavoriteButton({
         type="button"
         className="dsh_market_favoriteBtn"
         data-starred={starred ? 'true' : undefined}
+        data-star-pop={popping ? 'true' : undefined}
         aria-pressed={starred}
         aria-label={label}
         disabled={disabled}
-        onClick={onClick}
+        onClick={() => {
+          if (!starred) setPopping(true)
+          onClick()
+        }}
+        onAnimationEnd={() => setPopping(false)}
       >
         <FavoriteStarIcon filled={starred} />
       </button>

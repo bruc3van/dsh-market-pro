@@ -81,6 +81,9 @@ const reactModule = {
     const fn = requireDispatcher('useContext').useContext
     return fn ? fn(ctx) : (ctx._currentValue as T)
   },
+  useDeferredValue<T>(value: T) {
+    return value
+  },
 }
 
 const primitivesStub = {
@@ -209,6 +212,13 @@ export function createTestRenderer() {
       const key = element.key === null || element.key === undefined ? '' : `#${String(element.key)}`
       const nextPath = `${path}/${name}${key}`
       return expand(renderComponent(element.type as (props: any) => ReactNode, element.props ?? {}, nextPath), nextPath)
+    }
+    if (typeof element.type === 'object' && element.type !== null && 'type' in element.type && typeof (element.type as { type: unknown }).type === 'function') {
+      const inner = (element.type as { type: (props: any) => ReactNode }).type
+      const name = inner.name || 'memo'
+      const key = element.key === null || element.key === undefined ? '' : `#${String(element.key)}`
+      const nextPath = `${path}/${name}${key}`
+      return expand(renderComponent(inner, element.props ?? {}, nextPath), nextPath)
     }
     if (typeof element.type === 'object' && element.type !== null && 'render' in element.type) {
       const renderFn = (element.type as { render: (props: any, ref: unknown) => ReactNode }).render

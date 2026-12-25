@@ -21,22 +21,61 @@ export type JsDelivrHost = (typeof JSDELIVR_HOSTS)[number]
 export const JSDELIVR_PROMOTE_THRESHOLD = 2
 
 const JSDELIVR_HOST_SET = new Set<string>(JSDELIVR_HOSTS)
+const GITHUB_AVATAR_HOST = 'avatars.githubusercontent.com'
+const FAILED_ICON_CACHE_TTL_MS = 10 * 60 * 1_000
+const FAILED_ICON_CACHE_MAX = 500
 
 /** Session-scoped preferred jsDelivr edge learned after consecutive verified failovers. */
 let preferredJsDelivrHost: JsDelivrHost | null = null
 let pendingPromoteHost: JsDelivrHost | null = null
 let pendingPromoteCount = 0
+const failedIconUrls = new Map<string, number>()
 
 /** Inspect the session-preferred jsDelivr edge (used by tests). */
 export function getPreferredJsDelivrHost(): JsDelivrHost | null {
   return preferredJsDelivrHost
 }
 
-/** Reset the session-preferred jsDelivr edge and failover counters (used by tests). */
+/** Reset the session-preferred jsDelivr edge, failover counters, and negative icon cache (used by tests). */
 export function resetPreferredJsDelivrHost(): void {
   preferredJsDelivrHost = null
   pendingPromoteHost = null
   pendingPromoteCount = 0
+  failedIconUrls.clear()
+}
+
+/** Record an icon URL that failed to load so subsequent mounts/pages skip re-requesting it within the TTL. */
+export function noteIconFailed(url: string | undefined, now = Date.now()): void {
+  const trimmed = typeof url === 'string' ? url.trim() : ''
+  if (trimmed === '' || trimmed.startsWith('data:')) return
+  if (failedIconUrls.has(trimmed)) failedIconUrls.delete(trimmed)
+  while (failedIconUrls.size >= FAILED_ICON_CACHE_MAX) {
+    const oldest = failedIconUrls.keys().next().value
+    if (oldest === undefined) break
+    failedIconUrls.delete(oldest)
+  }
+  failedIconUrls.set(trimmed, now + FAILED_ICON_CACHE_TTL_MS)
+}
+
+/** Whether an icon URL recently failed within the negative-cache TTL. */
+export function isIconUrlFailed(url: string | undefined, now = Date.now()): boolean {
+  const trimmed = typeof url === 'string' ? url.trim() : ''
+  if (trimmed === '' || trimmed.startsWith('data:')) return false
+  const expiresAt = failedIconUrls.get(trimmed)
+  if (expiresAt === undefined) return false
+  if (expiresAt <= now) {
+    failedIconUrls.delete(trimmed)
+    return false
+  }
+  return true
+}
+
+function isGitHubAvatarUrl(raw: string): boolean {
+  try {
+    return new URL(raw).hostname === GITHUB_AVATAR_HOST
+  } catch {
+    return false
+  }
 }
 
 function parseJsDelivrUrl(raw: string): URL | null {
@@ -94,8 +133,16 @@ export interface LogoSourceChain {
  */
 export function logoSourceChainOf(src: string | undefined, avatar: string | undefined): LogoSourceChain {
   const primarySources = iconCandidatesOf(src)
-  const combined = [...primarySources, avatar].filter(
-    (value, index, all): value is string => typeof value === 'string' && value !== '' && all.indexOf(value) === index,
+  // Avoid retrying a second avatars.githubusercontent.com URL when the primary
+  // source already targets GitHub avatars (e.g. featured skills by numeric id).
+  const includeAvatar = typeof avatar === 'string' && avatar !== ''
+    && !(primarySources.length > 0 && isGitHubAvatarUrl(avatar) && primarySources.some(isGitHubAvatarUrl))
+  const combined = [...primarySources, ...(includeAvatar ? [avatar] : [])].filter(
+    (value, index, all): value is string =>
+      typeof value === 'string'
+      && value !== ''
+      && all.indexOf(value) === index
+      && !isIconUrlFailed(value),
   )
   return {
     sources: combined,
@@ -136,11 +183,23 @@ export function logoPlaceholderLetter(name: string): string {
  *   failovers succeed, preventing a single transient error from flipping the session.
  */
 export function noteIconLoaded(originalSrc: string | undefined, loadedUrl: string, failedBeforeLoad: boolean): void {
-  if (typeof originalSrc !== 'string' || parseJsDelivrUrl(originalSrc.trim()) === null) return
-  const loaded = parseJsDelivrUrl(loadedUrl)
+  const trimmedLoaded = typeof loadedUrl === 'string' ? loadedUrl.trim() : ''
+  if (trimmedLoaded !== '') failedIconUrls.delete(trimmedLoaded)
+  if (typeof originalSrc !== 'string') return
+  const trimmedOriginal = originalSrc.trim()
+  const origin = parseJsDelivrUrl(trimmedOriginal)
+  if (origin === null) return
+  const loaded = parseJsDelivrUrl(trimmedLoaded)
   if (loaded === null) return
   const host = loaded.hostname as JsDelivrHost
-  if (!failedBeforeLoad) {
+  let skippedFailedPrimary = host !== origin.hostname && isIconUrlFailed(trimmedOriginal)
+  if (!skippedFailedPrimary && preferredJsDelivrHost !== null && host !== preferredJsDelivrHost) {
+    const preferredUrl = new URL(origin.href)
+    preferredUrl.hostname = preferredJsDelivrHost
+    skippedFailedPrimary = isIconUrlFailed(preferredUrl.href)
+  }
+  const effectiveFailover = failedBeforeLoad || skippedFailedPrimary
+  if (!effectiveFailover) {
     pendingPromoteHost = null
     pendingPromoteCount = 0
     return

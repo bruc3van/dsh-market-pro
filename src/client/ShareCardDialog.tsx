@@ -177,20 +177,51 @@ export function ShareCardDialog({
       : { mode: 'stack', plugins: content.plugins, options: cardOptions }
   }, [content, cardOptions])
 
+  const lastTextInputRef = useRef({ author, note })
   useEffect(() => {
     if (!ready || doc === null) return
     const canvas = canvasRef.current
     if (!canvas) return
-    const artwork = loadShareCardArtwork(doc.options.theme)
-    if (artwork === undefined) {
-      renderShareCardDocument(canvas, doc, previewAssets)
-      return
-    }
+    const prevText = lastTextInputRef.current
+    const textChanged = prevText.author !== doc.options.author || prevText.note !== doc.options.note
+    lastTextInputRef.current = { author: doc.options.author, note: doc.options.note }
     let cancelled = false
-    void artwork.then((image) => {
-      if (!cancelled) renderShareCardDocument(canvas, doc, { ...previewAssets, artwork: image })
-    })
-    return () => { cancelled = true }
+    let rafId: number | null = null
+    let timerId: ReturnType<typeof setTimeout> | null = null
+    const draw = () => {
+      if (cancelled) return
+      const artwork = loadShareCardArtwork(doc.options.theme)
+      if (artwork === undefined) {
+        renderShareCardDocument(canvas, doc, previewAssets)
+        return
+      }
+      void artwork.then((image) => {
+        if (!cancelled) renderShareCardDocument(canvas, doc, { ...previewAssets, artwork: image })
+      })
+    }
+    const scheduleDraw = () => {
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = null
+          draw()
+        })
+      } else {
+        draw()
+      }
+    }
+    if (textChanged) {
+      timerId = setTimeout(() => {
+        timerId = null
+        scheduleDraw()
+      }, 80)
+    } else {
+      scheduleDraw()
+    }
+    return () => {
+      cancelled = true
+      if (timerId !== null) clearTimeout(timerId)
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+    }
   }, [ready, doc, previewAssets])
 
   const updateAuthor = (value: string): void => {

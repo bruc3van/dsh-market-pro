@@ -54,7 +54,7 @@ import {
 import {
   PROFILE_PATCH_FILENAME,
   atomicWrite,
-  desktopSeatBundles,
+  desktopSeatBundlesAsync,
   desktopSeatDir,
   readBundleInfo,
   readManifest,
@@ -64,7 +64,7 @@ import {
   resolveProfileDir,
   setEntryDisabled,
   seatHasOtherReferences,
-  unregisteredPlugins,
+  unregisteredPluginsAsync,
   userBundles,
   writeManifest,
   type BundleLocaleMeta,
@@ -428,8 +428,10 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
   }> => {
     const manifest = await readManifest(profileDir)
     const bundles = userBundles(manifest)
-    const unregistered = unregisteredPlugins(manifest, profileDir)
-    const seats = desktopSeatBundles(manifest, profileDir)
+    const [unregistered, seats] = await Promise.all([
+      unregisteredPluginsAsync(manifest, profileDir),
+      desktopSeatBundlesAsync(manifest, profileDir),
+    ])
     const hostIcons = new Map<string, string>()
     const hostMeta = new Map<string, BundleLocaleMeta>()
     const hostErrors = new Map<string, MarketHostError>()

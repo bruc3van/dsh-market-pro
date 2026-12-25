@@ -4,7 +4,7 @@
  */
 import { registryPlan } from '@deepseek-ai/dsh-plugin-manager/registry'
 import type { BundleInfo, PluginRegistries } from '@deepseek-ai/dsh-plugin-manager/types'
-import { errorText, fetchFollowing, readJson } from './catalogTransport.ts'
+import { errorText, fetchFollowing, readJson, runMirrorRace } from './catalogTransport.ts'
 import {
   boundDshEngineRange,
   classifyRequirementRecord,
@@ -41,6 +41,7 @@ export interface ListRecentNpmVersionsOptions {
   readonly dshVersion?: string
   readonly pluginManager?: () => HostPluginManagerVersionsFace | undefined
   readonly signal?: AbortSignal
+  readonly disposeSignal?: AbortSignal
   readonly fetchPackument?: (url: string, signal?: AbortSignal) => Promise<PackumentFetchOutcome>
   readonly limit?: number
 }
@@ -256,18 +257,92 @@ function classifySpecAsNonNpm(spec: string | undefined, packageName: string): st
   return undefined
 }
 
-async function defaultFetchPackument(url: string, signal?: AbortSignal): Promise<PackumentFetchOutcome> {
+const NPM_PACKUMENT_CACHE_TTL_MS = 3 * 60 * 1_000
+const NPM_PACKUMENT_CACHE_MAX = 64
+const NPM_RACE_HEDGE_DELAY_MS = 1_500
+const NPM_RACE_BODY_GRACE_MS = 8_000
+
+interface CachedNpmVersionsEntry {
+  readonly expiresAt: number
+  readonly registry: string
+  readonly etag: string
+  readonly result: Extract<RecentNpmVersionsResult, { status: 'listed' }>
+}
+
+const npmVersionsCache = new Map<string, CachedNpmVersionsEntry>()
+const npmVersionsInFlight = new Map<string, {
+  readonly promise: Promise<RecentNpmVersionsResult>
+  readonly controller: AbortController
+  waiters: number
+}>()
+let preferredNpmRegistry = ''
+
+function readCachedNpmVersions(key: string, now = Date.now()): CachedNpmVersionsEntry | undefined {
+  const entry = npmVersionsCache.get(key)
+  if (entry === undefined) return undefined
+  if (entry.expiresAt <= now) return undefined
+  npmVersionsCache.delete(key)
+  npmVersionsCache.set(key, entry)
+  return entry
+}
+
+function writeCachedNpmVersions(key: string, entry: CachedNpmVersionsEntry): void {
+  if (npmVersionsCache.has(key)) npmVersionsCache.delete(key)
+  while (npmVersionsCache.size >= NPM_PACKUMENT_CACHE_MAX) {
+    const oldest = npmVersionsCache.keys().next().value
+    if (oldest === undefined) break
+    npmVersionsCache.delete(oldest)
+  }
+  npmVersionsCache.set(key, entry)
+}
+
+function orderRegistriesWithPreferred(registries: readonly string[]): readonly string[] {
+  if (preferredNpmRegistry === '' || !registries.includes(preferredNpmRegistry)) return registries
+  return [preferredNpmRegistry, ...registries.filter(entry => entry !== preferredNpmRegistry)]
+}
+
+async function fetchPackumentWithEtag(
+  url: string,
+  etag: string,
+  signal?: AbortSignal,
+  onHeaders?: () => void,
+): Promise<(PackumentFetchOutcome & { readonly etag?: string; readonly notModified?: boolean })> {
   try {
-    const response = await fetchFollowing(url, '', signal)
+    const response = await fetchFollowing(url, etag, signal)
+    if (response.status === 304) {
+      await response.body?.cancel().catch(() => undefined)
+      onHeaders?.()
+      return { ok: true, packument: undefined, notModified: true, etag }
+    }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined)
       return { ok: false, status: response.status, reason: `HTTP ${String(response.status)}` }
     }
-    const packument = await readJson(response)
-    return { ok: true, packument }
+    onHeaders?.()
+    const nextEtag = response.headers.get('etag')?.trim() ?? ''
+    const packument = await readJson(response, undefined, signal)
+    return { ok: true, packument, etag: nextEtag }
   } catch (error) {
     return { ok: false, reason: errorText(error) }
   }
+}
+
+async function defaultFetchPackument(url: string, signal?: AbortSignal): Promise<PackumentFetchOutcome> {
+  const outcome = await fetchPackumentWithEtag(url, '', signal)
+  return outcome.ok ? { ok: true, packument: outcome.packument } : outcome
+}
+
+function raceWithCallerSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return promise
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Request aborted.'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('Request aborted.'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      error => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
 }
 
 /**
@@ -359,9 +434,165 @@ export async function listRecentNpmVersionsOnHost(
   if (registries.length === 0) {
     return { status: 'refused', packageName, problem: 'unknown', reason: 'The host npm registry is unavailable.' }
   }
-  const fetchPackument = options.fetchPackument ?? defaultFetchPackument
   const encodedPath = encodeNpmPackagePath(packageName)
 
+  if (options.fetchPackument === undefined) {
+    const callerSignal = options.disposeSignal === undefined
+      ? signal
+      : signal === undefined
+        ? options.disposeSignal
+        : AbortSignal.any([signal, options.disposeSignal])
+    if (callerSignal?.aborted) {
+      return { status: 'refused', packageName, problem: 'unknown', reason: 'Request aborted.' }
+    }
+    const cacheKey = `${packageName}\0${installed}\0${dshVersion ?? ''}\0${String(limit)}\0${registries.join(',')}`
+    const fresh = readCachedNpmVersions(cacheKey)
+    if (fresh !== undefined) return fresh.result
+
+    let entry = npmVersionsInFlight.get(cacheKey)
+    if (entry === undefined || entry.controller.signal.aborted) {
+      const stale = npmVersionsCache.get(cacheKey)
+      const ordered = orderRegistriesWithPreferred(registries)
+      const controller = new AbortController()
+      const sharedSignal = options.disposeSignal === undefined
+        ? controller.signal
+        : AbortSignal.any([controller.signal, options.disposeSignal])
+      const sharedPromise = (async (): Promise<RecentNpmVersionsResult> => {
+        let notFoundCount = 0
+        const failures: string[] = []
+        type RaceHit = {
+          readonly registry: string
+          readonly etag: string
+          readonly result: Extract<RecentNpmVersionsResult, { status: 'listed' }>
+        }
+        try {
+          const hit = await runMirrorRace<RaceHit>({
+            targets: ordered,
+            hedgeDelayMs: NPM_RACE_HEDGE_DELAY_MS,
+            bodyHedgeDelayMs: NPM_RACE_BODY_GRACE_MS,
+            disposeSignal: sharedSignal,
+            attempt: async (registry, raceSignal, onHeaders) => {
+              const url = `${registry}/${encodedPath}`
+              const condEtag = stale !== undefined && stale.registry === registry ? stale.etag : ''
+              const outcome = await fetchPackumentWithEtag(url, condEtag, raceSignal, onHeaders)
+              if (!outcome.ok) {
+                if (outcome.status === 404) notFoundCount += 1
+                failures.push(`${registry}: ${outcome.reason}`)
+                throw new Error(outcome.reason)
+              }
+              if (outcome.notModified) {
+                if (stale !== undefined && condEtag !== '' && stale.registry === registry) {
+                  return { registry, etag: stale.etag, result: stale.result }
+                }
+                const reason = 'unexpected HTTP 304 without cached metadata'
+                failures.push(`${registry}: ${reason}`)
+                throw new Error(reason)
+              }
+              let selected: ReturnType<typeof selectRecentNpmVersions>
+              try {
+                selected = selectRecentNpmVersions(outcome.packument, {
+                  installed,
+                  dshVersion,
+                  limit,
+                })
+              } catch (error) {
+                const reason = error instanceof Error ? error.message : String(error)
+                failures.push(`${registry}: ${reason}`)
+                throw error
+              }
+              return {
+                registry,
+                etag: outcome.etag ?? '',
+                result: {
+                  status: 'listed',
+                  packageName,
+                  installed,
+                  registry,
+                  versions: selected.versions,
+                  totalVersions: selected.totalVersions,
+                },
+              }
+            },
+            evaluate: value => ({ accept: true, value }),
+            onExhausted: () => {
+              throw new Error(failures.join('; ') || `Could not read npm versions for ${packageName}.`)
+            },
+          })
+          preferredNpmRegistry = hit.registry
+          writeCachedNpmVersions(cacheKey, {
+            expiresAt: Date.now() + NPM_PACKUMENT_CACHE_TTL_MS,
+            registry: hit.registry,
+            etag: hit.etag,
+            result: hit.result,
+          })
+          return hit.result
+        } catch {
+          const allNotFound = notFoundCount > 0 && notFoundCount === ordered.length
+          return {
+            status: 'refused',
+            packageName,
+            problem: allNotFound ? 'not-found' : failures.length > 0 ? 'network' : 'unknown',
+            reason: clipText(
+              failures.length > 0 ? failures.join('; ') : `Could not read npm versions for ${packageName}.`,
+              MAX_REASON_LENGTH,
+            ),
+          }
+        }
+      })()
+      void sharedPromise.catch(() => undefined)
+      entry = { promise: sharedPromise, controller, waiters: 0 }
+      npmVersionsInFlight.set(cacheKey, entry)
+      const activeEntry = entry
+      void sharedPromise.finally(() => {
+        if (npmVersionsInFlight.get(cacheKey) === activeEntry) {
+          npmVersionsInFlight.delete(cacheKey)
+        }
+      })
+    }
+
+    const activeEntry = entry
+    activeEntry.waiters += 1
+    try {
+      return await new Promise<RecentNpmVersionsResult>((resolve, reject) => {
+        let settled = false
+        const onAbort = () => {
+          if (settled) return
+          settled = true
+          activeEntry.waiters -= 1
+          if (activeEntry.waiters <= 0) {
+            if (npmVersionsInFlight.get(cacheKey) === activeEntry) npmVersionsInFlight.delete(cacheKey)
+            activeEntry.controller.abort(callerSignal?.reason)
+          }
+          reject(callerSignal?.reason ?? new DOMException('The operation was aborted', 'AbortError'))
+        }
+        if (callerSignal?.aborted) {
+          onAbort()
+          return
+        }
+        callerSignal?.addEventListener('abort', onAbort, { once: true })
+        activeEntry.promise.then(
+          (value) => {
+            if (settled) return
+            settled = true
+            callerSignal?.removeEventListener('abort', onAbort)
+            activeEntry.waiters -= 1
+            resolve(value)
+          },
+          (error) => {
+            if (settled) return
+            settled = true
+            callerSignal?.removeEventListener('abort', onAbort)
+            activeEntry.waiters -= 1
+            reject(error)
+          },
+        )
+      })
+    } catch {
+      return { status: 'refused', packageName, problem: 'unknown', reason: 'Request aborted.' }
+    }
+  }
+
+  const fetchPackument = options.fetchPackument
   let notFoundCount = 0
   const failures: string[] = []
   for (const registry of registries) {

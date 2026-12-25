@@ -702,11 +702,7 @@ async function fetchBufferWithLimit(
 ): Promise<{ readonly ok: true; readonly buffer: Buffer } | { readonly ok: false; readonly status: number; readonly errorBody: string }> {
   const deadline = createRequestDeadline(signal, timeouts)
   try {
-    const response = await fetchImpl(url, {
-      headers,
-      redirect: 'follow',
-      signal: deadline.signal,
-    })
+    const response = await fetchSkillFollowing(fetchImpl, url, headers, deadline.signal)
     if (!response.ok) {
       let errorBody = ''
       if (response.status === 403 && response.body !== null) {
@@ -735,6 +731,92 @@ async function fetchBufferWithLimit(
  * (`data.jsdelivr.com`) and Fastly/GCore/TestingCF/CDN edges when
  * `codeload.github.com` and `api.github.com` fail or stall.
  */
+const SESSION_SOURCE_PREFERENCE_TTL_MS = 30 * 60 * 1_000
+const SKILL_MAX_REDIRECTS = 5
+let sessionPreferredJsDelivrHost = ''
+let sessionPreferredJsDelivrAt = 0
+let sessionPreferredSourceKind: 'archive' | 'jsdelivr' | '' = ''
+let sessionPreferredSourceAt = 0
+
+function isAllowedSkillRedirectHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase()
+  return lower === 'codeload.github.com'
+    || lower === 'api.github.com'
+    || lower === 'github.com'
+    || lower === 'data.jsdelivr.com'
+    || lower.endsWith('.githubusercontent.com')
+    || lower.endsWith('.jsdelivr.net')
+}
+
+function waitWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function fetchSkillFollowing(
+  fetchImpl: typeof fetch,
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  signal: AbortSignal,
+): Promise<Response> {
+  const initial = new URL(url)
+  if ((initial.protocol !== 'https:' && initial.protocol !== 'http:') || initial.username !== '' || initial.password !== '') {
+    throw new Error(`skill download requested an unsupported URL (${initial.protocol})`)
+  }
+  const restrictRedirects = isAllowedSkillRedirectHost(initial.hostname)
+  let current = initial.href
+  for (let hop = 0; ; hop += 1) {
+    const currentUrl = new URL(current)
+    const response = await fetchImpl(current, {
+      headers,
+      redirect: 'manual',
+      signal,
+    })
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response
+    const location = response.headers.get('location')
+    if (location === null || location === '') {
+      void response.body?.cancel().catch(() => undefined)
+      throw new Error(`skill download HTTP ${String(response.status)} without a location`)
+    }
+    if (hop + 1 > SKILL_MAX_REDIRECTS) {
+      void response.body?.cancel().catch(() => undefined)
+      throw new Error('skill download redirected too many times')
+    }
+    let next: URL
+    try {
+      next = new URL(location, current)
+    } catch {
+      void response.body?.cancel().catch(() => undefined)
+      throw new Error('skill download redirected to an invalid URL')
+    }
+    if (
+      (next.protocol !== 'https:' && !(next.protocol === 'http:' && currentUrl.protocol === 'http:'))
+      || next.username !== ''
+      || next.password !== ''
+    ) {
+      void response.body?.cancel().catch(() => undefined)
+      throw new Error(`skill download redirected to an unsupported URL (${next.protocol})`)
+    }
+    if (restrictRedirects && (!isAllowedSkillRedirectHost(next.hostname) || next.port !== '')) {
+      void response.body?.cancel().catch(() => undefined)
+      throw new Error(`skill download redirected to a disallowed host (${next.hostname})`)
+    }
+    void response.body?.cancel().catch(() => undefined)
+    current = next.href
+  }
+}
+
 export async function fetchSkillSubdirFromJsDelivr(
   source: string,
   ref: string,
@@ -816,7 +898,13 @@ export async function fetchSkillSubdirFromJsDelivr(
   const batchSignal = AbortSignal.any([signal, batchController.signal])
   let totalBytes = 0
   let cursor = 0
-  let preferredHostIndex = 0
+  const useSessionHostPref = options.fileHosts === undefined
+  const rememberedHostIdx = useSessionHostPref
+    && sessionPreferredJsDelivrHost !== ''
+    && Date.now() - sessionPreferredJsDelivrAt < SESSION_SOURCE_PREFERENCE_TTL_MS
+    ? fileHosts.indexOf(sessionPreferredJsDelivrHost)
+    : -1
+  let preferredHostIndex = rememberedHostIdx >= 0 ? rememberedHostIdx : 0
   let workerError: string | undefined
 
   const failBatch = (reason: string): void => {
@@ -852,6 +940,13 @@ export async function fetchSkillSubdirFromJsDelivr(
         )
         if (!fileFetch.ok) {
           fileErr = `HTTP ${String(fileFetch.status)} from ${host}`
+          if (useSessionHostPref && sessionPreferredJsDelivrHost === host) {
+            sessionPreferredJsDelivrHost = ''
+            sessionPreferredJsDelivrAt = 0
+          }
+          if ((fileFetch.status === 429 || fileFetch.status >= 500) && i + 1 < order.length) {
+            await waitWithAbort(150 + Math.floor(Math.random() * 150), batchSignal)
+          }
           continue
         }
         const buf = fileFetch.buffer
@@ -868,9 +963,17 @@ export async function fetchSkillSubdirFromJsDelivr(
           executeBits.set(candidate.relPath, 0o111)
         }
         preferredHostIndex = fileHosts.indexOf(host)
+        if (useSessionHostPref && preferredHostIndex >= 0) {
+          sessionPreferredJsDelivrHost = host
+          sessionPreferredJsDelivrAt = Date.now()
+        }
         return
       } catch (error) {
         if (batchSignal.aborted) return
+        if (useSessionHostPref && sessionPreferredJsDelivrHost === host) {
+          sessionPreferredJsDelivrHost = ''
+          sessionPreferredJsDelivrAt = 0
+        }
         fileErr = describeErrorWithCode(error)
         if (fileErr.includes('exceed')) {
           failBatch(fileErr)
@@ -978,10 +1081,14 @@ export async function installFeaturedSkillOnHost(
     | { readonly ok: true; readonly files: ReadonlyMap<string, Buffer>; readonly executeBits?: ReadonlyMap<string, number> }
     | { readonly ok: false; readonly error: string }
 
-  const candidates: SourceCandidate[] = [
-    ...urls.map(url => ({ kind: 'archive' as const, url })),
-    ...(options.jsDelivrFallback !== false ? [{ kind: 'jsdelivr' as const }] : []),
-  ]
+  const useSessionSourcePref = options.archiveUrls === undefined && options.fetchImpl === undefined
+  const preferJsDelivr = useSessionSourcePref
+    && sessionPreferredSourceKind === 'jsdelivr'
+    && Date.now() - sessionPreferredSourceAt < SESSION_SOURCE_PREFERENCE_TTL_MS
+    && options.jsDelivrFallback !== false
+  const candidates: SourceCandidate[] = preferJsDelivr
+    ? [{ kind: 'jsdelivr' as const }, ...urls.map(url => ({ kind: 'archive' as const, url }))]
+    : [...urls.map(url => ({ kind: 'archive' as const, url })), ...(options.jsDelivrFallback !== false ? [{ kind: 'jsdelivr' as const }] : [])]
 
   const fetchArchiveCandidate = async (
     url: string,
@@ -990,14 +1097,15 @@ export async function installFeaturedSkillOnHost(
   ): Promise<SourceOutcome> => {
     const deadline = createRequestDeadline(raceSignal, timeouts)
     try {
-      const response = await fetchImpl(url, {
-        headers: {
+      const response = await fetchSkillFollowing(
+        fetchImpl,
+        url,
+        {
           'user-agent': 'dsh-market-pro',
           accept: 'application/gzip, application/octet-stream, */*',
         },
-        redirect: 'follow',
-        signal: deadline.signal,
-      })
+        deadline.signal,
+      )
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined)
         return { ok: false, error: `HTTP ${String(response.status)} from ${new URL(url).hostname}` }
@@ -1124,6 +1232,10 @@ export async function installFeaturedSkillOnHost(
           return
         }
         if (outcome.ok) {
+          if (useSessionSourcePref) {
+            sessionPreferredSourceKind = candidate.kind
+            sessionPreferredSourceAt = Date.now()
+          }
           settle({ ok: true, files: outcome.files, executeBits: outcome.executeBits })
           return
         }

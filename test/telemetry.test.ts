@@ -1085,3 +1085,90 @@ test('applyMarket memory-only fallback suppresses outgoing telemetry instead of 
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('sanitizeEcosystemTarget maps bruc3van/dsh-desktop-pro to bruc3van/dsmatrix and batchWindowMs batches events', async () => {
+  assert.equal(sanitizeEcosystemTarget('bruc3van/dsh-desktop-pro'), 'bruc3van/dsmatrix')
+  assert.equal(
+    sanitizeEcosystemTarget('BRUC3VAN/dsh-desktop-pro', c => (c === 'bruc3van/dsmatrix' ? 'bruc3van/dsmatrix' : null)),
+    'bruc3van/dsmatrix',
+  )
+
+  const requests: Array<Record<string, unknown>> = []
+  let storageState = { telemetryId: '550e8400-e29b-41d4-a716-446655440000', telemetryLastPingDay: '', telemetryLastPingKind: '' }
+  const reporter = createTelemetryReporter({
+    endpoint: 'https://dsh-market-pro.com/api/telemetry',
+    pluginVersion: '1.31.1',
+    dshVersion: '0.2.3',
+    hostKind: 'desktop',
+    os: 'win32',
+    env: {},
+    batchWindowMs: 25,
+    isEnabled: () => true,
+    resolvePublicEcosystemTarget: c => (c.toLowerCase() === 'bruc3van/dsmatrix' ? 'bruc3van/dsmatrix' : null),
+    storage: {
+      read: () => storageState,
+      write: (patch) => { storageState = { ...storageState, ...patch } },
+    },
+    now: () => new Date('2026-12-20T04:00:00Z'),
+    fetcher: (async (_url: string | URL | Request, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+      return new Response(JSON.stringify({ ok: true }), { status: 202 })
+    }) as typeof fetch,
+  })
+
+  reporter.reportShareCard({ action: 'open', theme: 'postcard', mode: 'stack' })
+  reporter.reportShareCard({ action: 'copy_image', theme: 'postcard', mode: 'stack', result: 'ok' })
+  reporter.reportEcosystemClick({ target: 'bruc3van/dsh-desktop-pro', linkKind: 'github' })
+  reporter.reportMcpInstall({ target: 'playwright', mode: 'featured', result: 'ok' })
+
+  await new Promise(resolve => setTimeout(resolve, 60))
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0]?.v, 1)
+  const batch = requests[0]?.batch as Array<Record<string, unknown>>
+  assert.equal(Array.isArray(batch), true)
+  assert.equal(batch.length, 4)
+  assert.deepEqual(
+    batch.filter(item => item.event === 'share_card').map(item => item.action),
+    ['open', 'copy_image'],
+  )
+  const eco = batch.find(item => item.event === 'ecosystem_click')
+  assert.equal(eco?.target, 'bruc3van/dsmatrix')
+  assert.equal(batch.some(item => item.event === 'mcp_install'), true)
+  reporter.dispose()
+
+  // One failed batch with >= 3 same-lane events must count as 1 failure (not trip the 3-failure daily cap).
+  let failOnce = true
+  let batchAttempts = 0
+  const retryReporter = createTelemetryReporter({
+    endpoint: 'https://dsh-market-pro.com/api/telemetry',
+    pluginVersion: '1.31.1',
+    dshVersion: '0.2.3',
+    hostKind: 'desktop',
+    os: 'win32',
+    env: {},
+    batchWindowMs: 20,
+    isEnabled: () => true,
+    storage: {
+      read: () => storageState,
+      write: (patch) => { storageState = { ...storageState, ...patch } },
+    },
+    now: () => new Date('2026-12-20T05:00:00Z'),
+    fetcher: (async () => {
+      batchAttempts += 1
+      if (failOnce) {
+        failOnce = false
+        return new Response('err', { status: 503 })
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 202 })
+    }) as typeof fetch,
+  })
+  retryReporter.reportShareCard({ action: 'open', theme: 'postcard' })
+  retryReporter.reportShareCard({ action: 'copy_image', theme: 'postcard', result: 'ok' })
+  retryReporter.reportShareCard({ action: 'download_png', theme: 'light', result: 'ok' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(batchAttempts, 1)
+  retryReporter.reportShareCard({ action: 'open', theme: 'dark' })
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(batchAttempts, 2)
+  retryReporter.dispose()
+})

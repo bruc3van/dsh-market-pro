@@ -9,9 +9,9 @@
  * @deepseek-ai/dsh-* plus cordis while bundling schemastery (the Loader
  * validates Config against the schema).
  */
-import { build } from 'esbuild'
+import { build, transform } from 'esbuild'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -25,6 +25,10 @@ if (packageVersion !== manifestVersion) {
 }
 
 mkdirSync('lib', { recursive: true })
+mkdirSync('lib/share-card-art', { recursive: true })
+for (const art of ['whale-chibi.webp', 'whale-portrait.webp']) {
+  copyFileSync(`src/client/share-card-art/${art}`, `lib/share-card-art/${art}`)
+}
 
 const dshExternal = ['@deepseek-ai/cordis', '@deepseek-ai/dsh-*']
 
@@ -91,6 +95,26 @@ for (const entry of hostEntries) {
   }
 }
 
+const minifyInlineCssPlugin = {
+  name: 'minify-inline-css',
+  setup(pluginBuild) {
+    pluginBuild.onLoad({ filter: /[\\/]src[\\/]client[\\/]styles\.ts$/ }, async (args) => {
+      const source = readFileSync(args.path, 'utf8')
+      const marker = 'export const cssText = `'
+      const start = source.indexOf(marker)
+      const end = start >= 0 ? source.indexOf('\n`', start + marker.length) : -1
+      if (start < 0 || end < 0) return null
+      const rawCss = source.slice(start + marker.length, end)
+      if (rawCss.includes('\\') || rawCss.includes('`') || rawCss.includes('${')) {
+        return null
+      }
+      const minifiedCss = (await transform(rawCss, { loader: 'css', minify: true })).code.trim()
+      const contents = `${source.slice(0, start)}export const cssText = ${JSON.stringify(minifiedCss)}${source.slice(end + 2)}`
+      return { contents, loader: 'ts' }
+    })
+  },
+}
+
 await build({
   entryPoints: ['src/client/index.ts'],
   outfile: 'lib/client.js',
@@ -98,10 +122,10 @@ await build({
   format: 'cjs',
   platform: 'browser',
   target: ['es2022'],
-  loader: { '.webp': 'dataurl' },
   sourcemap: true,
   ...minified,
   jsx: 'automatic',
+  plugins: [minifyInlineCssPlugin],
   external: [...dshExternal, 'react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'scheduler'],
   banner: {
     js: "window.__ModuleLoader__.load({ id: 'dsh-market-pro', factory: (require) => { var module = { exports: {} }; var exports = module.exports;",

@@ -326,15 +326,54 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
       return card
     }
 
+    const leavingTimers = new Map<HTMLElement, ReturnType<typeof setTimeout>>()
+    const shouldAnimateExit = () =>
+      typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+    const removeToastNode = (node: HTMLElement) => {
+      if (!shouldAnimateExit()) {
+        node.remove()
+        return
+      }
+      if (node.getAttribute('data-leaving') === 'true') return
+      node.setAttribute('data-leaving', 'true')
+      let finished = false
+      const onAnimationEnd = (event: Event) => {
+        if (event.target !== node) return
+        const name = (event as AnimationEvent).animationName
+        if (name && name !== 'dsh_market_toastOut') return
+        finalize()
+      }
+      const finalize = () => {
+        if (finished) return
+        finished = true
+        node.removeEventListener('animationend', onAnimationEnd)
+        const timer = leavingTimers.get(node)
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          leavingTimers.delete(node)
+        }
+        node.remove()
+      }
+      node.addEventListener('animationend', onAnimationEnd)
+      const fallback = setTimeout(finalize, 200)
+      leavingTimers.set(node, fallback)
+    }
+
     const reconcile = () => {
       const liveIds = new Set(items.map(item => item.id))
       for (const [id, node] of [...renderedById.entries()]) {
         if (!liveIds.has(id)) {
-          node.remove()
           renderedById.delete(id)
           hoverReleasers.delete(id)
+          removeToastNode(node)
         }
       }
+      const activeChildren = Array.from(stack.children).filter(
+        child => child.getAttribute('data-leaving') !== 'true',
+      )
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i]!
         let node = renderedById.get(item.id)
@@ -342,9 +381,12 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
           node = buildCard(item)
           renderedById.set(item.id, node)
         }
-        const currentAt = stack.children[i] ?? null
+        const currentAt = activeChildren[i] ?? null
         if (currentAt !== node) {
           stack.insertBefore(node, currentAt)
+          const existingIdx = activeChildren.indexOf(node)
+          if (existingIdx >= 0) activeChildren.splice(existingIdx, 1)
+          activeChildren.splice(i, 0, node)
         }
       }
     }
@@ -365,6 +407,8 @@ export function createNotificationCenter(options: NotificationCenterOptions = {}
       if (listenWindowBlur && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('blur', onWindowBlur)
       }
+      for (const timer of leavingTimers.values()) clearTimeout(timer)
+      leavingTimers.clear()
       hoverReleasers.clear()
       clear()
       renderedById.clear()

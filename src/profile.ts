@@ -19,7 +19,7 @@
  */
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
-import { readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { access, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { isMap, isScalar, isSeq, parse, parseDocument, type ScalarTag } from 'yaml'
@@ -323,6 +323,59 @@ export function declaresBundle(profileDir: string, packageName: string): boolean
  * dep, reconcile never registered the layer. Listed so the panel can uninstall
  * them; plain libraries (zod and friends) stay out.
  */
+export async function isDesktopSeatAsync(profileDir: string, packageName: string): Promise<boolean> {
+  const dir = await packageDirFromProfileAsync(profileDir, packageName)
+  if (dir === undefined) return false
+  try {
+    const parsed = JSON.parse(await readFile(join(dir, DESKTOP_SEAT_MARKER), 'utf8')) as { owner?: unknown }
+    return parsed !== null && typeof parsed === 'object' && parsed.owner === DESKTOP_SEAT_OWNER
+  } catch {
+    return false
+  }
+}
+
+export async function desktopSeatBundlesAsync(manifest: ProfileManifest, profileDir: string): Promise<string[]> {
+  const bundles = manifest.dsh?.profile?.bundles
+  if (!Array.isArray(bundles)) return []
+  const dependencies = manifest.dependencies ?? {}
+  const candidates = bundles.filter((name): name is string =>
+    typeof name === 'string'
+    && !SHIPPED_BUNDLES.has(name)
+    && !Object.hasOwn(dependencies, name))
+  if (candidates.length === 0) return []
+  const flags = await Promise.all(candidates.map(name => isDesktopSeatAsync(profileDir, name)))
+  return candidates.filter((_, index) => flags[index] === true)
+}
+
+export async function declaresBundleAsync(profileDir: string, packageName: string): Promise<boolean> {
+  const dir = await packageDirFromProfileAsync(profileDir, packageName)
+  if (dir === undefined) return false
+  try {
+    const parsed = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')) as ProfileManifest
+    return bundlePatchFiles(parsed) !== undefined
+  } catch {
+    return false
+  }
+}
+
+export async function unregisteredPluginsAsync(manifest: ProfileManifest, profileDir: string): Promise<string[]> {
+  const bundles = manifest.dsh?.profile?.bundles
+  const inStack = new Set(Array.isArray(bundles) ? bundles.filter(name => typeof name === 'string') : [])
+  const dependencies = manifest.dependencies ?? {}
+  const candidates = Object.keys(dependencies).filter(name => !SHIPPED_BUNDLES.has(name) && !inStack.has(name))
+  if (candidates.length === 0) return []
+  const flags = new Array<boolean>(candidates.length).fill(false)
+  let cursor = 0
+  const workers = Math.min(6, candidates.length)
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (cursor < candidates.length) {
+      const idx = cursor++
+      flags[idx] = await declaresBundleAsync(profileDir, candidates[idx]!)
+    }
+  }))
+  return candidates.filter((_, index) => flags[index] === true)
+}
+
 export function unregisteredPlugins(manifest: ProfileManifest, profileDir: string): string[] {
   const bundles = manifest.dsh?.profile?.bundles
   const inStack = new Set(Array.isArray(bundles) ? bundles.filter(name => typeof name === 'string') : [])
@@ -472,6 +525,19 @@ export function packageDirFromProfile(profileDir: string, packageName: string): 
   for (const searchPath of createRequire(join(profileDir, 'package.json')).resolve.paths(packageName) ?? []) {
     const candidate = join(searchPath, packageName)
     if (existsSync(join(candidate, 'package.json'))) return candidate
+  }
+  return undefined
+}
+
+export async function packageDirFromProfileAsync(profileDir: string, packageName: string): Promise<string | undefined> {
+  for (const searchPath of createRequire(join(profileDir, 'package.json')).resolve.paths(packageName) ?? []) {
+    const candidate = join(searchPath, packageName)
+    try {
+      await access(join(candidate, 'package.json'))
+      return candidate
+    } catch {
+      // Try next node_modules lookup path.
+    }
   }
   return undefined
 }

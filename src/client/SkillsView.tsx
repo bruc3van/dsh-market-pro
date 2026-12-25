@@ -3,7 +3,7 @@ import { MarketSelector } from './InstallModeSelector.tsx'
 import { MarketButton } from './MarketButton.tsx'
 import { PluginLogo } from './PluginLogo.tsx'
 import { MarketDescription } from './MarketDescription.tsx'
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
+import { useDeferredValue, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { useBusyModalGuard } from './modalGuard.ts'
 import type { SkillInstaller } from './skillInstaller.ts'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -17,21 +17,20 @@ import type {
   MarketSkillsResult,
 } from '../contract.ts'
 import {
-  FEATURED_SKILLS,
   FEATURED_SKILL_CATEGORIES,
-  featuredForSkill,
   featuredSkillGithubUrl,
-  featuredSkillIconUrl,
+  featuredSkillIconUrlFromMap,
   featuredSkillSkillsShUrl,
-  findInstalledFeaturedSkill,
   formatSkillInstalls,
+  indexInstalledFeaturedSkills,
   isDeletableSkillPath,
   matchesFeaturedSkill,
   matchesFeaturedSkillOrigin,
   type FeaturedSkill,
   type FeaturedSkillCategory,
   type FeaturedSkillOriginFilter,
-} from '../skillsFeatured.ts'
+} from '../skillsFeaturedLogic.ts'
+import { ensureFeaturedSkillsLoaded, getFeaturedSkillsSnapshot, subscribeFeaturedSkills } from './featuredCatalog.ts'
 import { watchSkills, type SkillsSessionSource } from './skillsSubscription.ts'
 import type { MarketLocale } from './copy.ts'
 import type { HeaderRefreshAction } from './MarketSection.tsx'
@@ -41,6 +40,16 @@ import { scrollResultsContainerToTop } from './BackToTop.tsx'
 
 const SKILLS_NOOP_SUBSCRIBE = () => () => {}
 const SKILLS_NULL_SNAPSHOT = () => null
+const EMPTY_SKILLS: readonly MarketSkill[] = []
+
+function resolveFeaturedForSkill(skill: Pick<MarketSkill, 'featuredId'>): FeaturedSkill | undefined {
+  const key = skill.featuredId?.trim().toLowerCase() ?? ''
+  return key === '' ? undefined : getFeaturedSkillsSnapshot().byId.get(key)
+}
+
+function resolveFeaturedSkillIconUrl(item: Pick<FeaturedSkill, 'source'>): string | undefined {
+  return featuredSkillIconUrlFromMap(item, getFeaturedSkillsSnapshot().ownerAvatarIds)
+}
 
 export const NO_SESSION = 'no-session'
 export const SESSIONS_PENDING = 'sessions-pending'
@@ -244,35 +253,53 @@ export function SkillsView({
   else if (computedProjectDir !== undefined) lastProjectDirRef.current = computedProjectDir
   const defaultProjectDir = state.status === 'loading' ? lastProjectDirRef.current : computedProjectDir
   const hasFailure = view.status === 'failed'
-  const retry = () => setRefresh(value => value + 1)
-  const needle = query.trim().toLocaleLowerCase()
-  const groups = origins.map(id => ({ id, items: [] as MarketSkill[], total: 0 }))
-  for (const skill of readyResult?.skills ?? []) {
-    const group = groups[origins.indexOf(originOf(skill))]
-    group.total += 1
-    if (origin !== 'all' && origin !== group.id) continue
-    const featured = featuredForSkill(skill)
-    const extra = featured === undefined
-      ? []
-      : [
-          featured.source,
-          featured.descriptionZh,
-          featured.descriptionEn,
-          t(`skills.featured.category.${featured.category}`),
-          ...(featured.keywords ?? []),
-        ]
-    if (matchesSkill(skill, needle, extra)) group.items.push(skill)
+  const featuredCatalog = useSyncExternalStore(subscribeFeaturedSkills, getFeaturedSkillsSnapshot, getFeaturedSkillsSnapshot)
+  const featuredSkills = featuredCatalog.items
+  const retry = () => {
+    if (featuredCatalog.status !== 'ready') void ensureFeaturedSkillsLoaded()
+    setRefresh(value => value + 1)
   }
-  const count = groups.reduce((sum, group) => sum + group.items.length, 0)
-  const installedSkills = readyResult?.skills ?? []
+  useEffect(() => {
+    void ensureFeaturedSkillsLoaded()
+  }, [])
+  const deferredQuery = useDeferredValue(query)
+  const deferredFeaturedQuery = useDeferredValue(featuredQuery)
+  const needle = deferredQuery.trim().toLocaleLowerCase()
+  const installedSkills = readyResult?.skills ?? EMPTY_SKILLS
+  const { groups, count } = useMemo(() => {
+    const nextGroups = origins.map(id => ({ id, items: [] as MarketSkill[], total: 0 }))
+    for (const skill of installedSkills) {
+      const group = nextGroups[origins.indexOf(originOf(skill))]!
+      group.total += 1
+      if (subTab !== 'installed') continue
+      if (origin !== 'all' && origin !== group.id) continue
+      const featured = resolveFeaturedForSkill(skill)
+      const extra = featured === undefined
+        ? []
+        : [
+            featured.source,
+            featured.descriptionZh,
+            featured.descriptionEn,
+            t(`skills.featured.category.${featured.category}`),
+            ...(featured.keywords ?? []),
+          ]
+      if (matchesSkill(skill, needle, extra)) group.items.push(skill)
+    }
+    return {
+      groups: nextGroups,
+      count: nextGroups.reduce((sum, group) => sum + group.items.length, 0),
+    }
+  }, [installedSkills, featuredCatalog, subTab, origin, needle, t])
 
-  const featuredMatches = useMemo(
-    () => new Map(FEATURED_SKILLS.map(item => [item.id, findInstalledFeaturedSkill(item, installedSkills)])),
-    [installedSkills],
-  )
+  const featuredMatches = useMemo(() => {
+    const byId = indexInstalledFeaturedSkills(installedSkills)
+    return new Map(featuredSkills.map(item => [item.id, byId.get(item.id.toLowerCase()) ?? null]))
+  }, [featuredSkills, installedSkills])
   const featuredItems = useMemo(
-    () => FEATURED_SKILLS.filter(item => matchesFeaturedSkill(item, featuredQuery, featuredCategory, featuredOrigin)),
-    [featuredQuery, featuredCategory, featuredOrigin],
+    () => (subTab === 'featured'
+      ? featuredSkills.filter(item => matchesFeaturedSkill(item, deferredFeaturedQuery, featuredCategory, featuredOrigin))
+      : []),
+    [subTab, featuredSkills, deferredFeaturedQuery, featuredCategory, featuredOrigin],
   )
   const featuredPaged = pageOf(featuredItems, featuredPage, 50)
   useEffect(() => { setFeaturedPage(0) }, [featuredQuery, featuredCategory, featuredOrigin, subTab])
@@ -280,12 +307,29 @@ export function SkillsView({
     setFeaturedPage(next)
     scrollResultsContainerToTop(resultsRef.current)
   }
-  const featuredOriginCount = (filter: FeaturedSkillOriginFilter) =>
-    FEATURED_SKILLS.filter(item => matchesFeaturedSkillOrigin(item, filter)
-      && (featuredCategory === 'all' || item.category === featuredCategory)).length
-  const featuredCategoryCount = (value: FeaturedSkillCategory | 'all') =>
-    FEATURED_SKILLS.filter(item => matchesFeaturedSkillOrigin(item, featuredOrigin)
-      && (value === 'all' || item.category === value)).length
+  const featuredOriginCounts = useMemo(() => {
+    let all = 0
+    let official = 0
+    for (const item of featuredSkills) {
+      if (featuredCategory !== 'all' && item.category !== featuredCategory) continue
+      all += 1
+      if (item.official) official += 1
+    }
+    return { all, official }
+  }, [featuredSkills, featuredCategory])
+  const featuredCategoryCounts = useMemo(() => {
+    const counts = new Map<FeaturedSkillCategory | 'all', number>()
+    let all = 0
+    for (const item of featuredSkills) {
+      if (!matchesFeaturedSkillOrigin(item, featuredOrigin)) continue
+      all += 1
+      counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
+    }
+    counts.set('all', all)
+    return counts
+  }, [featuredSkills, featuredOrigin])
+  const featuredOriginCount = (filter: FeaturedSkillOriginFilter) => featuredOriginCounts[filter]
+  const featuredCategoryCount = (value: FeaturedSkillCategory | 'all') => featuredCategoryCounts.get(value) ?? 0
 
   const viewInstalledSkill = (name: string) => {
     setSelectedFeatured(null)
@@ -399,7 +443,7 @@ export function SkillsView({
                   aria-pressed={subTab === 'featured'}
                   onClick={() => setSubTab('featured')}
                 >
-                  {t('skills.subtab.featured')} <span>{FEATURED_SKILLS.length}</span>
+                  {t('skills.subtab.featured')} {featuredCatalog.status === 'ready' && <span>{featuredSkills.length}</span>}
                 </button>
                 <button
                   type="button"
@@ -525,7 +569,16 @@ export function SkillsView({
               </p>
             )}
             {featuredItems.length === 0 ? (
-              <p className="dsh_market_status">{t('skills.featured.noMatch')}</p>
+              featuredCatalog.status === 'idle' || featuredCatalog.status === 'loading' ? (
+                <p className="dsh_market_status" role="status">{t('skills.loading')}</p>
+              ) : featuredCatalog.status === 'error' ? (
+                <div className="dsh_market_notice dsh_market_skillsNotice" role="alert">
+                  <p className="dsh_market_noticeBody">{t('skills.failed')}</p>
+                  <MarketButton intent="primary" onClick={() => { void ensureFeaturedSkillsLoaded() }}>{t('skills.retry')}</MarketButton>
+                </div>
+              ) : (
+                <p className="dsh_market_status">{t('skills.featured.noMatch')}</p>
+              )
             ) : (
               <ul className="dsh_market_cards dsh_market_cardsUniform">
                 {featuredPaged.items.map(item => (
@@ -540,11 +593,13 @@ export function SkillsView({
                 ))}
               </ul>
             )}
-            <p className="dsh_market_note">
-              {t('skills.featured.sourceNote', { total: String(FEATURED_SKILLS.length) })}
-              {' · '}
-              <a href="https://skills.sh" target="_blank" rel="noreferrer">skills.sh All Time</a>
-            </p>
+            {featuredCatalog.status === 'ready' && (
+              <p className="dsh_market_note">
+                {t('skills.featured.sourceNote', { total: String(featuredSkills.length) })}
+                {' · '}
+                <a href="https://skills.sh" target="_blank" rel="noreferrer">skills.sh All Time</a>
+              </p>
+            )}
           </>
         ) : (
           <>
@@ -684,7 +739,7 @@ function InstalledSkillCard({ t, skill, originId, folderAvailable, deletingAny, 
 }): ReactElement {
   const { sourcePath } = skill
   const source = skill.sourceDirectory ?? skill.provider
-  const featured = featuredForSkill(skill)
+  const featured = resolveFeaturedForSkill(skill)
   const subtitle = skill.host ? `${skill.host} · ${source}` : featured !== undefined ? featured.source : source
   const subtitleTitle = skill.host
     ? `${skill.host} · ${sourcePath ?? source}`
@@ -706,7 +761,7 @@ function InstalledSkillCard({ t, skill, originId, folderAvailable, deletingAny, 
     <li className="dsh_market_card dsh_market_skillCard">
       <div className="dsh_market_head">
         <PluginLogo
-          src={featured !== undefined ? featuredSkillIconUrl(featured) : undefined}
+          src={featured !== undefined ? resolveFeaturedSkillIconUrl(featured) : undefined}
           name={skill.name}
           fullName={featured?.source}
         />
@@ -887,7 +942,7 @@ function FeaturedSkillCard({ t, item, installed, onOpenDetail, onViewInstalled }
   return (
     <li className="dsh_market_card dsh_market_catalogCard">
       <div className="dsh_market_head">
-        <PluginLogo src={featuredSkillIconUrl(item)} name={item.name} fullName={item.source} />
+        <PluginLogo src={resolveFeaturedSkillIconUrl(item)} name={item.name} fullName={item.source} />
         <div className="dsh_market_identity">
           <span className="dsh_market_name" title={item.name}>{item.name}</span>
           <span className="dsh_market_packageName" title={item.source}>{item.source}</span>
@@ -1191,7 +1246,7 @@ function FeaturedSkillModal({
     <Modal open headless title={item.name} className="dsh_market_modal" onClose={handleClose}>
       <div className="dsh_market_directPanel dsh_market_mcpEditor">
         <div className="dsh_market_directHead">
-          <PluginLogo src={featuredSkillIconUrl(item)} name={item.name} fullName={item.source} />
+          <PluginLogo src={resolveFeaturedSkillIconUrl(item)} name={item.name} fullName={item.source} />
           <div className="dsh_market_installHeading">
             <h3>{item.name}</h3>
             <small>

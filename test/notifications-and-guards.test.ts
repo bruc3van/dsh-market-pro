@@ -5,7 +5,7 @@ import { build } from 'esbuild'
 import { createNotificationCenter } from '../src/client/notifications.ts'
 import { createSkillInstaller } from '../src/client/skillInstaller.ts'
 import { zh, type SafeMarketLocaleKey } from '../src/client/locales.ts'
-import { findFeaturedSkillById } from '../src/skillsFeatured.ts'
+import { FEATURED_SKILLS, findFeaturedSkillById } from '../src/skillsFeatured.ts'
 import { createTestRenderer, findAll, loadClientBundle, textOf } from './support/react-test-harness.ts'
 import * as RealReact from 'react'
 
@@ -1084,9 +1084,11 @@ test('MarketSection backgrounds tasks into inline heading-row chips without dupl
 })
 
 test('MarketSection hides header chips for clean outcomes while keeping attention chips and view-result focus', async () => {
-  const { MarketSection } = await loadClientBundle(`
+  const { MarketSection, seedFeaturedSkills } = await loadClientBundle(`
     export { MarketSection } from './src/client/MarketSection.tsx'
+    export { seedFeaturedSkills } from './src/client/featuredCatalog.ts'
   `)
+  seedFeaturedSkills(FEATURED_SKILLS)
   const skillItem = findFeaturedSkillById('vercel-labs/skills/find-skills')!
   const makeStore = <T>(initial: T) => {
     let snap = initial

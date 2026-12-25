@@ -39,7 +39,11 @@ import {
 import {
   MCP_DESCRIPTION_MAX_LENGTH, deleteMcpDescription, getMcpDescription, saveMcpDescription,
 } from '../src/client/mcpDescriptions.ts'
+import { FEATURED_MCP_SERVERS } from '../src/mcpFeatured.ts'
+import { seedFeaturedMcp } from '../src/client/featuredCatalog.ts'
 import { featuredForServer, featuredMcpSearchTexts } from '../src/client/mcpFeatured.ts'
+
+seedFeaturedMcp(FEATURED_MCP_SERVERS)
 
 // ——— shapes ———
 

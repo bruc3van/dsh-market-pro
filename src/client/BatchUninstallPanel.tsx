@@ -315,7 +315,7 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, catalo
             <>
               <div className="dsh_market_batchProgress">
                 <div className="dsh_market_batchProgressTrack" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-                  <div className="dsh_market_batchProgressFill dsh_market_batchProgressFillDanger" style={{ width: `${String(percent)}%` }} />
+                  <div className="dsh_market_batchProgressFill dsh_market_batchProgressFillDanger" style={{ transform: `scaleX(${String(Math.max(0, Math.min(1, percent / 100)))})` }} />
                 </div>
                 <p className="dsh_market_batchProgressText" role="status" aria-live="polite">
                   {t('batchUninstall.progress', { done: String(succeeded), failed: String(failed), remaining: String(remaining) })}

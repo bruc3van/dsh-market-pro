@@ -6,9 +6,10 @@ import type { McpUnmanagedServer } from '../src/contract.ts'
 import { en, zh, type SafeMarketLocaleKey } from '../src/client/locales.ts'
 import { draftPlaintext, entryFromDraft, pendingToStore, validateDraft, type McpRow } from '../src/client/mcpModel.ts'
 import { pageOf } from '../src/client/rows.ts'
+import { FEATURED_MCP_SERVERS } from '../src/mcpFeatured.ts'
+import { seedFeaturedMcp } from '../src/client/featuredCatalog.ts'
 import {
   FEATURED_MCP_CATEGORIES,
-  FEATURED_MCP_SERVERS,
   draftFromFeatured,
   featuredForServer,
   featuredMcpSearchTexts,
@@ -24,6 +25,8 @@ import {
   resolveFeaturedInstallOutcome,
   validateFeaturedValues,
 } from '../src/client/mcpFeatured.ts'
+
+seedFeaturedMcp(FEATURED_MCP_SERVERS)
 
 const byId = (id: string) => {
   const item = FEATURED_MCP_SERVERS.find(entry => entry.id === id)

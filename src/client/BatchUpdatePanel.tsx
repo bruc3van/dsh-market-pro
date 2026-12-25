@@ -224,7 +224,7 @@ export function BatchUpdatePanel({ open, state, updater, packages, getPluginRele
             <>
               <div className="dsh_market_batchProgress">
                 <div className="dsh_market_batchProgressTrack" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-                  <div className="dsh_market_batchProgressFill" style={{ width: `${String(percent)}%` }} />
+                  <div className="dsh_market_batchProgressFill" style={{ transform: `scaleX(${String(Math.max(0, Math.min(1, percent / 100)))})` }} />
                 </div>
                 <p className="dsh_market_batchProgressText" role="status" aria-live="polite">
                   {t('batchUpdate.progress', { done: String(succeeded), failed: String(failed), remaining: String(remaining) })}

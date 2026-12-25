@@ -76,11 +76,23 @@ export function PluginReleaseNotesTooltip({ plugin, version, read, t, anchor }: 
   t: MarketLocale
   anchor: ReactElement<ButtonHTMLAttributes<HTMLButtonElement>>
 }) {
-  const { notes, load } = usePluginReleaseNotes(plugin, version, read)
+  const { notes, load, cancel } = usePluginReleaseNotes(plugin, version, read)
   const delay = 350
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const hovered = useRef(false)
+  const focused = useRef(false)
   useEffect(() => () => clearTimeout(timer.current), [])
   if (plugin.error !== '' || !isSafeVersion(version)) return anchor
+
+  const scheduleLoad = () => {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => { void load() }, delay)
+  }
+  const maybeCancel = () => {
+    if (hovered.current || focused.current) return
+    clearTimeout(timer.current)
+    cancel()
+  }
 
   let label = t('batchUpdate.notesLoading')
   if (notes.status === 'missing') label = t('batchUpdate.notesMissing')
@@ -99,18 +111,24 @@ export function PluginReleaseNotesTooltip({ plugin, version, read, t, anchor }: 
         onPointerEnter: event => {
           anchor.props.onPointerEnter?.(event)
           if (event.pointerType === 'mouse') {
-            clearTimeout(timer.current)
-            timer.current = setTimeout(() => { void load() }, delay)
+            hovered.current = true
+            scheduleLoad()
           }
         },
         onPointerLeave: event => {
           anchor.props.onPointerLeave?.(event)
-          clearTimeout(timer.current)
+          hovered.current = false
+          maybeCancel()
         },
         onFocus: event => {
           anchor.props.onFocus?.(event)
-          clearTimeout(timer.current)
-          void load()
+          focused.current = true
+          scheduleLoad()
+        },
+        onBlur: event => {
+          anchor.props.onBlur?.(event)
+          focused.current = false
+          maybeCancel()
         },
       })}
     </Tooltip>

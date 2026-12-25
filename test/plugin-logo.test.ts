@@ -11,8 +11,10 @@ import {
   currentIconStep,
   getPreferredJsDelivrHost,
   iconCandidatesOf,
+  isIconUrlFailed,
   logoPlaceholderLetter,
   logoSourceChainOf,
+  noteIconFailed,
   noteIconLoaded,
   resetPreferredJsDelivrHost,
 } from '../src/client/iconMirrors.ts'
@@ -366,6 +368,7 @@ test('list page (MarketSection) and detail view (DirectInstallPanel) propagate i
       assert.equal(textOf(findAll([cardsAfterError[1]!], node => node.props.className === 'dsh_market_logoPlaceholder')[0]!), 'B')
     }
 
+    resetBundledPreferredJsDelivrHost()
     const base64Catalog = mockCatalog({ alpha: DATA_SVG_ICON, beta: DATA_PNG_ICON })
     const urlCatalog = mockCatalog({ alpha: JSDELIVR_SVG_ICON, beta: HTTPS_PNG_ICON })
     const panelProps = {
@@ -474,5 +477,39 @@ test('installed view renders local and catalog icons and keeps cards visible whe
     assert.equal(findAll(panel(), node => node.props.role === 'alert').length, 0)
   } finally {
     resetBundledPreferredJsDelivrHost()
+  }
+})
+
+test('iconMirrors caches failed HTTPS URLs within TTL and avoids duplicate GitHub avatar fallbacks', () => {
+  resetPreferredJsDelivrHost()
+  try {
+    const broken = 'https://example.test/broken-icon.png'
+    const avatar = 'https://avatars.githubusercontent.com/alice?size=64'
+    const start = 1_000_000
+
+    assert.equal(isIconUrlFailed(broken, start), false)
+    noteIconFailed(broken, start)
+    assert.equal(isIconUrlFailed(broken, start + 60_000), true)
+    assert.equal(isIconUrlFailed(broken, start + 11 * 60_000), false)
+
+    noteIconFailed(broken, Date.now())
+    const chain = logoSourceChainOf(broken, avatar)
+    assert.deepEqual(chain.sources, [avatar])
+
+    // Primary GitHub avatar URL must not append a duplicate owner avatar fallback.
+    const primaryAvatar = 'https://avatars.githubusercontent.com/u/12345?v=4&s=96'
+    const deduped = logoSourceChainOf(primaryAvatar, avatar)
+    assert.deepEqual(deduped.sources, [primaryAvatar])
+
+    // Negative cache shifting fallback jsDelivr edge to step 0 must not reset failover promotion.
+    const cdn1 = 'https://cdn.jsdelivr.net/gh/demo/a@main/icon.png'
+    const fastly1 = 'https://fastly.jsdelivr.net/gh/demo/a@main/icon.png'
+    noteIconFailed(cdn1, Date.now())
+    noteIconLoaded(cdn1, fastly1, true)
+    // Re-mounting the same icon skips cdn1 via negative cache so fastly1 loads at step 0 (`failedBeforeLoad = false`).
+    noteIconLoaded(cdn1, fastly1, false)
+    assert.equal(getPreferredJsDelivrHost(), 'fastly.jsdelivr.net')
+  } finally {
+    resetPreferredJsDelivrHost()
   }
 })

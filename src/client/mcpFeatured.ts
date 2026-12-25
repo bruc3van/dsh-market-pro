@@ -9,10 +9,8 @@
 import type { McpUnmanagedServer } from '../contract.ts'
 import {
   FEATURED_MCP_CATEGORIES,
-  FEATURED_MCP_SERVERS,
   featuredRuntimeBadge,
   featuredTargetPreview,
-  findFeaturedMcpById,
   hasRequiredInputs,
   hasSecretInputs,
   matchesFeaturedMcp,
@@ -23,7 +21,8 @@ import {
   type FeaturedMcpInput,
   type FeaturedMcpRuntimeFilter,
   type FeaturedMcpServer,
-} from '../mcpFeatured.ts'
+} from '../mcpFeaturedLogic.ts'
+import { getFeaturedMcpSnapshot } from './featuredCatalog.ts'
 import { SERVER_NAME_PATTERN, isExactCredentialTemplate, isMcpStarting, malformedTemplate } from '../mcpShapes.ts'
 import {
   credentialTemplate, emptyDraft, statusError, suggestRef,
@@ -33,10 +32,8 @@ import type { McpProbeState } from './mcpController.ts'
 
 export {
   FEATURED_MCP_CATEGORIES,
-  FEATURED_MCP_SERVERS,
   featuredRuntimeBadge,
   featuredTargetPreview,
-  findFeaturedMcpById,
   hasRequiredInputs,
   hasSecretInputs,
   matchesFeaturedMcp,
@@ -47,6 +44,12 @@ export {
   type FeaturedMcpInput,
   type FeaturedMcpRuntimeFilter,
   type FeaturedMcpServer,
+}
+
+export function findFeaturedMcpById(id: string): FeaturedMcpServer | undefined {
+  const target = id.trim().toLowerCase()
+  if (target === '') return undefined
+  return getFeaturedMcpSnapshot().byId.get(target)
 }
 
 /** Where an existing configured server matches a curated catalog item. */
@@ -85,23 +88,46 @@ export function findInstalledFeatured(
   return null
 }
 
-let featuredByIdentity: Map<string, FeaturedMcpServer> | undefined
+/** Pre-index managed and static servers once to match curated MCP items in O(N + M). */
+export function buildInstalledFeaturedMap(
+  items: readonly FeaturedMcpServer[],
+  rows: readonly McpRow[],
+  unmanaged: readonly McpUnmanagedServer[],
+): Map<string, FeaturedMcpMatch | null> {
+  const byKey = new Map<string, FeaturedMcpMatch>()
+  const registeredByName = new Map<string, FeaturedMcpMatch>()
+  for (const row of rows) {
+    if (row.entry !== undefined) {
+      const key = mcpIdentityKey(row.entry)
+      if (key !== '' && !byKey.has(key)) byKey.set(key, { name: row.name, source: 'managed' })
+    }
+    if ((row.source === 'registered' || row.source === 'connector') && !registeredByName.has(row.name)) {
+      registeredByName.set(row.name, { name: row.name, source: 'managed' })
+    }
+  }
+  for (const server of unmanaged) {
+    const key = mcpIdentityKey(server)
+    if (key !== '' && !byKey.has(key)) {
+      byKey.set(key, { name: server.serverName || server.entryId, source: 'static' })
+    }
+  }
+  const matches = new Map<string, FeaturedMcpMatch | null>()
+  for (const item of items) {
+    const key = mcpIdentityKey(item)
+    const hit = (key !== '' ? byKey.get(key) : undefined) ?? registeredByName.get(item.id) ?? null
+    matches.set(item.id, hit)
+  }
+  return matches
+}
 
-/**
- * The curated catalog item a configured server runs, if any: the same
- * identity rule {@link findInstalledFeatured} matches by, read the other way,
- * so a configured card can show the item's icon and description. A row with
- * no launch target (plugin-registered) falls back to its exact catalog id.
- */
 export function featuredForServer(
   target: Parameters<typeof mcpIdentityKey>[0] | undefined,
   name = '',
 ): FeaturedMcpServer | undefined {
-  featuredByIdentity ??= new Map(FEATURED_MCP_SERVERS.map(item => [mcpIdentityKey(item), item] as const)
-    .filter(([key]) => key !== ''))
+  const snap = getFeaturedMcpSnapshot()
   const key = target === undefined ? '' : mcpIdentityKey(target)
-  const byKey = key === '' ? undefined : featuredByIdentity.get(key)
-  return byKey ?? (target === undefined && name !== '' ? findFeaturedMcpById(name) : undefined)
+  const byKey = key === '' ? undefined : snap.byIdentity.get(key)
+  return byKey ?? (target === undefined && name !== '' ? snap.byId.get(name.trim().toLowerCase()) : undefined)
 }
 
 /** Searchable curated metadata shown on a configured or static MCP card. */

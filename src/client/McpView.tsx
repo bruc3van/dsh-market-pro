@@ -17,7 +17,7 @@ import { PluginLogo } from './PluginLogo.tsx'
 import { MarketCardText, MarketDescription } from './MarketDescription.tsx'
 import { pageOf } from './rows.ts'
 import { scrollResultsContainerToTop } from './BackToTop.tsx'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactElement } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactElement } from 'react'
 import type { McpToolGroup, McpUnmanagedServer } from '../contract.ts'
 import { findOfficialConnectorByMcpServer } from '../connectorsCatalog.ts'
 import { isMcpStarting } from '../mcpShapes.ts'
@@ -35,12 +35,13 @@ import {
   type McpDescriptionMap,
 } from './mcpDescriptions.ts'
 import {
-  FEATURED_MCP_CATEGORIES, FEATURED_MCP_SERVERS, draftFromFeatured, featuredMcpSearchTexts, featuredRuntimeBadge,
-  featuredTargetPreview, featuredForServer, findInstalledFeatured, hasRequiredInputs, hasSecretInputs,
+  FEATURED_MCP_CATEGORIES, buildInstalledFeaturedMap, draftFromFeatured, featuredMcpSearchTexts, featuredRuntimeBadge,
+  featuredTargetPreview, featuredForServer, hasRequiredInputs, hasSecretInputs,
   matchesFeaturedMcp, matchesFeaturedRuntime, pickAvailableServerName, resolveFeaturedInstallOutcome,
   validateFeaturedValues,
   type FeaturedMcpCategory, type FeaturedMcpMatch, type FeaturedMcpRuntimeFilter, type FeaturedMcpServer,
 } from './mcpFeatured.ts'
+import { ensureFeaturedMcpLoaded, getFeaturedMcpSnapshot, subscribeFeaturedMcp } from './featuredCatalog.ts'
 import {
   canProbe, canRestart, commandLine, commandRisks, convertToCredential, draftFromEntry, draftPlaintext, emptyDraft,
   hasCustomMcpTiming, hasDraftContent, isConfigured, isDraftDirty, isEnabled, matchesMcpSearch, newDraftPlaintext, parseMcpJsonSnippet, pendingToStore, serversOf,
@@ -51,6 +52,7 @@ import {
 
 type Filter = 'all' | 'connected' | 'issue' | 'disabled'
 type McpSubTab = 'featured' | 'configured'
+const EMPTY_UNMANAGED: readonly McpUnmanagedServer[] = []
 
 function storedCredentialsNote(t: MarketLocale, refs?: readonly string[]): string {
   return refs?.length ? ' ' + t('mcp.editor.credentialsSaved', { refs: refs.join(', ') }) : ''
@@ -409,46 +411,81 @@ export function McpView({
     return () => { mounted.current = false }
   }, [])
   const descriptions = useSyncExternalStore<McpDescriptionMap>(subscribeMcpDescriptions, () => getMcpDescriptions(), () => ({}))
+  const featuredCatalog = useSyncExternalStore(subscribeFeaturedMcp, getFeaturedMcpSnapshot, getFeaturedMcpSnapshot)
+  const featuredServers = featuredCatalog.items
+  useEffect(() => {
+    void ensureFeaturedMcpLoaded()
+  }, [])
+  const deferredQuery = useDeferredValue(query)
+  const deferredFeaturedQuery = useDeferredValue(featuredQuery)
   const toolsOf = useMemo(() => new Map((snapshot.host?.tools ?? []).map(group => [group.server, group])), [snapshot.host])
-  const unmanaged = snapshot.host?.unmanaged ?? []
-  const managedNames = new Set(snapshot.rows.map(row => row.name))
-  const search = (texts: readonly string[], tools?: McpToolGroup) =>
-    matchesMcpSearch(texts, query, tools?.tools.map(tool => tool.name))
-  const rows = snapshot.rows.filter((row) => {
-    if (!matchesFilter(row, filter)) return false
-    const featured = featuredForServer(row.entry, (row.source === 'registered' || row.source === 'connector') ? row.name : '')
-    const official = findOfficialConnectorByMcpServer(row.name)
-    const officialTexts = official ? [official.titleZh, official.titleEn, official.packageName, official.id] : []
-    const featuredTexts = featuredMcpSearchTexts(featured, featured ? t(`mcp.featured.category.${featured.category}`) : '')
-    return search([row.name, targetOf(row.entry), descriptions[row.name] ?? '', ...officialTexts, ...featuredTexts], toolsOf.get(row.name))
-  })
-  const statics = unmanaged.filter((server) => {
-    if (filter !== 'all') return false
-    const featured = featuredForServer(server)
-    const featuredTexts = featuredMcpSearchTexts(featured, featured ? t(`mcp.featured.category.${featured.category}`) : '')
-    return search([server.serverName, server.command, ...server.args, server.url, ...featuredTexts], toolsOf.get(server.serverName))
-  })
-  const managed = summarize(snapshot.rows, unmanaged.length)
-  // A static row's tools are its own only while it runs and no managed
-  // server shares its namespace — otherwise the group belongs to the managed
-  // card (already counted through its toolCount) or to nobody.
+  const unmanaged = snapshot.host?.unmanaged ?? EMPTY_UNMANAGED
+  const managedNames = useMemo(() => new Set(snapshot.rows.map(row => row.name)), [snapshot.rows])
+  const rows = useMemo(() => {
+    if (subTab !== 'configured') return []
+    const search = (texts: readonly string[], tools?: McpToolGroup) =>
+      matchesMcpSearch(texts, deferredQuery, tools?.tools.map(tool => tool.name))
+    return snapshot.rows.filter((row) => {
+      if (!matchesFilter(row, filter)) return false
+      const featured = featuredForServer(row.entry, (row.source === 'registered' || row.source === 'connector') ? row.name : '')
+      const official = findOfficialConnectorByMcpServer(row.name)
+      const officialTexts = official ? [official.titleZh, official.titleEn, official.packageName, official.id] : []
+      const featuredTexts = featuredMcpSearchTexts(featured, featured ? t(`mcp.featured.category.${featured.category}`) : '')
+      return search([row.name, targetOf(row.entry), descriptions[row.name] ?? '', ...officialTexts, ...featuredTexts], toolsOf.get(row.name))
+    })
+  }, [subTab, snapshot.rows, filter, deferredQuery, descriptions, toolsOf, featuredCatalog, t])
+  const statics = useMemo(() => {
+    if (subTab !== 'configured' || filter !== 'all') return []
+    const search = (texts: readonly string[], tools?: McpToolGroup) =>
+      matchesMcpSearch(texts, deferredQuery, tools?.tools.map(tool => tool.name))
+    return unmanaged.filter((server) => {
+      const featured = featuredForServer(server)
+      const featuredTexts = featuredMcpSearchTexts(featured, featured ? t(`mcp.featured.category.${featured.category}`) : '')
+      return search([server.serverName, server.command, ...server.args, server.url, ...featuredTexts], toolsOf.get(server.serverName))
+    })
+  }, [subTab, filter, unmanaged, deferredQuery, toolsOf, featuredCatalog, t])
   const ownsTools = (server: McpUnmanagedServer) => server.enabled && server.phase === 'active' && !managedNames.has(server.serverName)
-  const liveStatics = unmanaged.filter(ownsTools)
-  const staticTools = liveStatics.reduce((sum, server) => sum + (toolsOf.get(server.serverName)?.tools.length ?? 0), 0)
-  const counts = { servers: managed.servers, connected: managed.connected + liveStatics.length, tools: managed.tools + staticTools }
+  const { counts, filterCounts } = useMemo(() => {
+    const managed = summarize(snapshot.rows, unmanaged.length)
+    let liveStaticCount = 0
+    let staticTools = 0
+    for (const server of unmanaged) {
+      if (server.enabled && server.phase === 'active' && !managedNames.has(server.serverName)) {
+        liveStaticCount += 1
+        staticTools += toolsOf.get(server.serverName)?.tools.length ?? 0
+      }
+    }
+    const perFilter: Record<Filter, number> = {
+      all: unmanaged.length,
+      connected: 0,
+      issue: 0,
+      disabled: 0,
+    }
+    for (const row of snapshot.rows) {
+      perFilter.all += 1
+      if (matchesFilter(row, 'connected')) perFilter.connected += 1
+      if (matchesFilter(row, 'issue')) perFilter.issue += 1
+      if (matchesFilter(row, 'disabled')) perFilter.disabled += 1
+    }
+    return {
+      counts: { servers: managed.servers, connected: managed.connected + liveStaticCount, tools: managed.tools + staticTools },
+      filterCounts: perFilter,
+    }
+  }, [snapshot.rows, unmanaged, managedNames, toolsOf])
   const totalTools = counts.tools
   const writable = snapshot.mode === 'full'
   const loading = snapshot.mode === 'loading'
-  const filterCount = (value: Filter) => snapshot.rows.filter(row => matchesFilter(row, value)).length
-    + (value === 'all' ? unmanaged.length : 0)
+  const filterCount = (value: Filter) => filterCounts[value]
   const rowsByName = useMemo(() => new Map(snapshot.rows.map(row => [row.name, row])), [snapshot.rows])
   const featuredMatches = useMemo(
-    () => new Map(FEATURED_MCP_SERVERS.map(item => [item.id, findInstalledFeatured(item, snapshot.rows, unmanaged)])),
-    [snapshot.rows, unmanaged],
+    () => buildInstalledFeaturedMap(featuredServers, snapshot.rows, unmanaged),
+    [featuredServers, snapshot.rows, unmanaged],
   )
   const featuredBase = useMemo(
-    () => FEATURED_MCP_SERVERS.filter(item => matchesFeaturedMcp(item, featuredQuery, featuredCategory)),
-    [featuredQuery, featuredCategory],
+    () => (subTab === 'featured'
+      ? featuredServers.filter(item => matchesFeaturedMcp(item, deferredFeaturedQuery, featuredCategory))
+      : []),
+    [subTab, featuredServers, deferredFeaturedQuery, featuredCategory],
   )
   const featuredItems = useMemo(
     () => featuredBase.filter(item => matchesFeaturedRuntime(item, featuredRuntime)),
@@ -460,10 +497,28 @@ export function McpView({
     setFeaturedPage(next)
     scrollResultsContainerToTop(resultsRef.current)
   }
-  const featuredCategoryCount = (value: FeaturedMcpCategory | 'all') =>
-    value === 'all' ? FEATURED_MCP_SERVERS.length : FEATURED_MCP_SERVERS.filter(item => item.category === value).length
-  const featuredRuntimeCount = (value: FeaturedMcpRuntimeFilter) =>
-    featuredBase.filter(item => matchesFeaturedRuntime(item, value)).length
+  const featuredCategoryCounts = useMemo(() => {
+    const map = new Map<FeaturedMcpCategory | 'all', number>()
+    let runtimeTotal = 0
+    for (const item of featuredServers) {
+      if (matchesFeaturedRuntime(item, featuredRuntime)) runtimeTotal += 1
+      map.set(item.category, (map.get(item.category) ?? 0) + 1)
+    }
+    map.set('all', runtimeTotal)
+    return map
+  }, [featuredServers, featuredRuntime])
+  const featuredRuntimeCounts = useMemo(() => {
+    const map: Record<FeaturedMcpRuntimeFilter, number> = { all: featuredBase.length, 'no-key': 0, http: 0, npx: 0, uvx: 0 }
+    for (const item of featuredBase) {
+      if (matchesFeaturedRuntime(item, 'no-key')) map['no-key'] += 1
+      if (matchesFeaturedRuntime(item, 'http')) map.http += 1
+      if (matchesFeaturedRuntime(item, 'npx')) map.npx += 1
+      if (matchesFeaturedRuntime(item, 'uvx')) map.uvx += 1
+    }
+    return map
+  }, [featuredBase])
+  const featuredCategoryCount = (value: FeaturedMcpCategory | 'all') => featuredCategoryCounts.get(value) ?? 0
+  const featuredRuntimeCount = (value: FeaturedMcpRuntimeFilter) => featuredRuntimeCounts[value]
   const viewConfigured = (name: string) => {
     setBanner({ kind: 'none' })
     setSubTab('configured')
@@ -485,7 +540,10 @@ export function McpView({
   const refresh = async () => {
     setRefreshing(true)
     try {
-      await controller.refresh()
+      await Promise.all([
+        controller.refresh(),
+        featuredCatalog.status !== 'ready' ? ensureFeaturedMcpLoaded() : Promise.resolve(),
+      ])
     } finally {
       if (mounted.current) setRefreshing(false)
     }
@@ -585,7 +643,7 @@ export function McpView({
               aria-pressed={subTab === 'featured'}
               onClick={() => setSubTab('featured')}
             >
-              {t('mcp.subtab.featured')} <span>{FEATURED_MCP_SERVERS.length}</span>
+              {t('mcp.subtab.featured')} {featuredCatalog.status === 'ready' && <span>{featuredServers.length}</span>}
             </button>
             <button
               type="button"
@@ -614,7 +672,7 @@ export function McpView({
                   label={t('mcp.featured.category.aria')}
                   className="dsh_market_category"
                   options={[
-                    { value: 'all', label: t('filter.allCategories'), count: FEATURED_MCP_SERVERS.filter(item => matchesFeaturedRuntime(item, featuredRuntime)).length },
+                    { value: 'all', label: t('filter.allCategories'), count: featuredCategoryCount('all') },
                     ...FEATURED_MCP_CATEGORIES.map(value => ({
                       value,
                       label: t(`mcp.featured.category.${value}`),
@@ -756,7 +814,18 @@ export function McpView({
                     )
               )}
               {featuredItems.length === 0
-                ? <p className="dsh_market_status">{t('mcp.featured.noMatch')}</p>
+                ? (
+                  featuredCatalog.status === 'idle' || featuredCatalog.status === 'loading'
+                    ? <p className="dsh_market_status" role="status">{t('mcp.loading')}</p>
+                    : featuredCatalog.status === 'error'
+                      ? (
+                        <div className="dsh_market_notice" role="alert">
+                          <p className="dsh_market_noticeBody">{t('mcp.featured.loadFailed')}</p>
+                          <MarketButton intent="primary" onClick={() => { void ensureFeaturedMcpLoaded() }}>{t('retry')}</MarketButton>
+                        </div>
+                        )
+                      : <p className="dsh_market_status">{t('mcp.featured.noMatch')}</p>
+                  )
                 : (
                   <ul className="dsh_market_cards dsh_market_cardsUniform">
                     {featuredPaged.items.map(item => {
@@ -777,9 +846,11 @@ export function McpView({
                     })}
                   </ul>
                   )}
-              <p className="dsh_market_note">
-                {t('mcp.featured.sourceNote', { total: String(FEATURED_MCP_SERVERS.length) })}
-              </p>
+              {featuredCatalog.status === 'ready' && (
+                <p className="dsh_market_note">
+                  {t('mcp.featured.sourceNote', { total: String(featuredServers.length) })}
+                </p>
+              )}
             </>
             )
           : (
@@ -2379,7 +2450,8 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, notif
         return { status: 'confirm-discard', previous: current }
       })
       requestAnimationFrame(() => {
-        footerRef.current?.scrollIntoView({ block: 'nearest' })
+        const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+        footerRef.current?.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'instant' : 'smooth' })
         keepEditingRef.current?.focus()
       })
       return

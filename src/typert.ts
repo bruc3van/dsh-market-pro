@@ -129,6 +129,26 @@ export const TYPERT_MANIFEST: TypertContribution = {
             name: 'removeFavorite',
             signature: 'removeFavorite(request: RemoveFavoriteRequest): Promise<MarketFavoritesResult>',
           },
+          {
+            kind: 'method',
+            name: 'syncCatalog',
+            signature: 'syncCatalog(request: SyncCatalogRequest, signal: AbortSignal): Promise<MarketCatalogResult>',
+          },
+          {
+            kind: 'method',
+            name: 'getShareCardArt',
+            signature: 'getShareCardArt(request: ShareCardArtRequest): Promise<ShareCardArtResult>',
+          },
+          {
+            kind: 'method',
+            name: 'getFeaturedMcp',
+            signature: 'getFeaturedMcp(): Promise<FeaturedMcpCatalogResult>',
+          },
+          {
+            kind: 'method',
+            name: 'getFeaturedSkills',
+            signature: 'getFeaturedSkills(): Promise<FeaturedSkillsCatalogResult>',
+          },
         ],
         types: [],
       },

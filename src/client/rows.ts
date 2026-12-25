@@ -301,6 +301,7 @@ interface PreparedRowSearch {
 }
 
 const rowSearchCache = new WeakMap<MarketPlugin, PreparedRowSearch>()
+const featuredReasonCache = new WeakMap<MarketFeaturedEntry, string>()
 
 function haystackOf(item: MarketPlugin, english: boolean): string {
   let cached = rowSearchCache.get(item)
@@ -316,16 +317,32 @@ function haystackOf(item: MarketPlugin, english: boolean): string {
   return english ? cached.en : cached.zh
 }
 
+function splitQueryWords(query: string): readonly string[] {
+  return query === '' ? [] : query.split(/\s+/)
+}
+
+function matchesCategory(itemCategory: string, category: string | readonly string[]): boolean {
+  if (typeof category === 'string') {
+    return category === '' || itemCategory === category
+  }
+  return category.length === 0 || category.includes(itemCategory)
+}
+
 /** Whether one row survives the current query and category filter (single or multi-select). */
 export function matches(item: MarketPlugin, query: string, category: string | readonly string[], english: boolean): boolean {
-  if (typeof category === 'string') {
-    if (category !== '' && item.category !== category) return false
-  } else if (category.length > 0 && !category.includes(item.category)) {
-    return false
-  }
+  if (!matchesCategory(item.category, category)) return false
   if (query === '') return true
   const haystack = haystackOf(item, english)
-  return query.split(/\s+/).every(word => haystack.includes(word))
+  return splitQueryWords(query).every(word => haystack.includes(word))
+}
+
+function featuredReasonLower(entry: MarketFeaturedEntry): string {
+  let cached = featuredReasonCache.get(entry)
+  if (cached === undefined) {
+    cached = entry.reason.toLocaleLowerCase()
+    featuredReasonCache.set(entry, cached)
+  }
+  return cached
 }
 
 /**
@@ -341,9 +358,15 @@ export function featuredRows(
 ): readonly MarketFeaturedEntry[] {
   if (featured === undefined) return []
   const filterCompat = compat.compatibleOnly === true && Boolean(compat.dshVersion)
-  return featured.entries.filter(entry =>
-    matches({ ...entry.item, description: `${entry.item.description} ${entry.reason}` }, query, category, english)
-    && (!filterCompat || isCompatibleCatalogItem(entry.item, compat.dshVersion)))
+  const words = splitQueryWords(query)
+  return featured.entries.filter(entry => {
+    if (!matchesCategory(entry.item.category, category)) return false
+    if (filterCompat && !isCompatibleCatalogItem(entry.item, compat.dshVersion)) return false
+    if (words.length === 0) return true
+    const haystack = haystackOf(entry.item, english)
+    const reason = featuredReasonLower(entry)
+    return words.every(word => haystack.includes(word) || reason.includes(word))
+  })
 }
 
 let lastFeaturedShuffleSeed: number | undefined

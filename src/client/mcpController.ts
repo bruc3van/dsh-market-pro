@@ -95,7 +95,7 @@ export interface McpHosts {
   credentials(): McpCredentialsFace | undefined
   plugins?(): McpPluginsFace | undefined
   inspect(): Promise<McpHostContext>
-  probe(name: string): Promise<Reply<McpProbeResult>>
+  probe(name: string, signal?: AbortSignal): Promise<Reply<McpProbeResult>>
   /** This market's Host adoption verb (`dshMarketPro.adoptMcp`); throws on refusal. */
   adopt?(loaderId: string): Promise<McpAdoptResult>
   /** Scan local third-party tool configurations for importable MCP servers. */
@@ -401,25 +401,33 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
       return
     }
     const next: Record<string, McpCredentialInfo> = {}
+    const batches: string[][] = []
     for (let start = 0; start < refs.length; start += CREDENTIAL_BATCH) {
-      const batch = refs.slice(start, start + CREDENTIAL_BATCH)
-      try {
-        const reply = await remote.describe(batch)
-        if (seq !== credSeq) return
-        if (reply.ok) {
-          Object.assign(next, reply.value)
-        } else {
+      batches.push(refs.slice(start, start + CREDENTIAL_BATCH))
+    }
+    const CREDENTIAL_CONCURRENCY = 4
+    let batchCursor = 0
+    await Promise.all(Array.from({ length: Math.min(CREDENTIAL_CONCURRENCY, batches.length) }, async () => {
+      while (batchCursor < batches.length && seq === credSeq) {
+        const batch = batches[batchCursor++]!
+        try {
+          const reply = await remote.describe(batch)
+          if (seq !== credSeq) return
+          if (reply.ok) {
+            Object.assign(next, reply.value)
+          } else {
+            for (const ref of batch) {
+              if (Object.hasOwn(state.credentials, ref)) next[ref] = state.credentials[ref]!
+            }
+          }
+        } catch {
+          if (seq !== credSeq) return
           for (const ref of batch) {
             if (Object.hasOwn(state.credentials, ref)) next[ref] = state.credentials[ref]!
           }
         }
-      } catch {
-        if (seq !== credSeq) return
-        for (const ref of batch) {
-          if (Object.hasOwn(state.credentials, ref)) next[ref] = state.credentials[ref]!
-        }
       }
-    }
+    }))
     if (seq === credSeq) set({ credentials: next })
   }
 
@@ -481,17 +489,18 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
     }
   }
 
-  const loadHost = async (): Promise<void> => {
+  const loadHost = async (includeToggles = true): Promise<boolean> => {
     const seq = ++hostSeq
     try {
       const host = await hosts.inspect()
-      if (seq !== hostSeq) return
+      if (seq !== hostSeq) return false
       set({ host, hostError: '', updatedAt: new Date().toISOString() })
     } catch (error) {
       if (seq === hostSeq) set({ hostError: message(error) })
-      return
+      return false
     }
-    await loadToggles()
+    if (includeToggles) await loadToggles()
+    return seq === hostSeq
   }
 
   const schedule = (which: 'settings' | 'inspect'): void => {
@@ -592,9 +601,34 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
    * that failed (say, before this market's Remote mounted) recovers on the
    * next refresh instead of leaving the page without a live list.
    */
+  const probeControllers = new Map<string, AbortController>()
+  const abortProbe = (name: string): void => {
+    const controller = probeControllers.get(name)
+    if (controller !== undefined) {
+      probeControllers.delete(name)
+      controller.abort()
+    }
+    if (state.probes[name]?.status === 'running') {
+      patchRecord('probes', name, undefined)
+    }
+  }
+  const abortAllProbes = (): void => {
+    const abortedNames = [...probeControllers.keys()]
+    for (const controller of probeControllers.values()) controller.abort()
+    probeControllers.clear()
+    let nextProbes: Record<string, McpProbeState> | null = null
+    for (const name of abortedNames) {
+      if (state.probes[name]?.status === 'running') {
+        if (nextProbes === null) nextProbes = { ...state.probes }
+        delete nextProbes[name]
+      }
+    }
+    if (nextProbes !== null) set({ probes: nextProbes })
+  }
+
   const refresh = async (): Promise<void> => {
-    await loadHost()
-    await loadSettings()
+    const hostOk = await loadHost(false)
+    await Promise.all([hostOk ? loadToggles() : Promise.resolve(), loadSettings()])
     ensureWatch()
   }
 
@@ -655,6 +689,7 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
         if (attached === 0) {
           clearTimeout(settingsTimer)
           clearTimeout(inspectTimer)
+          abortAllProbes()
           maybeStopWatchIfIdle()
         }
       }
@@ -664,20 +699,26 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
       if (attached === 0 && pendingInstalls.size === 0) return
       // The carrier was lost: the old stream is gone with it.
       stopWatch()
+      abortAllProbes()
       cancelAllPendingInstalls()
       if (attached > 0) void refresh()
     },
     setEnabled: (name, enabled) => verb(name, enabled ? 'enable' : 'disable', async () => {
-      if (!enabled) cancelPendingInstall(name)
+      if (!enabled) {
+        abortProbe(name)
+        cancelPendingInstall(name)
+      }
       return outcomeError(await mutate([{ op: 'set', path: ['servers', name, 'enabled'], value: enabled }]))
     }),
     remove: name => verb(name, 'remove', async () => {
+      abortProbe(name)
       cancelPendingInstall(name)
       const outcome = await mutate([{ op: 'unset', path: ['servers', name] }])
       if (outcome.ok && Object.hasOwn(state.adopted, name)) patchAdopted(name, undefined)
       return outcomeError(outcome)
     }),
     restart: name => verb(name, 'restart', async () => {
+      abortProbe(name)
       if (Object.hasOwn(state.probes, name)) patchRecord('probes', name, undefined)
       const manager = hosts.manager()
       if (manager === undefined) return 'manager-unavailable'
@@ -687,15 +728,22 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
     async probe(name) {
       const row = state.rows.find(item => item.name === name)
       if (row === undefined || !canProbe(row) || state.busy[name] !== undefined || state.probes[name]?.status === 'running') return
+      probeControllers.get(name)?.abort()
+      const controller = new AbortController()
+      probeControllers.set(name, controller)
       patchRecord('probes', name, { status: 'running' })
       try {
-        const reply = await hosts.probe(name)
+        const reply = await hosts.probe(name, controller.signal)
+        if (controller.signal.aborted) return
         patchRecord('probes', name, reply.ok ? { status: 'done', result: reply.value } : { status: 'error', message: failure(reply) })
         if (reply.ok && reply.value.ok) {
           settlePendingInstall(name, { ok: true, stage: 'connect', message: '' })
         }
       } catch (error) {
+        if (controller.signal.aborted) return
         patchRecord('probes', name, { status: 'error', message: message(error) })
+      } finally {
+        if (probeControllers.get(name) === controller) probeControllers.delete(name)
       }
     },
     async save(draft, edit) {

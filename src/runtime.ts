@@ -24,6 +24,8 @@ import type {
 import type {
   DeleteInstalledSkillRequest,
   DeleteInstalledSkillResult,
+  FeaturedMcpCatalogResult,
+  FeaturedSkillsCatalogResult,
   InstallFeaturedSkillRequest,
   InstallFeaturedSkillResult,
   MarketCatalogResult,
@@ -39,6 +41,9 @@ import type {
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   SetInstalledEnabledUpdate,
+  ShareCardArtRequest,
+  ShareCardArtResult,
+  SyncCatalogRequest,
   TelemetryAck,
   TelemetryClientEvent,
   UninstallInstalledUpdate,
@@ -77,6 +82,11 @@ export class SafeMarketRuntime extends TypertRemoteService {
       readonly list: () => Promise<MarketFavoritesResult>
       readonly upsert: (request: UpsertFavoritesRequest) => Promise<MarketFavoritesResult>
       readonly remove: (request: RemoveFavoriteRequest) => Promise<MarketFavoritesResult>
+    },
+    private readonly assets?: {
+      readonly getShareCardArt: (request: ShareCardArtRequest) => Promise<ShareCardArtResult>
+      readonly getFeaturedMcp: () => Promise<FeaturedMcpCatalogResult>
+      readonly getFeaturedSkills: () => Promise<FeaturedSkillsCatalogResult>
     },
   ) {
     super(ctx, 'dshMarketPro')
@@ -135,6 +145,32 @@ export class SafeMarketRuntime extends TypertRemoteService {
       throw new Error('DSH Market Pro is disabled in Settings')
     }
     return await this.catalog.read(force, signal)
+  }
+
+  /** Conditional catalog sync that returns `notModified: true` when the client already holds the active snapshot. */
+  @Remote
+  async syncCatalog(request: SyncCatalogRequest, signal: AbortSignal): Promise<MarketCatalogResult> {
+    if (!this.readSettings().enabled) {
+      throw new Error('DSH Market Pro is disabled in Settings')
+    }
+    if (this.catalog.sync !== undefined) {
+      return await this.catalog.sync(request, signal)
+    }
+    const result = await this.catalog.read(request.force, signal)
+    if (
+      request.knownSnapshotId
+      && result.catalog !== null
+      && result.catalog.snapshotId === request.knownSnapshotId
+    ) {
+      return {
+        catalog: null,
+        notModified: true,
+        refreshedAt: result.catalog.refreshedAt,
+        stale: result.stale,
+        error: result.error,
+      }
+    }
+    return result
   }
 
   @Remote
@@ -303,5 +339,26 @@ export class SafeMarketRuntime extends TypertRemoteService {
   async removeFavorite(request: RemoveFavoriteRequest): Promise<MarketFavoritesResult> {
     if (this.favorites === undefined) return { favorites: [], durable: false }
     return await this.favorites.remove(request)
+  }
+
+  /** Serve share-card whale artwork on demand so binary WebP assets stay out of client.js. */
+  @Remote
+  async getShareCardArt(request: ShareCardArtRequest): Promise<ShareCardArtResult> {
+    if (this.assets === undefined) return { dataUrl: '' }
+    return await this.assets.getShareCardArt(request)
+  }
+
+  /** Serve curated MCP servers on demand so the 500-item catalog stays out of client.js. */
+  @Remote
+  async getFeaturedMcp(): Promise<FeaturedMcpCatalogResult> {
+    if (this.assets === undefined) return { items: [] }
+    return await this.assets.getFeaturedMcp()
+  }
+
+  /** Serve curated Agent Skills on demand so the 500-item catalog stays out of client.js. */
+  @Remote
+  async getFeaturedSkills(): Promise<FeaturedSkillsCatalogResult> {
+    if (this.assets === undefined) return { items: [], ownerAvatarIds: {} }
+    return await this.assets.getFeaturedSkills()
   }
 }

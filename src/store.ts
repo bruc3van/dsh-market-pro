@@ -194,7 +194,7 @@ const tolerantFavoritesArray = z.preprocess((raw) => {
     }
   }
   return valid
-}, z.array(marketFavoritePluginSchema).max(MAX_FAVORITE_PLUGINS)).default([])
+}, z.custom<z.infer<typeof marketFavoritePluginSchema>[]>(value => Array.isArray(value))).default([])
 
 export const safeMarketFavoritesState = z.object({
   favorites: tolerantFavoritesArray,
@@ -225,3 +225,29 @@ export function adoptFavoritesDomainState(
       : [...storedFavorites],
   }
 }
+
+/**
+ * Lightweight durable state for anonymous telemetry identity and daily
+ * heartbeat tracking, isolated from `safe_market.json` so daily pings and
+ * opt-out toggles never re-validate or rewrite the multi-megabyte catalog.
+ */
+export const safeMarketTelemetryState = z.object({
+  telemetryId: z.string().default(''),
+  telemetryLastPingDay: z.string().default(''),
+  telemetryLastPingKind: z.string().default(''),
+})
+
+export type SafeMarketTelemetryState = z.infer<typeof safeMarketTelemetryState>
+
+export const initialTelemetryDomainState: SafeMarketTelemetryState = {
+  telemetryId: '',
+  telemetryLastPingDay: '',
+  telemetryLastPingKind: '',
+}
+
+export const safeMarketTelemetryDomainSpec = defineDomain({
+  name: 'safe_market_telemetry',
+  version: 1,
+  global: { schema: safeMarketTelemetryState, initial: initialTelemetryDomainState },
+  tables: {},
+})

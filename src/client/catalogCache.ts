@@ -55,10 +55,23 @@ type CacheSlot =
 
 type FlightSlot =
   | { readonly status: 'idle' }
-  | { readonly status: 'loading'; readonly force: boolean; readonly seq: number; readonly promise: Promise<MarketCatalogResult> }
+  | {
+      readonly status: 'loading'
+      readonly force: boolean
+      readonly seq: number
+      readonly controller: AbortController
+      readonly promise: Promise<MarketCatalogResult>
+      supersededBy: Promise<MarketCatalogResult> | null
+      abortedByInvalidate: boolean
+    }
+
+export interface CatalogFetchOptions {
+  readonly signal?: AbortSignal
+  readonly knownSnapshotId?: string
+}
 
 export function createClientCatalogCache(
-  fetchCatalog: (force: boolean) => Promise<MarketCatalogResult>,
+  fetchCatalog: (force: boolean, options?: CatalogFetchOptions) => Promise<MarketCatalogResult>,
   now: () => number = () => Date.now(),
 ): ClientCatalogCache {
   let cache: CacheSlot = { status: 'empty' }
@@ -79,19 +92,26 @@ export function createClientCatalogCache(
     return age >= 0 && age < ttl
   }
 
-  return {
+  const cacheApi: ClientCatalogCache = {
     peek: currentCached,
     invalidate: () => {
       generation += 1
       if (cache.status === 'fresh') {
         cache = { status: 'invalidated', result: cache.result }
       }
+      if (flight.status === 'loading') {
+        flight.abortedByInvalidate = true
+        flight.controller.abort()
+      }
       flight = { status: 'idle' }
     },
     load: async (force) => {
       if (!force && isFresh() && cache.status === 'fresh') return cache.result
       if (flight.status === 'loading' && (!force || flight.force)) return await flight.promise
+      const previousFlight = flight.status === 'loading' ? flight : null
       const seq = ++generation
+      const controller = new AbortController()
+      const knownSnapshotId = currentCached()?.catalog?.snapshotId
       const staleFallback = (error: string): MarketCatalogResult | null => {
         const catalog = currentCached()?.catalog ?? null
         if (catalog === null) return null
@@ -99,15 +119,52 @@ export function createClientCatalogCache(
         if (seq === generation) cache = { status: 'invalidated', result }
         return result
       }
+      const nextFlight: Extract<FlightSlot, { readonly status: 'loading' }> = {
+        status: 'loading',
+        force,
+        seq,
+        controller,
+        promise: null as unknown as Promise<MarketCatalogResult>,
+        supersededBy: null,
+        abortedByInvalidate: false,
+      }
       const promise = (async (): Promise<MarketCatalogResult> => {
         try {
-          const result = await fetchCatalog(force)
+          const result = await fetchCatalog(force, {
+            signal: controller.signal,
+            ...(knownSnapshotId ? { knownSnapshotId } : {}),
+          })
+          if (result.notModified === true) {
+            const existing = currentCached()?.catalog ?? null
+            if (existing !== null) {
+              const refreshedCatalog = result.refreshedAt && result.refreshedAt !== existing.refreshedAt
+                ? { ...existing, refreshedAt: result.refreshedAt }
+                : existing
+              const merged: MarketCatalogResult = {
+                catalog: refreshedCatalog,
+                stale: result.stale,
+                error: result.error,
+              }
+              if (seq === generation) {
+                cache = { status: 'fresh', result: merged, cachedAt: now() }
+              }
+              return merged
+            }
+          }
           if (result.catalog === null) return staleFallback(result.error) ?? result
           if (seq === generation) {
             cache = { status: 'fresh', result, cachedAt: now() }
           }
           return result
         } catch (error) {
+          if (nextFlight.supersededBy !== null) {
+            return await nextFlight.supersededBy
+          }
+          if (nextFlight.abortedByInvalidate) {
+            const cachedNow = currentCached()
+            if (cachedNow !== null) return cachedNow
+            return await cacheApi.load(false)
+          }
           const fallback = staleFallback(error instanceof Error ? error.message : String(error))
           if (fallback === null) throw error
           return fallback
@@ -117,8 +174,17 @@ export function createClientCatalogCache(
           }
         }
       })()
-      flight = { status: 'loading', force, seq, promise }
+      const activeFlight: Extract<FlightSlot, { readonly status: 'loading' }> = {
+        ...nextFlight,
+        promise,
+      }
+      flight = activeFlight
+      if (previousFlight !== null) {
+        previousFlight.supersededBy = promise
+        previousFlight.controller.abort()
+      }
       return await promise
     },
   }
+  return cacheApi
 }

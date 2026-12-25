@@ -14,10 +14,34 @@ export function isElementClipped(el: ClippingMeasurement): boolean {
   return el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1
 }
 
+const elementListeners = new Map<HTMLElement, () => void>()
+let sharedObserver: ResizeObserver | null = null
+let sharedObserverCtor: typeof ResizeObserver | null = null
+
+function ensureSharedObserver(): ResizeObserver | null {
+  if (typeof ResizeObserver === 'undefined') return null
+  if (sharedObserver !== null && sharedObserverCtor === ResizeObserver) return sharedObserver
+  sharedObserver?.disconnect()
+  elementListeners.clear()
+  sharedObserverCtor = ResizeObserver
+  sharedObserver = new ResizeObserver((entries) => {
+    if (Array.isArray(entries) && entries.length > 0) {
+      for (const entry of entries) {
+        elementListeners.get(entry.target as HTMLElement)?.()
+      }
+      return
+    }
+    // Support test doubles that invoke the observer callback without entries.
+    for (const fn of elementListeners.values()) fn()
+  })
+  return sharedObserver
+}
+
 /**
- * Measure clipping now and keep it current: re-measure on resize, and once more
- * when late-loading fonts settle (only while `document.fonts` is still loading).
- * The returned stop function disconnects the observer and blocks late callbacks.
+ * Measure clipping now and keep it current: re-measure on resize via a shared
+ * singleton ResizeObserver, and once more when late-loading fonts settle.
+ * The returned stop function unobserves the target and disconnects the shared
+ * observer once no targets remain.
  */
 export function watchElementClipping(el: HTMLElement, onClipping: (clipped: boolean) => void): () => void {
   let cancelled = false
@@ -28,10 +52,21 @@ export function watchElementClipping(el: HTMLElement, onClipping: (clipped: bool
   if (typeof document !== 'undefined' && document.fonts?.status === 'loading') {
     void document.fonts.ready.then(measure)
   }
-  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+  const observer = ensureSharedObserver()
+  elementListeners.set(el, measure)
   observer?.observe(el)
   return () => {
     cancelled = true
-    observer?.disconnect()
+    if (elementListeners.get(el) === measure) {
+      elementListeners.delete(el)
+      if (observer && typeof observer.unobserve === 'function') {
+        observer.unobserve(el)
+      }
+    }
+    if (elementListeners.size === 0 && sharedObserver !== null) {
+      sharedObserver.disconnect()
+      sharedObserver = null
+      sharedObserverCtor = null
+    }
   }
 }

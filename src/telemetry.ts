@@ -98,6 +98,7 @@ export interface TelemetryOptions {
   readonly fetcher?: typeof fetch
   readonly now?: () => Date
   readonly bootDelayMs?: number
+  readonly batchWindowMs?: number
 }
 
 export interface TelemetryReporter {
@@ -224,6 +225,10 @@ export function sanitizeSkillTarget(rawId: string): string {
   return found !== undefined ? found.id : 'custom'
 }
 
+const ECOSYSTEM_TARGET_ALIASES: Readonly<Record<string, string>> = {
+  'bruc3van/dsh-desktop-pro': 'bruc3van/dsmatrix',
+}
+
 /** Validate and canonicalize an official curated ecosystem `owner/repo` slug, or return `null`. */
 export function sanitizeEcosystemTarget(
   rawTarget: string,
@@ -231,12 +236,13 @@ export function sanitizeEcosystemTarget(
 ): string | null {
   const trimmed = rawTarget.trim()
   if (trimmed === '' || trimmed.length > 120 || !REPOSITORY_SLUG_PATTERN.test(trimmed)) return null
-  if (resolver === undefined) return trimmed
-  const resolved = resolver(trimmed)
+  const aliased = ECOSYSTEM_TARGET_ALIASES[trimmed.toLowerCase()] ?? trimmed
+  if (resolver === undefined) return aliased
+  const resolved = resolver(aliased)
   if (typeof resolved !== 'string') return null
   const clean = resolved.trim()
   if (clean === '' || clean.length > 120 || !REPOSITORY_SLUG_PATTERN.test(clean)) return null
-  return clean
+  return ECOSYSTEM_TARGET_ALIASES[clean.toLowerCase()] ?? clean
 }
 
 export function createTelemetryReporter(options: TelemetryOptions): TelemetryReporter {
@@ -248,6 +254,8 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
   const dshVersion = options.dshVersion ?? detectDshVersion()
   const os = options.os ?? detectOs()
   const bootDelayMs = options.bootDelayMs ?? BOOT_PING_DELAY_MS
+  const batchWindowMs = Math.max(0, options.batchWindowMs ?? 0)
+  const MAX_BATCH_EVENTS = 16
 
   let observedHostKind: TelemetryHostKind = options.hostKind ?? detectHostKind(env)
   let observedLocale: TelemetryLocale = 'other'
@@ -356,6 +364,116 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     }
   }
 
+  type TelemetryBatchLane = 'feedback' | 'share_card' | 'ecosystem_click'
+  const pendingBatch: Array<{
+    readonly lane: TelemetryBatchLane
+    readonly payload: Record<string, unknown>
+  }> = []
+  let batchTimer: ReturnType<typeof setTimeout> | undefined
+  let batchInFlight = false
+
+  const isLaneBlocked = (lane: TelemetryBatchLane, today: string): boolean => {
+    if (lane === 'feedback') return feedbackFailureDay === today && feedbackFailuresToday >= MAX_DAILY_FEEDBACK_FAILURES
+    if (lane === 'share_card') return shareCardFailureDay === today && shareCardFailuresToday >= MAX_DAILY_SHARE_FAILURES
+    return ecosystemClickFailureDay === today && ecosystemClickFailuresToday >= MAX_DAILY_ECOSYSTEM_FAILURES
+  }
+
+  const settleLane = (lane: TelemetryBatchLane, ok: boolean): void => {
+    const today = telemetryDay(now())
+    if (lane === 'feedback') {
+      if (feedbackFailureDay !== today) { feedbackFailureDay = today; feedbackFailuresToday = 0 }
+      feedbackFailuresToday = ok ? 0 : feedbackFailuresToday + 1
+      return
+    }
+    if (lane === 'share_card') {
+      if (shareCardFailureDay !== today) { shareCardFailureDay = today; shareCardFailuresToday = 0 }
+      shareCardFailuresToday = ok ? 0 : shareCardFailuresToday + 1
+      return
+    }
+    if (ecosystemClickFailureDay !== today) { ecosystemClickFailureDay = today; ecosystemClickFailuresToday = 0 }
+    ecosystemClickFailuresToday = ok ? 0 : ecosystemClickFailuresToday + 1
+  }
+
+  const pruneBlockedPendingBatch = (): void => {
+    if (!canSend()) {
+      pendingBatch.length = 0
+      return
+    }
+    const today = telemetryDay(now())
+    let writeIdx = 0
+    for (let i = 0; i < pendingBatch.length; i += 1) {
+      const item = pendingBatch[i]!
+      if (!isLaneBlocked(item.lane, today)) {
+        pendingBatch[writeIdx++] = item
+      }
+    }
+    pendingBatch.length = writeIdx
+  }
+
+  const flushBatch = async (): Promise<void> => {
+    if (batchInFlight || pendingBatch.length === 0) return
+    batchInFlight = true
+    try {
+      while (pendingBatch.length > 0 && !disposed) {
+        pruneBlockedPendingBatch()
+        if (pendingBatch.length === 0) break
+        const chunk = pendingBatch.splice(0, MAX_BATCH_EVENTS)
+        const wirePayload = chunk.length === 1
+          ? chunk[0]!.payload
+          : { v: 1, batch: chunk.map(item => item.payload) }
+        const ok = await post(wirePayload)
+        const lanes = new Set<TelemetryBatchLane>()
+        for (const item of chunk) lanes.add(item.lane)
+        for (const lane of lanes) settleLane(lane, ok)
+        if (!ok) {
+          pruneBlockedPendingBatch()
+          break
+        }
+      }
+    } finally {
+      batchInFlight = false
+      if (pendingBatch.length > 0 && !disposed && batchTimer === undefined) {
+        batchTimer = setTimeout(() => {
+          batchTimer = undefined
+          void flushBatch()
+        }, batchWindowMs)
+        batchTimer.unref?.()
+      }
+    }
+  }
+
+  const MAX_PENDING_BATCH_QUEUE = MAX_BATCH_EVENTS * 4
+  const dispatchEvent = async (
+    lane: TelemetryBatchLane,
+    payload: Record<string, unknown>,
+  ): Promise<void> => {
+    if (batchWindowMs <= 0) {
+      settleLane(lane, await post(payload))
+      return
+    }
+    if (!canSend()) {
+      settleLane(lane, false)
+      return
+    }
+    if (pendingBatch.length >= MAX_PENDING_BATCH_QUEUE) return
+    pendingBatch.push({ lane, payload })
+    if (pendingBatch.length >= MAX_BATCH_EVENTS) {
+      if (batchTimer !== undefined) {
+        clearTimeout(batchTimer)
+        batchTimer = undefined
+      }
+      void flushBatch()
+      return
+    }
+    if (batchTimer === undefined) {
+      batchTimer = setTimeout(() => {
+        batchTimer = undefined
+        void flushBatch()
+      }, batchWindowMs)
+      batchTimer.unref?.()
+    }
+  }
+
   const MAX_QUEUED_EVENTS_PER_LANE = 16
   const createEventLane = () => {
     let chain: Promise<void> = Promise.resolve()
@@ -396,7 +514,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       && TELEMETRY_ERROR_DETAIL_PATTERN.test(errorDetail)
       ? errorDetail
       : undefined
-    const ok = await post({
+    await dispatchEvent('feedback', {
       v: 1,
       event,
       id,
@@ -411,8 +529,6 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       ...(result === 'failed' ? { errorCode: errorCode ?? 'unknown' } : {}),
       ...(safeErrorDetail !== undefined ? { errorDetail: safeErrorDetail } : {}),
     })
-    if (ok) feedbackFailuresToday = 0
-    else feedbackFailuresToday += 1
   })
 
   const sendShareCard = (
@@ -438,7 +554,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       const safeResult = SHARE_EXECUTION_ACTIONS.has(action)
         ? (result === 'failed' ? 'failed' : 'ok')
         : undefined
-      const ok = await post({
+      await dispatchEvent('share_card', {
         v: 1,
         event: 'share_card',
         id,
@@ -452,8 +568,6 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
         ...(safeMode !== undefined ? { mode: safeMode } : {}),
         ...(safeResult !== undefined ? { result: safeResult } : {}),
       })
-      if (ok) shareCardFailuresToday = 0
-      else shareCardFailuresToday += 1
     })
   }
 
@@ -474,7 +588,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       }
       if (ecosystemClickFailuresToday >= MAX_DAILY_ECOSYSTEM_FAILURES) return
       const id = ensureInstallId()
-      const ok = await post({
+      await dispatchEvent('ecosystem_click', {
         v: 1,
         event: 'ecosystem_click',
         id,
@@ -487,8 +601,6 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
         linkKind,
         source: 'plugin',
       })
-      if (ok) ecosystemClickFailuresToday = 0
-      else ecosystemClickFailuresToday += 1
     })
   }
 
@@ -578,6 +690,11 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
         clearTimeout(bootTimer)
         bootTimer = undefined
       }
+      if (batchTimer !== undefined) {
+        clearTimeout(batchTimer)
+        batchTimer = undefined
+      }
+      pendingBatch.length = 0
     },
   }
 }

@@ -583,7 +583,12 @@ function buildAllCatalogPool(catalog: MarketCatalog): CandidateRow[] {
   return pool
 }
 
-function scoreCandidate(row: PreparedCandidateRow, terms: readonly string[], fullQuery: string): { matchedCount: number; exactTerms: number; score: number } {
+interface PreparedQueryTerm {
+  readonly term: string
+  readonly bigrams: readonly string[]
+}
+
+function scoreCandidate(row: PreparedCandidateRow, terms: readonly PreparedQueryTerm[], fullQuery: string): { matchedCount: number; exactTerms: number; score: number } {
   const {
     item,
     featuredReason,
@@ -606,7 +611,7 @@ function scoreCandidate(row: PreparedCandidateRow, terms: readonly string[], ful
     score += 140
   }
 
-  for (const term of terms) {
+  for (const { term, bigrams: grams } of terms) {
     let best = 0
     if (pkg === term || fullName === term || name === term) best = 90
     else if (pkg.includes(term) || fullName.includes(term) || name.includes(term)) best = 50
@@ -621,7 +626,6 @@ function scoreCandidate(row: PreparedCandidateRow, terms: readonly string[], ful
       continue
     }
     // CJK 2-gram fallback so natural Chinese phrases like "画架构图" match "Draw.io 流程图与架构图".
-    const grams = cjkBigrams(term)
     if (grams.length > 0) {
       let gramHits = 0
       let titleHits = 0
@@ -672,7 +676,7 @@ export function buildAiOverview(
   officialConnectors?: AiOfficialConnectorsReport,
 ): AiOverviewResult {
   let installableCount = 0
-  for (const row of buildAllCatalogPool(catalog)) {
+  for (const row of getPreparedCatalogPools(catalog).all) {
     if (installStatusOf(row.item) === 'command') installableCount += 1
   }
   const categories = catalog.categories
@@ -787,7 +791,7 @@ export function searchAiCatalog(
   const includeArchived = options.includeArchived === true
   const lang = options.lang
   const seenQueries = new Set<string>()
-  const queryPlans: { readonly raw: string; readonly terms: readonly string[] }[] = []
+  const queryPlans: { readonly raw: string; readonly terms: readonly PreparedQueryTerm[] }[] = []
   for (const candidate of [
     ...(typeof options.query === 'string' ? [options.query] : []),
     ...(Array.isArray(options.queries) ? options.queries : []),
@@ -797,7 +801,8 @@ export function searchAiCatalog(
     const terms = tokenizeQuery(raw)
     if (terms.length === 0) continue
     seenQueries.add(raw)
-    queryPlans.push({ raw, terms })
+    const preparedTerms = terms.map(term => ({ term, bigrams: cjkBigrams(term) }))
+    queryPlans.push({ raw, terms: preparedTerms })
     if (queryPlans.length >= MAX_AI_QUERIES) break
   }
   const sort: AiSearchSort = options.sort ?? (queryPlans.length > 0 ? 'relevance' : 'active')

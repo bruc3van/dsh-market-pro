@@ -5,6 +5,7 @@ import {
   currentIconStep,
   logoPlaceholderLetter,
   logoSourceChainOf,
+  noteIconFailed,
   noteIconLoaded,
   type IconFailureState,
 } from './iconMirrors.ts'
@@ -25,7 +26,10 @@ export function PluginLogo({ src, name, fullName }: { src?: string; name: string
     {current
       ? <img key={current} src={current} alt="" loading="lazy" decoding="async" draggable={false} referrerPolicy="no-referrer"
           onLoad={() => noteIconLoaded(src, current, step > 0)}
-          onError={() => setFailure(previous => advanceIconFailure(previous, sourceKey))} />
+          onError={() => {
+            noteIconFailed(current)
+            setFailure(previous => advanceIconFailure(previous, sourceKey))
+          }} />
       : <span className="dsh_market_logoPlaceholder">{logoPlaceholderLetter(name)}</span>}
   </span>
 }
