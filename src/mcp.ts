@@ -61,6 +61,7 @@ interface CredentialsFace {
   describe(ref: string): Promise<{ readonly configured: boolean }>
   resolve?(ref: string): Promise<{ readonly value: string } | undefined>
   set(ref: string, value: string): Promise<void>
+  unset?(ref: string): Promise<void>
 }
 
 /** The manager's own list read, structurally. */
@@ -229,8 +230,19 @@ export function adoptionPlan(config: unknown): McpAdoptPlan | { readonly blocker
     const cwd = text(raw.cwd)
     if (cwd !== '') entry.cwd = cwd
   } else {
-    entry.url = text(raw.url).replace(URL_SECRET, (whole, prefix: string, param: string, value: string) => {
-      if (credentialRefsIn(value).length > 0) return whole
+    const rawUrl = text(raw.url).replace(/^(https?:\/\/)([^/?#]+)@/i, (whole, scheme: string, userinfo: string) => {
+      const colon = userinfo.indexOf(':')
+      if (colon >= 0) {
+        const user = userinfo.slice(0, colon)
+        const pass = userinfo.slice(colon + 1)
+        if (pass === '' || (credentialRefsIn(pass).length > 0 && stripCredentialTokens(pass) === '')) return whole
+        return `${scheme}${user}:${slot('password', pass)}@`
+      }
+      if (credentialRefsIn(userinfo).length > 0 && stripCredentialTokens(userinfo) === '') return whole
+      return `${scheme}${slot('auth', userinfo)}@`
+    })
+    entry.url = rawUrl.replace(URL_SECRET, (whole, prefix: string, param: string, value: string) => {
+      if (credentialRefsIn(value).length > 0 && stripCredentialTokens(value) === '') return whole
       return `${prefix}${slot(param, value)}`
     })
     entry.headers = Object.fromEntries(pairs(raw.headers).map(secretPair))
@@ -324,73 +336,80 @@ export async function probeManagedMcp(
  * @param loaderId - the static row's full Loader identity.
  * @throws Error when the row is unknown or blocked, the name is taken, or a store refuses.
  */
+let adoptWriteChain: Promise<unknown> = Promise.resolve()
+const MAX_ADOPT_REF_ATTEMPTS = 1000
+
 export async function adoptMcp(ctx: Context, entries: Iterable<McpLoaderEntry>, loaderId: string): Promise<McpAdoptResult> {
   const list = [...entries]
-  const entry = list.find(item => item.id === loaderId && item.options.name === MCP_CLIENT_PACKAGE)
-  if (entry === undefined) throw new Error('not-found')
-  const manager = list.find(item => item.options.name === MCP_MANAGER_PACKAGE)
-  if (manager === undefined) throw new Error('manager-unavailable')
-  const plan = adoptionPlan(entry.options.config)
-  if ('blocker' in plan) throw new Error(`blocked-${plan.blocker}`)
-  const settings = ctx.settings as {
-    readonly writable?: boolean
-    describe?(): readonly { readonly ns: string; readonly revision: number; readonly value?: unknown }[]
-    mutate(ns: string, ops: readonly { readonly op: 'set'; readonly path: readonly string[]; readonly value: unknown }[], expectedRevision?: number): Promise<void>
-  } | undefined
-  if (settings === undefined || typeof settings.mutate !== 'function') throw new Error('settings-unavailable')
-  if (settings.writable === false) throw new Error('settings-readonly')
-  let expectedRevision: number | undefined
-  let configuredNames: string[] = []
-  try {
-    const descriptor = settings.describe?.().find(item => item.ns === manager.options.id)
-    if (descriptor !== undefined) {
-      expectedRevision = descriptor.revision
-      const servers = descriptor.value !== null && typeof descriptor.value === 'object' && !Array.isArray(descriptor.value)
-        ? (descriptor.value as { readonly servers?: unknown }).servers
-        : undefined
-      if (servers !== null && typeof servers === 'object' && !Array.isArray(servers)) {
-        configuredNames = Object.keys(servers as Record<string, unknown>)
-      }
+  const task = async (): Promise<McpAdoptResult> => {
+    const entry = list.find(item => item.id === loaderId && item.options.name === MCP_CLIENT_PACKAGE)
+    if (entry === undefined) throw new Error('not-found')
+    const manager = list.find(item => item.options.name === MCP_MANAGER_PACKAGE)
+    if (manager === undefined) throw new Error('manager-unavailable')
+    const plan = adoptionPlan(entry.options.config)
+    if ('blocker' in plan) throw new Error(`blocked-${plan.blocker}`)
+    const settingsInfo = readManagerSettings(ctx, manager.options.id)
+    if (settingsInfo.settings === undefined || typeof settingsInfo.settings.mutate !== 'function') throw new Error('settings-unavailable')
+    if (!settingsInfo.writable) throw new Error('settings-readonly')
+    const expectedRevision = settingsInfo.revision
+    const configuredNames = Object.keys(settingsInfo.servers)
+    let managed: readonly { readonly name: string }[] = []
+    try {
+      managed = serviceOf<ManagerFace>(ctx, 'mcpManager')?.list?.() ?? []
+    } catch {
+      managed = []
     }
-  } catch {
-    configuredNames = []
-  }
-  let managed: readonly { readonly name: string }[] = []
-  try {
-    managed = serviceOf<ManagerFace>(ctx, 'mcpManager')?.list?.() ?? []
-  } catch {
-    managed = []
-  }
-  const standalone = list.some(row => row.options.name === `${MCP_MANAGER_PACKAGE}/server`
-    && (row.options.config as { serverName?: string } | undefined)?.serverName === plan.name)
-  if (standalone || managed.some(view => view.name === plan.name) || configuredNames.includes(plan.name)) throw new Error('name-taken')
-  const refs: string[] = []
-  const stored: string[] = []
-  const reused: string[] = []
-  if (plan.secrets.length > 0) {
-    const credentials = serviceOf<CredentialsFace>(ctx, 'credentials')
-    if (credentials === undefined) throw new Error('credentials-unavailable')
-    const taken = new Set<string>()
-    for (const secret of plan.secrets) {
-      let ref = suggestRef(plan.name, secret.label, taken)
-      for (;;) {
-        taken.add(ref)
-        if (!(await credentials.describe(ref)).configured) {
-          await credentials.set(ref, secret.value)
-          stored.push(ref)
-          break
+    const standalone = list.some(row => row.options.name === `${MCP_MANAGER_PACKAGE}/server`
+      && (row.options.config as { serverName?: string } | undefined)?.serverName === plan.name)
+    if (standalone || managed.some(view => view.name === plan.name) || configuredNames.includes(plan.name)) throw new Error('name-taken')
+    const refs: string[] = []
+    const stored: string[] = []
+    const reused: string[] = []
+    const credentials = plan.secrets.length > 0 ? serviceOf<CredentialsFace>(ctx, 'credentials') : undefined
+    if (plan.secrets.length > 0 && credentials === undefined) throw new Error('credentials-unavailable')
+    try {
+      if (credentials !== undefined) {
+        const taken = new Set<string>()
+        for (const secret of plan.secrets) {
+          let ref = suggestRef(plan.name, secret.label, taken)
+          let assigned = false
+          for (let attempt = 0; attempt < MAX_ADOPT_REF_ATTEMPTS; attempt += 1) {
+            taken.add(ref)
+            if (!(await credentials.describe(ref)).configured) {
+              await credentials.set(ref, secret.value)
+              stored.push(ref)
+              assigned = true
+              break
+            }
+            if ((await credentials.resolve?.(ref))?.value === secret.value) {
+              reused.push(ref)
+              assigned = true
+              break
+            }
+            ref = suggestRef(plan.name, secret.label, taken)
+          }
+          if (!assigned) throw new Error('credentials-slot-exhausted')
+          refs.push(ref)
         }
-        if ((await credentials.resolve?.(ref))?.value === secret.value) {
-          reused.push(ref)
-          break
-        }
-        ref = suggestRef(plan.name, secret.label, taken)
       }
-      refs.push(ref)
+      await settingsInfo.settings.mutate(
+        manager.options.id,
+        [{ op: 'set', path: ['servers', plan.name], value: { ...plan.build(refs), enabled: false } }],
+        expectedRevision,
+      )
+      return { name: plan.name, stored, reused, dropped: plan.dropped }
+    } catch (error) {
+      if (credentials !== undefined && typeof credentials.unset === 'function') {
+        for (const ref of stored) {
+          await credentials.unset(ref).catch(() => undefined)
+        }
+      }
+      throw error
     }
   }
-  await settings.mutate(manager.options.id, [{ op: 'set', path: ['servers', plan.name], value: { ...plan.build(refs), enabled: false } }], expectedRevision)
-  return { name: plan.name, stored, reused, dropped: plan.dropped }
+  const run = adoptWriteChain.then(task, task)
+  adoptWriteChain = run.catch(() => undefined)
+  return await run
 }
 
 /**
@@ -408,10 +427,14 @@ export function groupTools(definitions: readonly { readonly name: string; readon
     const rest = definition.name.slice(5)
     const server = byLength.find(name => rest.startsWith(`${name}__`)) ?? rest.split('__')[0]!
     const description = str(definition.description).replace(/\s+/g, ' ').trim()
+    const descPoints = description.length > MAX_DESCRIPTION ? [...description] : null
+    const clippedDescription = descPoints !== null && descPoints.length > MAX_DESCRIPTION
+      ? `${descPoints.slice(0, MAX_DESCRIPTION - 1).join('')}…`
+      : description
     const list = groups.get(server) ?? []
     list.push({
       name: definition.name,
-      description: description.length > MAX_DESCRIPTION ? `${description.slice(0, MAX_DESCRIPTION - 1)}…` : description,
+      description: clippedDescription,
     })
     groups.set(server, list)
   }
@@ -845,6 +868,9 @@ export function buildManagedMcpInstallPlan(
         if (field.required) throw new Error(`required input "${field.key}" is missing for "${featured.id}"`)
         continue
       }
+      if (hasUnsafeTextChars(rawValue)) {
+        throw new Error(`input "${field.key}" must not contain control or invisible characters`)
+      }
       if (malformedTemplate(rawValue) !== undefined) {
         throw new Error(`input "${field.key}" contains a malformed credential template`)
       }
@@ -908,11 +934,20 @@ export function buildManagedMcpInstallPlan(
   if (input.transport === 'stdio') {
     const command = (input.command ?? '').trim()
     if (command === '') throw new Error('command is required for stdio MCP servers')
+    if (hasUnsafeTextChars(command)) throw new Error('command must not contain control or invisible characters')
     const args = [...(input.args ?? [])]
+    for (let i = 0; i < args.length; i += 1) {
+      if (args[i]!.includes('\u0000')) {
+        throw new Error(`args[${i}] must not contain NUL characters`)
+      }
+    }
     const envEntries = Object.entries(input.env ?? {}).map(([k, v]): [string, string] => [k.trim(), v])
     if (envEntries.some(([k]) => k === '')) throw new Error('env variable names cannot be empty')
     if (envEntries.some(([k]) => /[\s=]/.test(k) || hasUnsafeTextChars(k))) {
       throw new Error('env variable names must not contain whitespace, "=", control, or invisible characters')
+    }
+    for (const [k, v] of envEntries) {
+      if (v.includes('\u0000')) throw new Error(`env.${k} must not contain NUL characters`)
     }
     const cwd = (input.cwd ?? '').trim()
     if (hasUnsafeTextChars(cwd)) throw new Error('cwd must not contain control or invisible characters')
@@ -957,10 +992,23 @@ export function buildManagedMcpInstallPlan(
 
   const url = (input.url ?? '').trim()
   if (url === '') throw new Error('url is required for streamable-http MCP servers')
+  if (hasUnsafeTextChars(url)) throw new Error('url must not contain control or invisible characters')
   const badUrl = malformedTemplate(url)
   if (badUrl !== undefined) throw new Error(`url contains a malformed credential template (${badUrl})`)
   if (!/^https?:\/\//i.test(url) && !CREDENTIAL_TOKEN_PREFIX.test(url)) {
     throw new Error('url must start with http:// or https://')
+  }
+  if (/^https?:\/\//i.test(url)) {
+    const probeUrl = url.replace(CREDENTIAL_TOKEN_GLOBAL, 'placeholder')
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(probeUrl)
+    } catch {
+      throw new Error('url must be a valid http:// or https:// URL')
+    }
+    if ((parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') || parsedUrl.hostname === '') {
+      throw new Error('url must be a valid http:// or https:// URL')
+    }
   }
   if (hasPlaintextSecretUrl(url)) {
     throw new Error('plaintext secret detected in url; use ${credential:REF} instead')
@@ -971,6 +1019,7 @@ export function buildManagedMcpInstallPlan(
     throw new Error('header names must be HTTP tokens (letters, digits, and !#$%&\'*+.^_`|~-)')
   }
   for (const [k, v] of headerEntries) {
+    if (hasUnsafeTextChars(v)) throw new Error(`headers.${k} must not contain control or invisible characters`)
     const bad = malformedTemplate(v)
     if (bad !== undefined) throw new Error(`headers.${k} contains a malformed credential template (${bad})`)
     if (hasPlaintextSecretField(k, v)) {
@@ -1076,8 +1125,14 @@ export function findExistingFeaturedMcp(
   const { servers } = readManagerSettings(ctx, inspection.managerEntry)
   for (const row of inspection.managed) {
     if (row.identityKey !== identity || !Object.hasOwn(servers, row.name)) continue
+    if (!SERVER_NAME_PATTERN.test(row.name)) continue
     const otherRefs = new Set(inspection.managed.filter(item => item.name !== row.name).flatMap(item => item.credentialRefs))
-    const candidate = buildManagedMcpInstallPlan({ ...input, name: row.name }, new Set(), otherRefs)
+    let candidate: ManagedMcpInstallPlan
+    try {
+      candidate = buildManagedMcpInstallPlan({ ...input, name: row.name }, new Set(), otherRefs)
+    } catch {
+      continue
+    }
     const saved = servers[row.name]!
     if (!isDeepStrictEqual(launchConfig(saved), launchConfig(candidate.entry))) continue
     if (!coversStartupBudget(saved.startupTimeoutMs, candidate.entry.startupTimeoutMs)) continue

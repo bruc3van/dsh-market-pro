@@ -79,6 +79,7 @@ const mcpToolArgsSchema = z.object({
   ids: z.array(z.string().max(64)).max(MAX_AI_MCP_DETAILS).optional(),
   excludeConfigured: z.boolean().optional(),
   lang: z.enum(['zh', 'en']).optional(),
+  offset: z.number().int().min(0).max(MAX_AI_MCP_LIMIT).optional(),
   limit: z.number().int().min(1).max(MAX_AI_MCP_LIMIT).optional(),
   featuredId: z.string().max(64).optional(),
   name: z.string().max(64).optional(),
@@ -169,6 +170,7 @@ export interface MarketAiMcpToolDeps {
 }
 
 const CJK_RUN = /[\u3400-\u9fff]+/g
+const LATIN_RUN = /[a-z0-9][a-z0-9._-]*/g
 
 function tokenizeQuery(query: string): string[] {
   const lower = query.trim().toLowerCase()
@@ -177,7 +179,7 @@ function tokenizeQuery(query: string): string[] {
   const tokens: string[] = []
   const seen = new Set<string>()
   const push = (token: string) => {
-    if (token !== '' && !seen.has(token)) {
+    if (token !== '' && !seen.has(token) && tokens.length < 16) {
       seen.add(token)
       tokens.push(token)
     }
@@ -193,6 +195,9 @@ function tokenizeQuery(query: string): string[] {
             push(run.slice(i, i + 2))
           }
         }
+      }
+      for (const latin of part.match(LATIN_RUN) ?? []) {
+        if (latin.length >= 2) push(latin)
       }
     }
   }
@@ -247,11 +252,13 @@ function scoreFeaturedMcp(item: FeaturedMcpServer, queries: readonly string[]): 
     if (descZh.includes(q) || descEn.includes(q)) score += 30
     if (score === 0) {
       const tokens = tokenizeQuery(q)
+      let tokenScore = 0
       for (const token of tokens) {
-        if (id.includes(token) || title.includes(token)) score += 24
-        else if (keywords.includes(token) || target.includes(token) || publisher.includes(token)) score += 16
-        else if (descZh.includes(token) || descEn.includes(token)) score += 10
+        if (id.includes(token) || title.includes(token)) tokenScore += 24
+        else if (keywords.includes(token) || target.includes(token) || publisher.includes(token)) tokenScore += 16
+        else if (descZh.includes(token) || descEn.includes(token)) tokenScore += 10
       }
+      score = Math.min(55, tokenScore)
     }
     if (score > best) best = score
   }
@@ -375,6 +382,15 @@ const HIGH_RISK_ENV_KEYS = new Set([
   'REQUESTS_CA_BUNDLE',
   'CURL_CA_BUNDLE',
   'SSH_ASKPASS',
+  'ELECTRON_RUN_AS_NODE',
+  'SHELL',
+  'HOME',
+  'USERPROFILE',
+  'XDG_CONFIG_HOME',
+  'BROWSER',
+  'RUSTC_WRAPPER',
+  'MAVEN_OPTS',
+  'GRADLE_OPTS',
 ])
 
 const HIGH_RISK_ENV_PREFIXES = ['LD_', 'DYLD_', 'GIT_', 'NPM_CONFIG_', 'YARN_', 'PIP_', 'UV_']
@@ -599,6 +615,12 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
           enum: ['zh', 'en'],
           description: 'Preferred language for compact single-language output.',
         },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          maximum: MAX_AI_MCP_LIMIT,
+          description: 'Zero-based pagination offset for list_featured and search_featured (default 0).',
+        },
         limit: {
           type: 'integer',
           description: `Max results 1..${MAX_AI_MCP_LIMIT} (default ${DEFAULT_AI_MCP_SEARCH_LIMIT} for search, ${DEFAULT_AI_MCP_LIST_LIMIT} for list).`,
@@ -759,8 +781,10 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
           const defaultLimit = args.action === 'search_featured'
             ? DEFAULT_AI_MCP_SEARCH_LIMIT
             : DEFAULT_AI_MCP_LIST_LIMIT
+          const offset = args.offset ?? 0
           const limit = args.limit ?? defaultLimit
-          const items = filtered.slice(0, limit).map(entry => summarizeFeatured(entry.item, inspection, args.lang))
+          const items = filtered.slice(offset, offset + limit).map(entry => summarizeFeatured(entry.item, inspection, args.lang))
+          const nextOffset = offset + items.length < filtered.length ? offset + items.length : null
           const categoryCounts = Object.fromEntries(
             FEATURED_MCP_CATEGORIES.map(cat => [
               cat,
@@ -770,6 +794,9 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
           return JSON.stringify({
             totalCurated: FEATURED_MCP_SERVERS.length,
             matched: filtered.length,
+            offset,
+            limit,
+            nextOffset,
             categories: categoryCounts,
             managerAvailable: inspection.managerEntry !== null,
             settingsWritable: inspection.settingsWritable,
@@ -824,8 +851,14 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
               : 'already-configured-toggle-needed'
             return JSON.stringify({
               outcome,
-              installed: false, alreadyConfigured: true, name, enabled, requestedEnabled: plan.enabled, transport, preview: target,
-              connection: { state, toolCount, attempt, reason },
+              installed: false, alreadyConfigured: true, name, enabled, requestedEnabled: plan.enabled, transport,
+              preview: sanitizeUntrustedText(target, 300),
+              connection: {
+                state,
+                toolCount,
+                attempt,
+                ...(reason !== undefined ? { reason: sanitizeUntrustedText(reason, 240) } : {}),
+              },
               nextStep: enabledMatches
                 ? `Managed MCP "${shownName}" already matches this configuration. DSH connection state: ${shownState}. Use this existing entry in DSH Market Pro -> MCP -> Configured.`
                 : `Managed MCP "${shownName}" already has this launch configuration but is currently ${enabled ? 'enabled' : 'disabled'}. Nothing was written. To ${plan.enabled ? 'enable' : 'disable'} it, call set_enabled({ name: "${shownName}", enabled: ${plan.enabled} }) after the user confirms.`,
@@ -874,6 +907,11 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
             outcome: meta.outcome,
             installed: true,
             ...result,
+            preview: sanitizeUntrustedText(result.preview, 300),
+            connection: {
+              ...result.connection,
+              ...(result.connection.reason !== undefined ? { reason: sanitizeUntrustedText(result.connection.reason, 240) } : {}),
+            },
             nextStep: meta.nextStep,
           })
         }
@@ -909,6 +947,11 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
             outcome: meta.outcome,
             installed: true,
             ...result,
+            preview: sanitizeUntrustedText(result.preview, 300),
+            connection: {
+              ...result.connection,
+              ...(result.connection.reason !== undefined ? { reason: sanitizeUntrustedText(result.connection.reason, 240) } : {}),
+            },
             nextStep: meta.nextStep,
           })
         }

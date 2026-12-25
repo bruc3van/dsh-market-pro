@@ -36,6 +36,7 @@ const UNINFORMATIVE_SUMMARY_PATTERN = /(?:无功能信息可查|按最中性类�
 export function clipCatalogText(value: unknown, limit: number): string {
   if (typeof value !== 'string') return ''
   const trimmed = value.replace(/\s+/g, ' ').trim()
+  if (trimmed.length <= limit) return trimmed
   const points = [...trimmed]
   return points.length > limit ? `${points.slice(0, limit - 1).join('')}…` : trimmed
 }

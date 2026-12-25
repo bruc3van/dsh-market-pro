@@ -43,7 +43,7 @@ jobs:
           const tag = process.env.GITHUB_REF_NAME
           if (tag !== expected) throw new Error("Release tag " + tag + " must match " + expected)'
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
         # No --ignore-workspace: pnpm 11 reads build-script approvals
         # (allowBuilds in pnpm-workspace.yaml) only through the workspace
         # file; skipping it leaves esbuild's postinstall unapproved and

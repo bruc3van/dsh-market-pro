@@ -263,6 +263,7 @@ export function createOfficialConnectorsController(options: {
     })
     try {
       await task()
+      await load()
     } finally {
       if (!disposed) {
         publish({
@@ -271,7 +272,6 @@ export function createOfficialConnectorsController(options: {
         })
       }
     }
-    await load()
   }
 
   return {
@@ -352,6 +352,9 @@ export function createOfficialConnectorsController(options: {
           } else if (removed.value.application === 'restart-required') {
             publish({ notice: { kind: 'restart', packageName, message: '' } })
             options.onSettled?.({ action: 'uninstall', packageName, status: 'restart-required' })
+          } else if (removed.value.application === 'overridden') {
+            publish({ notice: { kind: 'overridden', packageName, message: '' } })
+            options.onSettled?.({ action: 'uninstall', packageName, status: 'overridden' })
           } else if (removed.value.application === 'applied') {
             publish({ notice: { kind: 'removed', packageName, message: '' } })
             options.onSettled?.({ action: 'uninstall', packageName, status: 'removed' })

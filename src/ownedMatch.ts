@@ -26,10 +26,16 @@ export function shortName(packageName: string): string {
   return packageName.startsWith('@') ? packageName.slice(packageName.indexOf('/') + 1) : packageName
 }
 
-function uniqueCommandTargets(item: MarketPlugin): InstallInfo['targets'] {
+export function uniqueCommandTargets(item: MarketPlugin): InstallInfo['targets'] {
   if (item.installInfo?.mode !== 'command') return []
-  const targets = item.installInfo.targets
-  return targets.filter((entry, index) => targets.findIndex(other => other.install === entry.install) === index)
+  const seen = new Set<string>()
+  const out: InstallInfo['targets'][number][] = []
+  for (const entry of item.installInfo.targets) {
+    if (seen.has(entry.install)) continue
+    seen.add(entry.install)
+    out.push(entry)
+  }
+  return out
 }
 
 /**

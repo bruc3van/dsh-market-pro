@@ -125,6 +125,7 @@ export function resolveFavoriteCards(options: {
   readonly english: boolean
 }): readonly ResolvedFavoriteCard[] {
   const { favorites, catalog, ownedIndex, officialBundles, dshVersion, english } = options
+  if (favorites.length === 0) return []
   const catalogLookup = buildCatalogLookupForFavorites(catalog)
   const officialByPackage = new Map(officialBundles.map(bundle => [bundle.name.toLowerCase(), bundle] as const))
 
@@ -452,7 +453,7 @@ export function FavoritesCards({
                     </MarketButton>
                   )}
                   {entry.url !== undefined && (
-                    <a className="dsh_market_link" href={entry.url} target="_blank" rel="noreferrer">
+                    <a className="dsh_market_link" href={entry.url} target="_blank" rel="noopener noreferrer">
                       {t(entry.repoSlug !== '' ? 'repo' : 'package.page')}
                     </a>
                   )}

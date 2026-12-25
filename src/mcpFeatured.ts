@@ -4621,7 +4621,14 @@ export function mcpIdentityKey(target: {
   readonly args?: readonly string[]
 }): string {
   if (target.transport === 'streamable-http' || target.transport === 'http') {
-    return (target.url ?? '').trim().toLowerCase().replace(/\/+$/, '')
+    const raw = (target.url ?? '').trim()
+    if (raw === '') return ''
+    try {
+      const parsed = new URL(raw)
+      return `${parsed.protocol}//${parsed.host}${parsed.pathname}`.toLowerCase().replace(/\/+$/, '')
+    } catch {
+      return raw.replace(/^(https?:\/\/)[^/?#]+@/i, '$1').split(/[?#]/, 1)[0]!.toLowerCase().replace(/\/+$/, '')
+    }
   }
   if (target.transport !== 'stdio') return ''
   let cmd = basenameLower(target.command ?? '')

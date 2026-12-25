@@ -2,7 +2,12 @@
  * HTTP redirect/decompression transport and hedged mirror racing shared by
  * the catalog feed and its sidecar metadata reader.
  */
-import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib'
+import { promisify } from 'node:util'
+import { brotliDecompress, gunzip, inflate } from 'node:zlib'
+
+const gunzipAsync = promisify(gunzip)
+const brotliDecompressAsync = promisify(brotliDecompress)
+const inflateAsync = promisify(inflate)
 
 /** One attempt against one base; a chain of three costs at most three times this. */
 export const FETCH_TIMEOUT_MS = 20_000
@@ -38,20 +43,31 @@ export function baseLabel(base: string): string {
  * leaves the origin drops the ETag (it certifies the first server's content
  * only), and a hop down from https to http is refused.
  */
+export interface FetchFollowingOptions {
+  readonly validateUrl?: (next: URL, previous: URL) => boolean
+}
+
 export async function fetchFollowing(
   url: string,
   etag: string,
   abortSignal?: AbortSignal,
   acceptEncoding = 'gzip',
+  options?: FetchFollowingOptions,
 ): Promise<Response> {
   const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS)
   const signal = abortSignal === undefined ? timeout : AbortSignal.any([timeout, abortSignal])
-  const origin = new URL(url).origin
-  let current = url
+  const initial = new URL(url)
+  if ((initial.protocol !== 'https:' && initial.protocol !== 'http:') || initial.username !== '' || initial.password !== '') {
+    throw new Error(`catalog requested an unsupported URL (${initial.protocol})`)
+  }
+  const origin = initial.origin
+  let current = initial.href
   for (let hop = 0; ; hop += 1) {
-    const sameOrigin = new URL(current).origin === origin
+    const currentUrl = new URL(current)
+    const sameOrigin = currentUrl.origin === origin
     const response = await fetch(current, {
       signal,
+      redirect: 'manual',
       // A cold catalog read is ~15–19 MB of JSON; asking for gzip turns that
       // into ~4–6 MB over the wire. gzip specifically (not br): its magic
       // number lets `readJson` decode the body even when the host fetch
@@ -64,11 +80,32 @@ export async function fetchFollowing(
     })
     if (![301, 302, 303, 307, 308].includes(response.status)) return response
     const location = response.headers.get('location')
-    if (location === null || location === '') throw new Error(`catalog HTTP ${String(response.status)} without a location`)
-    if (hop + 1 > MAX_REDIRECTS) throw new Error('catalog redirected too many times')
-    const next = new URL(location, current)
-    if (next.protocol !== 'https:' && !(next.protocol === 'http:' && new URL(current).protocol === 'http:')) {
+    if (location === null || location === '') {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error(`catalog HTTP ${String(response.status)} without a location`)
+    }
+    if (hop + 1 > MAX_REDIRECTS) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error('catalog redirected too many times')
+    }
+    let next: URL
+    try {
+      next = new URL(location, current)
+    } catch (error) {
+      await response.body?.cancel().catch(() => undefined)
+      throw error
+    }
+    if (
+      (next.protocol !== 'https:' && !(next.protocol === 'http:' && currentUrl.protocol === 'http:'))
+      || next.username !== ''
+      || next.password !== ''
+    ) {
+      await response.body?.cancel().catch(() => undefined)
       throw new Error(`catalog redirected to an unsupported URL (${next.protocol})`)
+    }
+    if (options?.validateUrl !== undefined && !options.validateUrl(next, currentUrl)) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error('catalog redirected to a disallowed host')
     }
     // Drain the redirect body so the connection can be reused.
     await response.body?.cancel().catch(() => undefined)
@@ -77,13 +114,16 @@ export async function fetchFollowing(
 }
 
 /**
- * Parse a JSON body that may arrive still compressed. A body that starts
- * (after whitespace) with `{` or `[` is already plain text whatever
- * `content-encoding` claims; anything else is decoded before parsing.
+ * Parse a JSON body that may arrive still compressed. Decompresses
+ * asynchronously to avoid blocking the Node.js event loop on multi-megabyte
+ * catalog payloads, while preserving gzip magic-number detection when the host
+ * fetch wrapper strips or alters `content-encoding`.
  */
-export async function readJson(response: Response): Promise<unknown> {
-  const tooLarge = 'catalog exceeds the 64 MiB size limit'
-  if (Number(response.headers.get('content-length')) > MAX_CATALOG_BYTES) {
+export async function readJson(response: Response, maxBytes = MAX_CATALOG_BYTES): Promise<unknown> {
+  const tooLarge = maxBytes === MAX_CATALOG_BYTES
+    ? 'catalog exceeds the 64 MiB size limit'
+    : `response exceeds the ${String(maxBytes)} byte size limit`
+  if (Number(response.headers.get('content-length')) > maxBytes) {
     void response.body?.cancel().catch(() => undefined)
     throw new Error(tooLarge)
   }
@@ -96,7 +136,7 @@ export async function readJson(response: Response): Promise<unknown> {
       const { done, value } = await reader.read()
       if (done) break
       length += value.byteLength
-      if (length > MAX_CATALOG_BYTES) {
+      if (length > maxBytes) {
         void reader.cancel().catch(() => undefined)
         throw new Error(tooLarge)
       }
@@ -105,17 +145,34 @@ export async function readJson(response: Response): Promise<unknown> {
   } finally {
     reader.releaseLock()
   }
-  let bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, length)
-  let start = 0
-  while (start < bytes.length && (bytes[start] === 0x20 || bytes[start] === 0x09 || bytes[start] === 0x0a || bytes[start] === 0x0d)) start += 1
-  const plain = bytes[start] === 0x7b || bytes[start] === 0x5b || (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)
-  if (!plain) {
-    const encoding = (response.headers.get('content-encoding') ?? '').trim().toLowerCase()
-    const options = { maxOutputLength: MAX_CATALOG_BYTES }
+  let bytes: Uint8Array = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, length)
+  const encoding = (response.headers.get('content-encoding') ?? '').trim().toLowerCase()
+  const isGzipMagic = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
+  const decodeOptions = { maxOutputLength: maxBytes }
+  if (isGzipMagic) {
     try {
-      if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = gunzipSync(bytes, options)
-      else if (encoding === 'br') bytes = brotliDecompressSync(bytes, options)
-      else if (encoding === 'deflate') bytes = inflateSync(bytes, options)
+      bytes = await gunzipAsync(bytes, decodeOptions)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw new Error(tooLarge)
+      throw error
+    }
+  } else if (encoding === 'br' || encoding === 'deflate') {
+    // Only skip declared decompression when the bytes already parse as plain JSON
+    // (some host fetch wrappers transparently decode while keeping the header).
+    let start = 0
+    while (start < bytes.length && (bytes[start] === 0x20 || bytes[start] === 0x09 || bytes[start] === 0x0a || bytes[start] === 0x0d)) start += 1
+    const looksPlain = bytes[start] === 0x7b || bytes[start] === 0x5b || (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)
+    if (looksPlain) {
+      try {
+        return JSON.parse(new TextDecoder().decode(bytes))
+      } catch {
+        // First byte matched `{`/`[` by chance inside compressed stream; decode below.
+      }
+    }
+    try {
+      bytes = encoding === 'br'
+        ? await brotliDecompressAsync(bytes, decodeOptions)
+        : await inflateAsync(bytes, decodeOptions)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw new Error(tooLarge)
       throw error
@@ -128,6 +185,7 @@ export function isAllowedTarballUrl(metadataUrl: string, tarballUrl: string): bo
   try {
     const meta = new URL(metadataUrl)
     const target = new URL(tarballUrl)
+    if (target.username !== '' || target.password !== '') return false
     if (target.protocol !== 'https:' && !(target.protocol === 'http:' && meta.protocol === 'http:')) return false
     if (target.host === meta.host) return true
     return meta.host === 'registry.npmmirror.com'

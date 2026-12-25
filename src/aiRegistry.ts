@@ -35,7 +35,11 @@ export function registerDynamicAiTool(ctx: Context, options: DynamicAiToolOption
     if (state.status !== 'registered') return
     const { registry, dispose } = state
     state = { status: 'idle', registry }
-    dispose()
+    try {
+      dispose()
+    } catch (error) {
+      console.warn(`[dsh-market-pro] could not withdraw ${options.logLabel}:`, error)
+    }
   }
 
   const sync = (): void => {
@@ -67,7 +71,11 @@ export function registerDynamicAiTool(ctx: Context, options: DynamicAiToolOption
         if (state.status === 'registered') {
           const { dispose } = state
           state = { status: 'unbound' }
-          dispose()
+          try {
+            dispose()
+          } catch (error) {
+            console.warn(`[dsh-market-pro] could not dispose ${options.logLabel}:`, error)
+          }
         } else {
           state = { status: 'unbound' }
         }

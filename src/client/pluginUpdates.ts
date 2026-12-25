@@ -398,9 +398,13 @@ export function createPluginUpdater(
             if (!answer.ok) continue
             if (answer.value.status === 'refused') {
               if (answer.value.problem === 'not-updatable' || answer.value.problem === 'not-found') {
-                detectedAvailable = withAvailable(detectedAvailable, bundle.name, '')
-                detectedDetails = withAvailableDetail(detectedDetails, bundle.name, null)
-                set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
+                const nextAvail = withAvailable(detectedAvailable, bundle.name, '')
+                const nextDet = withAvailableDetail(detectedDetails, bundle.name, null)
+                if (nextAvail !== detectedAvailable || nextDet !== detectedDetails) {
+                  detectedAvailable = nextAvail
+                  detectedDetails = nextDet
+                  set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
+                }
               }
               continue
             }
@@ -414,9 +418,13 @@ export function createPluginUpdater(
               kind: 'registry',
               source: { registry: answer.value.registry },
             } : null
-            detectedAvailable = withAvailable(detectedAvailable, bundle.name, nextVersion)
-            detectedDetails = withAvailableDetail(detectedDetails, bundle.name, detail)
-            set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
+            const nextAvail = withAvailable(detectedAvailable, bundle.name, nextVersion)
+            const nextDet = withAvailableDetail(detectedDetails, bundle.name, detail)
+            if (nextAvail !== detectedAvailable || nextDet !== detectedDetails) {
+              detectedAvailable = nextAvail
+              detectedDetails = nextDet
+              set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
+            }
           } else if (kind === 'git' && indexes) {
             if (gitSources === undefined) {
               const listed = await indexes.listIndexes()
@@ -443,9 +451,13 @@ export function createPluginUpdater(
               kind: 'git',
               source: chosen.source,
             } : null
-            detectedAvailable = withAvailable(detectedAvailable, bundle.name, nextVersion)
-            detectedDetails = withAvailableDetail(detectedDetails, bundle.name, detail)
-            set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
+            const nextAvail = withAvailable(detectedAvailable, bundle.name, nextVersion)
+            const nextDet = withAvailableDetail(detectedDetails, bundle.name, detail)
+            if (nextAvail !== detectedAvailable || nextDet !== detectedDetails) {
+              detectedAvailable = nextAvail
+              detectedDetails = nextDet
+              set(deriveVisible(detectedAvailable, detectedDetails, state.ignored))
+            }
           }
         }
       } catch {
@@ -565,6 +577,7 @@ export function createPluginUpdater(
         const applied = answer.ok && (answer.value.result.application === 'applied' || answer.value.result.application === 'restart-required')
         let nextIgnored = state.ignored
         if (applied) {
+          packageProbeSeq.set(state.packageName, (packageProbeSeq.get(state.packageName) ?? 0) + 1)
           detectedAvailable = withAvailable(detectedAvailable, state.packageName, '')
           detectedDetails = withAvailableDetail(detectedDetails, state.packageName, null)
           if (shouldClearIgnoredVersion(state.ignored[state.packageName], choice.version)) {
@@ -658,6 +671,7 @@ export function createPluginUpdater(
             const matchesCurrentAvailable = detectedAvailable[entry.packageName] === entry.to.replace(/^v/i, '')
             let nextIgnored = state.ignored
             if (applied && matchesCurrentAvailable) {
+              packageProbeSeq.set(entry.packageName, (packageProbeSeq.get(entry.packageName) ?? 0) + 1)
               detectedAvailable = withAvailable(detectedAvailable, entry.packageName, '')
               detectedDetails = withAvailableDetail(detectedDetails, entry.packageName, null)
             }
@@ -742,6 +756,7 @@ export function createPluginUpdater(
       }
     },
     clearPackageState(packageName: string) {
+      packageProbeSeq.set(packageName, (packageProbeSeq.get(packageName) ?? 0) + 1)
       const nextDetectedAvailable = withAvailable(detectedAvailable, packageName, '')
       const nextDetectedDetails = withAvailableDetail(detectedDetails, packageName, null)
       const nextIgnored = withoutIgnoredUpdate(state.ignored, packageName)
@@ -802,6 +817,12 @@ export function createPluginUpdater(
       if (state.phase === 'updating') return
       generation += 1
       set(IDLE_SINGLE_UPDATE)
+    },
+    dispose() {
+      policySeq += 1
+      fullProbeSeq += 1
+      generation += 1
+      listeners.clear()
     },
   }
   return updater

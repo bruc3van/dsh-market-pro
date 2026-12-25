@@ -9,9 +9,56 @@ const RATE_LIMIT_FALLBACK_MS = 60_000
 type ReleaseTarget = { repository: string; directory: string; packageName: string; version: string }
 type CacheableNotes = Extract<PluginReleaseNotesResult, { status: 'ready' | 'missing' }>
 
+const MAX_RELEASE_BODY_BYTES = 2 * 1024 * 1024
+const MAX_RATE_LIMIT_TEXT_BYTES = 64 * 1024
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  if (response.body === null) return ''
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => undefined)
+        throw new Error(`GitHub release response exceeds ${String(maxBytes)} bytes`)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)
+  return new TextDecoder().decode(bytes)
+}
+
+function safeGitHubReleaseHtmlUrl(raw: unknown, repository: string, encodedTag: string): string {
+  const fallback = `https://github.com/${repository}/releases/tag/${encodedTag}`
+  if (typeof raw !== 'string' || /[\u0000-\u001f\u007f-\u009f\s]/u.test(raw)) return fallback
+  try {
+    const parsed = new URL(raw)
+    const expectedPrefix = `/${repository.toLowerCase()}/`
+    if (
+      parsed.origin === 'https://github.com'
+      && !parsed.username
+      && !parsed.password
+      && parsed.pathname.toLowerCase().startsWith(expectedPrefix)
+    ) {
+      return parsed.href
+    }
+  } catch {
+    return fallback
+  }
+  return fallback
+}
+
 async function readPluginReleaseNotes(apiBase: URL, target: ReleaseTarget, signal: AbortSignal): Promise<PluginReleaseNotesResult> {
   const { repository, directory, packageName, version } = target
   const releaseVersion = version.replace(/^v(?=\d)/i, '')
+
   const tags = new Set([
     ...(directory === '' ? [] : [`${packageName}@${releaseVersion}`, `${shortName(packageName)}@${releaseVersion}`]),
     `v${releaseVersion}`, releaseVersion,
@@ -19,12 +66,14 @@ async function readPluginReleaseNotes(apiBase: URL, target: ReleaseTarget, signa
   const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(8_000)])
   for (const tag of tags) {
     const encodedTag = encodeURIComponent(tag)
-    const response = await fetch(new URL(`repos/${repository}/releases/tags/${encodedTag}`, apiBase), {
+    const targetUrl = new URL(`repos/${repository}/releases/tags/${encodedTag}`, apiBase)
+    const response = await fetch(targetUrl, {
       headers: { Accept: 'application/vnd.github.text+json' },
+      redirect: 'follow',
       signal: requestSignal,
     })
     if (response.status === 404) {
-      await response.body?.cancel()
+      await response.body?.cancel().catch(() => undefined)
       continue
     }
     if (response.status === 403 || response.status === 429) {
@@ -32,8 +81,15 @@ async function readPluginReleaseNotes(apiBase: URL, target: ReleaseTarget, signa
       const retryAfter = Number(response.headers.get('retry-after'))
       const resetAt = Number(response.headers.get('x-ratelimit-reset')) * 1_000
       const now = Date.now()
-      const rateLimited = response.status === 429 || remaining === '0' || retryAfter > 0 ||
-        /rate limit/i.test(await response.text())
+      let bodyRateLimited = false
+      if (response.status !== 429 && remaining !== '0' && !(retryAfter > 0)) {
+        try {
+          bodyRateLimited = /rate limit/i.test(await readBoundedText(response, MAX_RATE_LIMIT_TEXT_BYTES))
+        } catch {
+          bodyRateLimited = false
+        }
+      }
+      const rateLimited = response.status === 429 || remaining === '0' || retryAfter > 0 || bodyRateLimited
       if (rateLimited) {
         await response.body?.cancel().catch(() => undefined)
         return {
@@ -50,11 +106,14 @@ async function readPluginReleaseNotes(apiBase: URL, target: ReleaseTarget, signa
       await response.body?.cancel().catch(() => undefined)
       throw new Error(`GitHub returned ${response.status}`)
     }
-    const release = await response.json() as { body_text?: unknown; body?: unknown; html_url?: unknown }
+    const contentLength = Number(response.headers.get('content-length'))
+    if (Number.isFinite(contentLength) && contentLength > MAX_RELEASE_BODY_BYTES) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error(`GitHub release response exceeds ${String(MAX_RELEASE_BODY_BYTES)} bytes`)
+    }
+    const release = JSON.parse(await readBoundedText(response, MAX_RELEASE_BODY_BYTES)) as { body_text?: unknown; body?: unknown; html_url?: unknown }
     const text = [release.body_text, release.body].find(value => typeof value === 'string' && value.trim() !== '')
-    const url = typeof release.html_url === 'string' && release.html_url.startsWith('https://github.com/')
-      ? release.html_url
-      : `https://github.com/${repository}/releases/tag/${encodedTag}`
+    const url = safeGitHubReleaseHtmlUrl(release.html_url, repository, encodedTag)
     return { status: 'ready', text: typeof text === 'string' ? text.trim().slice(0, 32_000) : '', url }
   }
   return { status: 'missing' }

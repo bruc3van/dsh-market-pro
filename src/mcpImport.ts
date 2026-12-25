@@ -242,9 +242,12 @@ const claudeCodeAdapter: ImportAdapter<'claude-code'> = {
     const user = Object.entries(tableAt(document, 'mcpServers')).map(([name, entry]) => parseEntry(name, entry, { disabled: false }))
     const projects = tableAt(document, 'projects')
     const local = Object.keys(projects).flatMap((project) => {
-      const settings = tableAt(projects, project)
-      const off = settings.disabledMcpServers
-      return Object.entries(tableAt(settings, 'mcpServers')).map(([name, entry]) => parseEntry(name, entry, {
+      const rawSettings = projects[project]
+      if (!isTable(rawSettings)) return []
+      const rawServers = rawSettings.mcpServers
+      if (!isTable(rawServers)) return []
+      const off = rawSettings.disabledMcpServers
+      return Object.entries(rawServers).map(([name, entry]) => parseEntry(name, entry, {
         project,
         disabled: Array.isArray(off) && off.includes(name),
       }))
@@ -397,8 +400,10 @@ function normalizedServerKey(name: string): string {
 }
 
 function isValidHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim()
+  if (trimmed === '' || /[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return false
   try {
-    const parsed = new URL(raw.trim())
+    const parsed = new URL(trimmed)
     return (parsed.protocol === 'http:' || parsed.protocol === 'https:')
       && parsed.hostname !== ''
       && parsed.username === ''
@@ -427,16 +432,33 @@ function matchesExistingEntry(
   return existing.url === candidate.url
 }
 
+function isAllowedLocalDirectory(path: string): boolean {
+  if (path === '' || /[\u0000-\u001f\u007f-\u009f]/.test(path)) return false
+  // Reject Windows UNC paths (`\\server\share`) and relative paths so scanning
+  // never triggers outbound SMB requests or depends on Host process cwd.
+  if (path.startsWith('\\\\') || path.startsWith('//')) return false
+  return /^(?:[A-Za-z]:[\\/]|\/)/.test(path)
+}
+
 async function directoriesAmong(paths: Iterable<string>): Promise<ReadonlySet<string>> {
-  const distinct = [...new Set(paths)].filter(path => path !== '')
-  const found = await Promise.all(distinct.map(async (path) => {
-    try {
-      return (await stat(path)).isDirectory()
-    } catch {
-      return false
+  const distinct = [...new Set(paths)].filter(isAllowedLocalDirectory)
+  const found = new Set<string>()
+  let cursor = 0
+  const workers = Math.min(8, distinct.length)
+  await Promise.all(Array.from({ length: workers }, async () => {
+    for (;;) {
+      const index = cursor
+      cursor += 1
+      if (index >= distinct.length) break
+      const path = distinct[index]!
+      try {
+        if ((await stat(path)).isDirectory()) found.add(path)
+      } catch {
+        // Non-existent or inaccessible directory stays out of the allowed set.
+      }
     }
   }))
-  return new Set(distinct.filter((_, index) => found[index]))
+  return found
 }
 
 function safeService<T>(ctx: Context, name: string): T | undefined {
@@ -459,15 +481,21 @@ function makeEnvReader(ctx: Context, override?: (name: string) => string | undef
 function readExistingServers(ctx: Context, entries: readonly McpLoaderEntry[]): {
   readonly managerEntry: string | null
   readonly writable: boolean
-  readonly byKey: Map<string, ExistingServerRecord>
+  readonly byKey: Map<string, ExistingServerRecord[]>
 } {
   const hostContext = inspectMcpContext(ctx, entries)
   const settingsInfo = readManagerSettings(ctx, hostContext.managerEntry)
-  const byKey = new Map<string, ExistingServerRecord>()
+  const byKey = new Map<string, ExistingServerRecord[]>()
 
   const put = (record: ExistingServerRecord): void => {
     const key = normalizedServerKey(record.name)
-    if (key !== '' && !byKey.has(key)) byKey.set(key, record)
+    if (key === '') return
+    const list = byKey.get(key)
+    if (list === undefined) {
+      byKey.set(key, [record])
+      return
+    }
+    if (!list.some(item => item.name === record.name)) list.push(record)
   }
 
   for (const [name, entry] of Object.entries(settingsInfo.servers)) {
@@ -571,10 +599,12 @@ export function createMcpImportService(options: McpImportServiceOptions): McpImp
   const digestOf = (payload: unknown): string =>
     createHmac('sha256', hmacKey).update(JSON.stringify(payload)).digest('hex')
 
+  const MAX_IMPORT_FILE_BYTES = 16 * 1024 * 1024
+
   const scanInternal = async (): Promise<{
     readonly writable: boolean
     readonly managerEntry: string | null
-    readonly existing: Map<string, ExistingServerRecord>
+    readonly existing: Map<string, ExistingServerRecord[]>
     readonly sources: readonly McpImportSource[]
     readonly candidates: ReadonlyMap<string, ResolvedCandidate>
   }> => {
@@ -587,6 +617,11 @@ export function createMcpImportService(options: McpImportServiceOptions): McpImp
       const path = adapter.locate(inherited, home)
       let text: string
       try {
+        const info = await stat(path)
+        if (!info.isFile() || info.size > MAX_IMPORT_FILE_BYTES) {
+          console.warn('[dsh-market-pro] MCP import skipped %s: not a regular file within size limit', path)
+          return { kind: adapter.kind, path, state: 'unreadable' as const, reason: 'access' as const }
+        }
         text = await readFile(path, 'utf8')
       } catch (error) {
         if (isNotFound(error)) return { kind: adapter.kind, path, state: 'missing' as const }
@@ -704,9 +739,9 @@ export function createMcpImportService(options: McpImportServiceOptions): McpImp
               url: found.url.trim(),
             }
 
-        const existing = existingState.byKey.get(normalizedServerKey(found.name))
-        if (existing !== undefined) {
-          if (matchesExistingEntry(existing, normalizedEntry)) {
+        const existingList = existingState.byKey.get(normalizedServerKey(found.name))
+        if (existingList !== undefined && existingList.length > 0) {
+          if (existingList.some(existing => matchesExistingEntry(existing, normalizedEntry))) {
             held += 1
             candidates.set(id, {
               id,
@@ -719,6 +754,7 @@ export function createMcpImportService(options: McpImportServiceOptions): McpImp
             })
             continue
           }
+          const existing = existingList[0]!
           const takenBlock = sanitizeBlock({ kind: 'name-taken', detail: existing.name })
           const digest = digestOf({ id, blocked: takenBlock })
           candidates.set(id, {

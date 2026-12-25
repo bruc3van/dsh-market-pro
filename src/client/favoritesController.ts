@@ -40,6 +40,7 @@ export interface FavoritesController {
   getSnapshot(): FavoritesState
   subscribe(listener: () => void): () => void
   load(force?: boolean): Promise<void>
+  reset(): void
   add(items: readonly MarketFavoritePlugin[]): Promise<{ readonly ok: boolean; readonly error?: string }>
   remove(id: string): Promise<{ readonly ok: boolean; readonly removed?: MarketFavoritePlugin; readonly error?: string }>
   toggle(candidate: MarketFavoritePlugin, resolveExisting?: FavoriteExistingResolver): Promise<ToggleFavoriteResult>
@@ -83,7 +84,16 @@ export function notifyFavoriteOutcome(options: {
           action: {
             label: t('favorites.toastUndo'),
             onClick: () => {
-              void favorites.add([removed])
+              void favorites.add([removed]).then((result) => {
+                if (!result.ok) {
+                  notifications.push({
+                    tone: 'error',
+                    title: t('favorites.toastFailedTitle'),
+                    detail: result.error ? `${name}: ${result.error}` : name,
+                    dedupeKey: `fav:${id}`,
+                  })
+                }
+              })
             },
           },
         }
@@ -134,36 +144,55 @@ export function createFavoritesController(remote: FavoritesRemoteFace): Favorite
     emit(makeState(nextStatus, previous.favorites, previous.durable, nextError))
   }
 
+  let activeMutations = 0
+  let resetSeq = 0
+
   const runAdd = async (items: readonly MarketFavoritePlugin[]): Promise<{ readonly ok: boolean; readonly error?: string }> => {
+    const startedResetSeq = resetSeq
     mutationCount += 1
+    activeMutations += 1
     const previous = state
     const optimistic = mergeFavorites(state.favorites, items)
     emit(makeState('ready', optimistic, state.durable, ''))
     try {
       const result = await remote.upsert({ items })
+      if (startedResetSeq !== resetSeq) return { ok: false, error: 'favorites state was reset' }
       emit(makeState('ready', result.favorites, result.durable, ''))
       return { ok: true }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      rollbackAfterWriteError(previous, message)
+      if (startedResetSeq === resetSeq) rollbackAfterWriteError(previous, message)
       return { ok: false, error: message }
+    } finally {
+      if (startedResetSeq === resetSeq) {
+        activeMutations = Math.max(0, activeMutations - 1)
+        mutationCount += 1
+      }
     }
   }
 
   const runRemove = async (id: string): Promise<{ readonly ok: boolean; readonly removed?: MarketFavoritePlugin; readonly error?: string }> => {
+    const startedResetSeq = resetSeq
     mutationCount += 1
+    activeMutations += 1
     const previous = state
     const removed = previous.favorites.find(entry => entry.id.toLowerCase() === id.toLowerCase())
     const optimistic = removeFavoriteById(state.favorites, id)
     emit(makeState('ready', optimistic, state.durable, ''))
     try {
       const result = await remote.remove({ id })
+      if (startedResetSeq !== resetSeq) return { ok: false, error: 'favorites state was reset' }
       emit(makeState('ready', result.favorites, result.durable, ''))
       return { ok: true, ...(removed !== undefined ? { removed } : {}) }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      rollbackAfterWriteError(previous, message)
+      if (startedResetSeq === resetSeq) rollbackAfterWriteError(previous, message)
       return { ok: false, error: message }
+    } finally {
+      if (startedResetSeq === resetSeq) {
+        activeMutations = Math.max(0, activeMutations - 1)
+        mutationCount += 1
+      }
     }
   }
 
@@ -171,6 +200,7 @@ export function createFavoritesController(remote: FavoritesRemoteFace): Favorite
     if (!force && inFlightLoad !== null) return await inFlightLoad
     const seq = (loadSeq += 1)
     const startedMutationCount = mutationCount
+    const startedResetSeq = resetSeq
     if (state.status === 'idle' || state.status === 'error') {
       emit(makeState('loading', state.favorites, state.durable, ''))
     }
@@ -178,10 +208,10 @@ export function createFavoritesController(remote: FavoritesRemoteFace): Favorite
     flight = (async () => {
       try {
         const result = await remote.list()
-        if (seq !== loadSeq || mutationCount !== startedMutationCount) return
+        if (seq !== loadSeq || startedResetSeq !== resetSeq || activeMutations > 0 || mutationCount !== startedMutationCount) return
         emit(makeState('ready', result.favorites, result.durable, ''))
       } catch (error) {
-        if (seq !== loadSeq || mutationCount !== startedMutationCount) return
+        if (seq !== loadSeq || startedResetSeq !== resetSeq || activeMutations > 0 || mutationCount !== startedMutationCount) return
         const message = error instanceof Error ? error.message : String(error)
         emit(makeState('error', state.favorites, state.durable, message))
       } finally {
@@ -190,6 +220,15 @@ export function createFavoritesController(remote: FavoritesRemoteFace): Favorite
     })()
     inFlightLoad = flight
     await flight
+  }
+
+  const reset = (): void => {
+    resetSeq += 1
+    loadSeq += 1
+    inFlightLoad = null
+    activeMutations = 0
+    mutationCount += 1
+    emit(makeState('idle', [], true, ''))
   }
 
   const add = async (items: readonly MarketFavoritePlugin[]): Promise<{ readonly ok: boolean; readonly error?: string }> => {
@@ -232,6 +271,7 @@ export function createFavoritesController(remote: FavoritesRemoteFace): Favorite
       return () => { listeners.delete(listener) }
     },
     load,
+    reset,
     add,
     remove,
     toggle,

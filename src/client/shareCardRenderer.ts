@@ -27,7 +27,10 @@ export function loadShareCardArtwork(theme: ShareCardTheme): Promise<HTMLImageEl
   if (load === undefined) {
     const image = new Image()
     image.src = ARTWORK[theme]
-    load = image.decode().then(() => image, () => undefined)
+    load = image.decode().then(() => image, () => {
+      if (artworkLoads.get(theme) === load) artworkLoads.delete(theme)
+      return undefined
+    })
     artworkLoads.set(theme, load)
   }
   return load
@@ -41,6 +44,9 @@ function loadCanvasImage(src: string): Promise<HTMLImageElement | null> {
       if (settled) return
       settled = true
       window.clearTimeout(timer)
+      el.onload = null
+      el.onerror = null
+      if (result === null) el.src = ''
       resolve(result)
     }
     const timer = window.setTimeout(() => done(null), 2500)

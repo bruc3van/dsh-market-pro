@@ -78,8 +78,9 @@ export function resolveDshHome(env: NodeJS.ProcessEnv = process.env): string {
  * here.
  */
 export function resolveProfileDir(name: string, home: string = resolveDshHome()): string {
-  if (name === '' || name.includes('/') || name.includes('\\') || name === '.' || name === '..'
-    || name === 'node_modules') {
+  if (name === '' || name.includes('/') || name.includes('\\') || name.includes(':')
+    || /[\u0000-\u001f\u007f]/u.test(name)
+    || name === '.' || name === '..' || name === 'node_modules') {
     throw new Error(`invalid profile name ${JSON.stringify(name)}`)
   }
   return join(home, PROFILES_DIR, name)
@@ -147,11 +148,38 @@ let atomicWriteSeq = 0
  * neither version. Distinct scratch names make the rename the only race, and
  * a rename is the atomic step this function exists for.
  */
+const ATOMIC_RENAME_RETRY_DELAYS_MS = [20, 40, 80, 160, 320] as const
+
+function isTransientRenameError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code
+  return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
+}
+
+function normalizePathForCompare(path: string): string {
+  return process.platform === 'win32' ? path.toLowerCase() : path
+}
+
 export async function atomicWrite(file: string, content: string): Promise<void> {
   const scratch = `${file}.${String(process.pid)}.${String(atomicWriteSeq += 1)}.tmp`
   try {
     await writeFile(scratch, content, 'utf8')
-    await rename(scratch, file)
+    let attempt = 0
+    for (;;) {
+      try {
+        await rename(scratch, file)
+        return
+      } catch (error) {
+        if (process.platform !== 'win32' || !isTransientRenameError(error) || attempt >= ATOMIC_RENAME_RETRY_DELAYS_MS.length) {
+          throw error
+        }
+        const delayMs = ATOMIC_RENAME_RETRY_DELAYS_MS[attempt]!
+        attempt += 1
+        await new Promise<void>(resolveDelay => {
+          const timer = setTimeout(resolveDelay, delayMs)
+          timer.unref?.()
+        })
+      }
+    }
   } catch (error) {
     // A failed rename would otherwise leave the scratch file behind for good.
     await rm(scratch, { force: true }).catch(() => {})
@@ -210,15 +238,27 @@ export function desktopSeatDir(profileDir: string, packageName: string): string 
 
 /** Keep a shared seat while another profile still resolves it. Fail closed on unreadable profiles. */
 export async function seatHasOtherReferences(profileDir: string, packageName: string, seatDir: string): Promise<boolean> {
-  const target = await realpath(seatDir)
+  const target = normalizePathForCompare(await realpath(seatDir))
+  const realProfileDir = await realpath(profileDir)
+  const realProfileKey = normalizePathForCompare(realProfileDir)
   const profilesDir = resolve(profileDir, '..')
+  const realProfilesDir = await realpath(profilesDir)
   // Only delete copies inside this profile or the harness's shared package directory.
-  const allowed = [join(await realpath(profileDir), 'node_modules', packageName), join(await realpath(profilesDir), 'node_modules', packageName)]
+  const allowed = [
+    normalizePathForCompare(join(realProfileDir, 'node_modules', packageName)),
+    normalizePathForCompare(join(realProfilesDir, 'node_modules', packageName)),
+  ]
   if (!allowed.includes(target)) return true
   for (const entry of await readdir(profilesDir, { withFileTypes: true })) {
     if ((!entry.isDirectory() && !entry.isSymbolicLink()) || entry.name === 'node_modules') continue
     const other = join(profilesDir, entry.name)
-    if (other === profileDir) continue
+    let otherRealKey: string
+    try {
+      otherRealKey = normalizePathForCompare(await realpath(other))
+    } catch {
+      otherRealKey = normalizePathForCompare(resolve(other))
+    }
+    if (otherRealKey === realProfileKey) continue
     let manifest: ProfileManifest
     try { manifest = await readManifest(other) } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
@@ -227,7 +267,7 @@ export async function seatHasOtherReferences(profileDir: string, packageName: st
     if (!manifest.dsh?.profile?.bundles?.includes(packageName)
       && !Object.hasOwn(manifest.dependencies ?? {}, packageName)) continue
     const candidate = packageDirFromProfile(other, packageName)
-    if (candidate !== undefined && await realpath(candidate) === target) return true
+    if (candidate !== undefined && normalizePathForCompare(await realpath(candidate)) === target) return true
   }
   return false
 }
@@ -670,6 +710,35 @@ export function repositoryLocatorOf(manifest: unknown, dependencySpec?: string):
   return { repository: '', directory: '' }
 }
 
+const MAX_BUNDLE_PATCH_FILES = 32
+const MAX_BUNDLE_PATCH_BYTES = 256 * 1024
+
+async function resolvePackageContainedPatchFile(packageRoot: string, rel: string): Promise<string | undefined> {
+  if (isAbsolute(rel) || win32.isAbsolute(rel) || /^[A-Za-z][A-Za-z\d+.-]*:/u.test(rel)) {
+    throw new Error(`bundle patch path must be package-relative: ${rel}`)
+  }
+  const candidate = resolve(packageRoot, rel)
+  let resolvedFile: string
+  try {
+    resolvedFile = await realpath(candidate)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+  const local = relative(packageRoot, resolvedFile)
+  if (local === '' || local === '..' || local.startsWith(`..${sep}`) || isAbsolute(local)) {
+    throw new Error(`bundle patch path escapes package root: ${rel}`)
+  }
+  const info = await stat(resolvedFile)
+  if (!info.isFile()) {
+    throw new Error(`bundle patch path must reference a regular file: ${rel}`)
+  }
+  if (info.size > MAX_BUNDLE_PATCH_BYTES) {
+    throw new Error(`bundle patch file exceeds size limit (${MAX_BUNDLE_PATCH_BYTES} bytes): ${rel}`)
+  }
+  return resolvedFile
+}
+
 /** Read one installed bundle: its manifest display facts and its patch's entry rows. */
 export async function readBundleInfo(
   profileDir: string,
@@ -685,8 +754,15 @@ export async function readBundleInfo(
   if (files === undefined) {
     throw new Error(`package ${packageName} declares no dsh.bundle patch`)
   }
+  if (files.length > MAX_BUNDLE_PATCH_FILES) {
+    throw new Error(`package ${packageName} declares too many dsh.bundle patch files`)
+  }
+  const packageRoot = await realpath(dir)
   const patches: PatchRow[] = []
-  for (const file of files) patches.push(...await readPatchList(join(dir, file)))
+  for (const file of files) {
+    const resolvedPatch = await resolvePackageContainedPatchFile(packageRoot, file)
+    if (resolvedPatch !== undefined) patches.push(...await readPatchList(resolvedPatch))
+  }
   const seen = new Set<string>()
   const entries = collectEntryRows(patches).filter(entry => !seen.has(entry.id) && seen.add(entry.id))
   const locator = repositoryLocatorOf(manifest, dependencySpec)
@@ -731,58 +807,75 @@ function isExactDisableRow(item: unknown, id: string): boolean {
  * launcher recomposes the tree on the save, which is what makes the edit live.
  * @returns the ids whose exact disable rows were added or removed.
  */
+const patchWriteChains = new Map<string, Promise<void>>()
+
+async function serializePatchWrite<T>(file: string, task: () => Promise<T>): Promise<T> {
+  const key = normalizePathForCompare(resolve(file))
+  const previous = patchWriteChains.get(key) ?? Promise.resolve()
+  const run = previous.then(task, task)
+  const settled = run.then(() => undefined, () => undefined)
+  patchWriteChains.set(key, settled)
+  try {
+    return await run
+  } finally {
+    if (patchWriteChains.get(key) === settled) patchWriteChains.delete(key)
+  }
+}
+
 export async function setEntryDisabled(file: string, ids: readonly string[], disabled: boolean): Promise<string[]> {
   if (ids.length === 0) return []
-  let content = ''
-  try {
-    content = await readFile(file, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-  }
-  const doc = parseDocument(content, { customTags: [jsExprTag] })
-  if (doc.errors.length > 0) {
-    throw new Error(`cannot edit patch file ${file}: ${doc.errors[0]!.message}`)
-  }
-  if (doc.contents === null) {
-    // No file (or an empty one): there is nothing to remove, and rows to add
-    // are the whole content — written directly, JSON-quoted ids and all.
-    if (!disabled) return []
-    const rows = ids.map(id => `- id: ${JSON.stringify(id)}\n  disabled: true\n`).join('')
-    await atomicWrite(file, rows)
-    return [...ids]
-  }
-  const seq = doc.contents
-  if (!isSeq(seq)) {
-    throw new TypeError(`patch file ${file} must hold a top-level array`)
-  }
-  const changed = new Set<string>()
-  if (disabled) {
-    // A template file's `[]` is a flow sequence; rows append in block style —
-    // the file is the user's own and block rows read as the harness writes
-    // them elsewhere.
-    seq.flow = false
-    for (const id of ids) {
-      if (seq.items.some(item => isExactDisableRow(item, id))) continue
-      const node = doc.createNode({ id, disabled: true })
-      node.flow = false
-      // The created node lacks a source range until serialized, which is all
-      // it is used for — the seq types it as parsed, hence the cast.
-      seq.add(node as Parameters<typeof seq.add>[0])
-      changed.add(id)
+  return await serializePatchWrite(file, async () => {
+    let content = ''
+    try {
+      content = await readFile(file, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
-  } else {
-    for (let index = seq.items.length - 1; index >= 0; index -= 1) {
-      const item = seq.items[index]!
-      const id = ids.find(id => isExactDisableRow(item, id))
-      if (id !== undefined) {
-        seq.items.splice(index, 1)
+    const doc = parseDocument(content, { customTags: [jsExprTag] })
+    if (doc.errors.length > 0) {
+      throw new Error(`cannot edit patch file ${file}: ${doc.errors[0]!.message}`)
+    }
+    if (doc.contents === null) {
+      // No file (or an empty one): there is nothing to remove, and rows to add
+      // are the whole content — written directly, JSON-quoted ids and all.
+      if (!disabled) return []
+      const rows = ids.map(id => `- id: ${JSON.stringify(id)}\n  disabled: true\n`).join('')
+      await atomicWrite(file, rows)
+      return [...ids]
+    }
+    const seq = doc.contents
+    if (!isSeq(seq)) {
+      throw new TypeError(`patch file ${file} must hold a top-level array`)
+    }
+    const changed = new Set<string>()
+    if (disabled) {
+      // A template file's `[]` is a flow sequence; rows append in block style —
+      // the file is the user's own and block rows read as the harness writes
+      // them elsewhere.
+      seq.flow = false
+      for (const id of ids) {
+        if (seq.items.some(item => isExactDisableRow(item, id))) continue
+        const node = doc.createNode({ id, disabled: true })
+        node.flow = false
+        // The created node lacks a source range until serialized, which is all
+        // it is used for — the seq types it as parsed, hence the cast.
+        seq.add(node as Parameters<typeof seq.add>[0])
         changed.add(id)
       }
+    } else {
+      for (let index = seq.items.length - 1; index >= 0; index -= 1) {
+        const item = seq.items[index]!
+        const id = ids.find(id => isExactDisableRow(item, id))
+        if (id !== undefined) {
+          seq.items.splice(index, 1)
+          changed.add(id)
+        }
+      }
     }
-  }
-  if (changed.size === 0) return []
-  let output = doc.toString()
-  if (!output.endsWith('\n')) output += '\n'
-  await atomicWrite(file, output)
-  return [...changed]
+    if (changed.size === 0) return []
+    let output = doc.toString()
+    if (!output.endsWith('\n')) output += '\n'
+    await atomicWrite(file, output)
+    return [...changed]
+  })
 }

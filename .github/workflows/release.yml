@@ -86,7 +86,7 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
       - name: Build artifacts
         run: pnpm run build
       - name: Check for an identical published package

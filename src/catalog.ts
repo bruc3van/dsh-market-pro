@@ -457,8 +457,9 @@ function deriveMarketInternal(
   for (const row of rows) {
     const rawFullName = isCompact ? (row.n ?? row.full_name) : row.full_name
     const fullName = repositorySlug(rawFullName)
-    if (fullName === null || knownNames.has(fullName)) continue
-    knownNames.add(fullName)
+    const fullNameKey = fullName?.toLowerCase()
+    if (fullName === null || fullNameKey === undefined || knownNames.has(fullNameKey)) continue
+    knownNames.add(fullNameKey)
     const catTuple = isCompact && typeof row.c === 'number' && Number.isInteger(row.c)
       ? categoryTable[row.c]
       : undefined
@@ -772,7 +773,9 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
       if (!isAllowedTarballUrl(base, tarballUrl)) {
         throw new Error('catalog tarball URL is not on an allowed registry host')
       }
-      const tarResponse = await fetchFollowing(tarballUrl, '', abortSignal, 'identity')
+      const tarResponse = await fetchFollowing(tarballUrl, '', abortSignal, 'identity', {
+        validateUrl: next => isAllowedTarballUrl(base, next.href),
+      })
       if (!tarResponse.ok) {
         void tarResponse.body?.cancel().catch(() => undefined)
         throw new Error(`catalog tarball HTTP ${String(tarResponse.status)}`)
@@ -996,7 +999,10 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
           return { kind: 'not-modified', activeBase: baselineActiveBase }
         }
         const summary = failures.filter((entry): entry is string => entry !== undefined).join('; ')
-        throw new Error(summary)
+        if (summary === '' && sawOlderSnapshot) {
+          throw new Error('reachable catalog mirrors only served older snapshots while local cache rebuild is required')
+        }
+        throw new Error(summary || 'all catalog mirrors failed')
       },
     })
     if (options.disposeSignal?.aborted) {

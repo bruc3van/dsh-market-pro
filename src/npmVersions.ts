@@ -6,6 +6,7 @@ import { registryPlan } from '@deepseek-ai/dsh-plugin-manager/registry'
 import type { BundleInfo, PluginRegistries } from '@deepseek-ai/dsh-plugin-manager/types'
 import { errorText, fetchFollowing, readJson } from './catalogTransport.ts'
 import {
+  boundDshEngineRange,
   classifyRequirementRecord,
   compareSemverStrings,
   isDshVersionRequirementKey,
@@ -89,12 +90,15 @@ function checkVersionCompatibility(
   dshVersion: string | undefined,
 ): RecentNpmVersion['incompatible'] {
   if (!dshVersion || !isValidSemver(dshVersion)) return undefined
+  const rawFailed: Record<string, string> = {}
   const failedRequirements: Record<string, string> = {}
   const engines = meta.engines
   if (engines !== null && typeof engines === 'object' && !Array.isArray(engines)) {
     const dshRange = (engines as Record<string, unknown>).dsh
     if (typeof dshRange === 'string' && dshRange.trim() !== '' && !satisfiesDshRange(dshVersion, dshRange)) {
-      failedRequirements['engines.dsh'] = dshRange.trim().slice(0, 400)
+      const trimmed = dshRange.trim()
+      rawFailed['engines.dsh'] = trimmed
+      failedRequirements['engines.dsh'] = boundDshEngineRange(trimmed, 400) || trimmed.slice(0, 400)
     }
   }
   const peers = meta.peerDependencies
@@ -102,13 +106,16 @@ function checkVersionCompatibility(
     for (const [key, value] of Object.entries(peers as Record<string, unknown>)) {
       if (!isDshVersionRequirementKey(key)) continue
       if (typeof value === 'string' && value.trim() !== '' && !satisfiesDshRange(dshVersion, value)) {
-        failedRequirements[key.slice(0, 200)] = value.trim().slice(0, 400)
+        const trimmed = value.trim()
+        const safeKey = key.slice(0, 200)
+        rawFailed[safeKey] = trimmed
+        failedRequirements[safeKey] = boundDshEngineRange(trimmed, 400) || trimmed.slice(0, 400)
       }
     }
   }
   if (Object.keys(failedRequirements).length === 0) return undefined
   return {
-    direction: classifyRequirementRecord(failedRequirements, dshVersion),
+    direction: classifyRequirementRecord(rawFailed, dshVersion),
     requirements: failedRequirements,
   }
 }

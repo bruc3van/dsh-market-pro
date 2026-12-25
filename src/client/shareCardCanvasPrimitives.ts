@@ -11,9 +11,9 @@ export const CARD_PAD_X = 30
 export const CONTENT_WIDTH = CARD_WIDTH - CARD_PAD_X * 2 // 612
 export const EXPORT_SCALE = 2
 
-export const SANS_FONT = "'PingFang SC', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif"
+export const SANS_FONT = "'PingFang SC', 'Microsoft YaHei', 'Segoe UI', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif"
 export const MONO_FONT = "'SF Mono', 'JetBrains Mono', 'Menlo', 'Monaco', 'Consolas', monospace"
-export const PORTRAIT_FONT = "'Songti SC', 'Noto Serif CJK SC', Georgia, serif"
+export const PORTRAIT_FONT = "'Songti SC', 'Noto Serif CJK SC', 'SimSun', Georgia, serif"
 export const CHIBI_ART_WIDTH = 266
 export const CHIBI_HERO_INK = '#23284D'
 export const CHIBI_HERO_TEXT = '#FAF7FF'
@@ -204,9 +204,20 @@ export function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWi
   return lines
 }
 
+const graphemeSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null
+
+function splitGraphemes(text: string): string[] {
+  if (graphemeSegmenter !== null) {
+    return Array.from(graphemeSegmenter.segment(text), part => part.segment)
+  }
+  return Array.from(text)
+}
+
 export function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
   if (ctx.measureText(text).width <= maxWidth) return text
-  const characters = Array.from(text)
+  const characters = splitGraphemes(text)
   while (ctx.measureText(`${characters.join('').trimEnd()}…`).width > maxWidth && characters.length > 0) {
     characters.pop()
   }

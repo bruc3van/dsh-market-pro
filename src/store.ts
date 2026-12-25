@@ -180,8 +180,24 @@ export function adoptDomainState(
  * (`safe_market_favorites.json`) so starring/unstarring never rewrites the
  * multi-megabyte catalog cache in `safe_market.json` and survives cache resets.
  */
+// Filter invalid entries item-by-item so one corrupted or tightened-schema
+// record never rejects the whole domain global and locks the store into
+// memory-only mode across restarts.
+const tolerantFavoritesArray = z.preprocess((raw) => {
+  if (!Array.isArray(raw)) return []
+  const valid: z.infer<typeof marketFavoritePluginSchema>[] = []
+  for (const item of raw) {
+    const parsed = marketFavoritePluginSchema.safeParse(item)
+    if (parsed.success) {
+      valid.push(parsed.data)
+      if (valid.length >= MAX_FAVORITE_PLUGINS) break
+    }
+  }
+  return valid
+}, z.array(marketFavoritePluginSchema).max(MAX_FAVORITE_PLUGINS)).default([])
+
 export const safeMarketFavoritesState = z.object({
-  favorites: z.array(marketFavoritePluginSchema).max(MAX_FAVORITE_PLUGINS).default([]),
+  favorites: tolerantFavoritesArray,
 })
 
 export type SafeMarketFavoritesState = z.infer<typeof safeMarketFavoritesState>

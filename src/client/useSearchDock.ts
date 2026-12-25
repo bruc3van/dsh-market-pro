@@ -164,10 +164,10 @@ export function useSearchDock(page: string) {
         focusInside: Boolean(bar()?.contains(document.activeElement)),
       })
     }
-    const observer = new ResizeObserver(geometry)
-    observer.observe(element)
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(geometry) : null
+    observer?.observe(element)
     const tabs = element.querySelector('.dsh_market_tabs')
-    if (tabs) observer.observe(tabs)
+    if (tabs) observer?.observe(tabs)
     geometry()
     const scroll = (event: Event) => {
       const list = event.target
@@ -181,7 +181,7 @@ export function useSearchDock(page: string) {
       })
     }
     element.addEventListener('scroll', scroll, true)
-    return () => { observer.disconnect(); element.removeEventListener('scroll', scroll, true) }
+    return () => { observer?.disconnect(); element.removeEventListener('scroll', scroll, true) }
   }, [page])
   useLayoutEffect(() => {
     const element = root.current
@@ -228,8 +228,8 @@ export function useSearchDock(page: string) {
           : next
       ))
     }
-    observer = new ResizeObserver(measureNarrow)
-    observer.observe(element)
+    observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measureNarrow) : null
+    observer?.observe(element)
     measureNarrow()
     element.addEventListener('scroll', measureNarrow, { passive: true })
     return () => {
@@ -241,7 +241,8 @@ export function useSearchDock(page: string) {
     const control = bar()
     const old = before.current
     before.current = null
-    if (!control || !old || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (!control || !old || reducedMotion || typeof control.animate !== 'function') return
     const next = control.getBoundingClientRect()
     const animation = control.animate([
       { transform: `translate(${old.left - next.left}px, ${old.top - next.top}px)`, width: `${old.width}px` },

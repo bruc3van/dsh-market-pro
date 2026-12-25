@@ -130,12 +130,12 @@ export const OFFICIAL_CONNECTOR_CATALOG: readonly OfficialConnectorEntry[] = [
   },
 ]
 
-const CONNECTOR_BY_PACKAGE = new Map(OFFICIAL_CONNECTOR_CATALOG.map(entry => [entry.packageName, entry]))
-const CONNECTOR_BY_ID = new Map(OFFICIAL_CONNECTOR_CATALOG.map(entry => [entry.id, entry]))
+const CONNECTOR_BY_PACKAGE = new Map(OFFICIAL_CONNECTOR_CATALOG.map(entry => [entry.packageName.toLowerCase(), entry]))
+const CONNECTOR_BY_ID = new Map(OFFICIAL_CONNECTOR_CATALOG.map(entry => [entry.id.toLowerCase(), entry]))
 const CONNECTOR_BY_MCP_SERVER = new Map(
   OFFICIAL_CONNECTOR_CATALOG
     .filter((entry): entry is OfficialConnectorEntry & { readonly mcpServerName: string } => entry.mcpServerName !== undefined)
-    .map(entry => [entry.mcpServerName, entry]),
+    .map(entry => [entry.mcpServerName.toLowerCase(), entry]),
 )
 
 export const OFFICIAL_CONNECTOR_PACKAGE_NAMES: readonly string[] = OFFICIAL_CONNECTOR_CATALOG.map(entry => entry.packageName)

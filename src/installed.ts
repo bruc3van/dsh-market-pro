@@ -39,7 +39,7 @@
 import type { Entry, Loader } from '@deepseek-ai/cordis-plugin-loader'
 import type { PluginManager } from '@deepseek-ai/dsh-plugin-manager'
 import type { ChangeResult } from '@deepseek-ai/dsh-plugin-manager/types'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { formatRequirementsText } from './compatibility.ts'
@@ -252,6 +252,10 @@ const PENDING_DIR = 'dsh-desktop-safe-market'
  * names are validated (no separators) before they reach this path.
  */
 export function pendingFilePath(profile: string, home: string = resolveDshHome()): string {
+  if (profile === '' || profile.includes('/') || profile.includes('\\') || profile.includes(':')
+    || /[\u0000-\u001f\u007f]/u.test(profile) || profile === '.' || profile === '..') {
+    throw new Error(`invalid profile name ${JSON.stringify(profile)}`)
+  }
   return join(home, PENDING_DIR, 'pending-' + profile + '.json')
 }
 
@@ -339,12 +343,28 @@ export function spawnPnpmRemove(profileDir: string, packageName: string): Promis
     }
     child.stdout?.on('data', append)
     child.stderr?.on('data', append)
+    let timedOut = false
+    const terminateTree = (onTerminated: () => void): void => {
+      if (process.platform === 'win32' && child.pid !== undefined) {
+        execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }, () => {
+          try { child.kill() } catch { /* process may already have exited */ }
+          onTerminated()
+        })
+        return
+      }
+      try { child.kill('SIGKILL') } catch { /* process may already have exited */ }
+      onTerminated()
+    }
     const timer = setTimeout(() => {
-      child.kill()
-      finish({ ok: false, detail: `pnpm remove timed out after ${String(PNPM_REMOVE_MS / 1000)}s` })
+      timedOut = true
+      terminateTree(() => {
+        finish({ ok: false, detail: `pnpm remove timed out after ${String(PNPM_REMOVE_MS / 1000)}s` })
+      })
     }, PNPM_REMOVE_MS)
+    timer.unref?.()
     child.once('error', (error) => {
       clearTimeout(timer)
+      if (timedOut) return
       const code = (error as NodeJS.ErrnoException).code
       finish({
         ok: false,
@@ -353,6 +373,7 @@ export function spawnPnpmRemove(profileDir: string, packageName: string): Promis
     })
     child.once('close', (status) => {
       clearTimeout(timer)
+      if (timedOut) return
       if (status === 0) {
         finish({ ok: true, detail: '' })
         return
@@ -505,9 +526,7 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     const hostControlsBundles = typeof options.pluginManager?.()?.setBundleEnabled === 'function'
     const packages: MarketInstalledPackage[] = []
     const seen = new Set<string>()
-    const pushPackage = async (packageName: string, flags: { inBox: boolean; unregistered: boolean }): Promise<void> => {
-      if (seen.has(packageName)) return
-      seen.add(packageName)
+    const readPackageRow = async (packageName: string, flags: { inBox: boolean; unregistered: boolean }): Promise<MarketInstalledPackage> => {
       const self = packageName === options.selfName
       const bundleEnabled = hostControlsBundles && !flags.inBox ? !flags.unregistered : undefined
       const hostError = !flags.inBox ? hostErrors.get(packageName) : undefined
@@ -536,7 +555,7 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
           }
         })
         const liveEnabled = entries.some(entry => entry.enabled)
-        packages.push({
+        return {
           packageName,
           ...(icon !== undefined ? { icon } : {}),
           version: info.version,
@@ -558,7 +577,7 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
           ...(hostError !== undefined ? { hostError } : {}),
           ...(installKind !== undefined ? { installKind } : {}),
           heldDown: heldDown(packageName),
-        })
+        }
       } catch (error) {
         // A bundle whose package vanished from node_modules is still an
         // install fact: list it, say why it cannot be read, and let the user
@@ -567,18 +586,49 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
         // one can be switched off without reading the package.
         const icon = hostIcons.get(packageName)
         const localized = hostMeta.get(packageName)
-        packages.push({
+        return {
           packageName, ...(icon !== undefined ? { icon } : {}), ...(localized ?? {}), version: '', description: '', repository: '', self,
           inBox: flags.inBox, unregistered: flags.unregistered && bundleEnabled === undefined,
           ...(bundleEnabled === undefined ? {} : { bundleEnabled }),
           enabled: bundleEnabled ?? false, entries: [],
           error: messageOf(error), ...(hostError !== undefined ? { hostError } : {}), ...(installKind !== undefined ? { installKind } : {}), heldDown: heldDown(packageName),
-        })
+        }
       }
     }
-    for (const packageName of bundles) await pushPackage(packageName, { inBox: false, unregistered: false })
-    for (const packageName of unregistered) await pushPackage(packageName, { inBox: false, unregistered: true })
-    for (const packageName of seats) await pushPackage(packageName, { inBox: true, unregistered: false })
+    const workItems: { readonly packageName: string; readonly flags: { inBox: boolean; unregistered: boolean } }[] = []
+    for (const packageName of bundles) {
+      if (!seen.has(packageName)) {
+        seen.add(packageName)
+        workItems.push({ packageName, flags: { inBox: false, unregistered: false } })
+      }
+    }
+    for (const packageName of unregistered) {
+      if (!seen.has(packageName)) {
+        seen.add(packageName)
+        workItems.push({ packageName, flags: { inBox: false, unregistered: true } })
+      }
+    }
+    for (const packageName of seats) {
+      if (!seen.has(packageName)) {
+        seen.add(packageName)
+        workItems.push({ packageName, flags: { inBox: true, unregistered: false } })
+      }
+    }
+    const results = new Array<MarketInstalledPackage | undefined>(workItems.length)
+    let cursor = 0
+    const workerCount = Math.min(6, workItems.length)
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const index = cursor
+        cursor += 1
+        if (index >= workItems.length) break
+        const item = workItems[index]!
+        results[index] = await readPackageRow(item.packageName, item.flags)
+      }
+    }))
+    for (const row of results) {
+      if (row !== undefined) packages.push(row)
+    }
     return { packages, profile: options.profile, error: '' }
   }
 

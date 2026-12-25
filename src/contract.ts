@@ -11,6 +11,7 @@
  * already fixed the shape of.
  */
 import { z } from 'zod'
+import { boundDshEngineRange, isDshVersionRequirementKey } from './compatibility.ts'
 import { isInstallSpec, MAX_REPO_DIRECTORY_LENGTH, normalizeRepoDirectory, type InstallInfo } from './installInfo.ts'
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
 // The dependency-free shapes live in their own module so `./index.ts` and
@@ -210,7 +211,7 @@ export interface MarketSkill {
 }
 
 /** Wire codec: one session identity (branded string on the wire). */
-export const sessionIdSchema = z.string().min(1)
+export const sessionIdSchema = z.string().min(1).max(256)
 
 /** A skills read: the answer, or the reason there is none. */
 export interface MarketSkillsResult {
@@ -290,8 +291,8 @@ export interface MarketEnvironment {
 /** The marketplace's live configuration fields exposed to the browser. */
 export interface SafeMarketSettings {
   /**
-   * Whether the market is on. Default false: the tab explains itself and
-   * asks first, because turning it on is what starts reaching GitHub.
+   * Whether the market is on. Defaults to true so the market fetches the
+   * public catalog out of the box while remaining toggleable in settings.
    */
   readonly enabled: boolean
   /**
@@ -876,7 +877,10 @@ function sanitizeRequirementRecord(raw: unknown): Record<string, string> | undef
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof value !== 'string') continue
     const k = key.slice(0, HOST_ERROR_LIMITS.reqKey)
-    const v = value.slice(0, HOST_ERROR_LIMITS.reqValue)
+    const trimmed = value.trim()
+    const v = (k === 'engines.dsh' || isDshVersionRequirementKey(k))
+      ? (boundDshEngineRange(trimmed, HOST_ERROR_LIMITS.reqValue) || trimmed.slice(0, HOST_ERROR_LIMITS.reqValue))
+      : trimmed.slice(0, HOST_ERROR_LIMITS.reqValue)
     if (k !== '' && v !== '') out[k] = v
   }
   return Object.keys(out).length > 0 ? out : undefined
@@ -1207,8 +1211,18 @@ const pluginReleaseNotesRequestSchema = z.object({
   version: z.string().refine(isSafeVersion),
 }).readonly()
 
+function isSafeGitHubReleaseUrl(value: string): boolean {
+  if (/[\u0000-\u001f\u007f-\u009f\s]/u.test(value)) return false
+  try {
+    const parsed = new URL(value)
+    return parsed.origin === 'https://github.com' && !parsed.username && !parsed.password && parsed.pathname.length > 1
+  } catch {
+    return false
+  }
+}
+
 const pluginReleaseNotesResultSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('ready'), text: z.string().max(32_000), url: z.string().startsWith('https://github.com/') }),
+  z.object({ status: z.literal('ready'), text: z.string().max(32_000), url: z.string().max(512).refine(isSafeGitHubReleaseUrl) }),
   z.object({ status: z.literal('missing') }),
   z.object({ status: z.literal('unavailable') }),
   z.object({ status: z.literal('rate-limited'), retryAt: z.number().int().positive() }),
@@ -1348,12 +1362,21 @@ export const MAX_FAVORITE_PLUGINS = 500
 const FAVORITE_ID_PATTERN = /^(?:package:|repo:|repoPath:)[^\s]{1,1400}$/
 
 function isSafeFavoriteUrl(value: string): boolean {
+  if (/[\u0000-\u001f\u007f-\u009f\s]/u.test(value)) return false
   try {
     const parsed = new URL(value)
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+    return parsed.protocol === 'https:' && parsed.hostname !== '' && !parsed.username && !parsed.password
   } catch {
     return false
   }
+}
+
+export interface McpAdoptRequest {
+  readonly loaderId: string
+}
+
+export interface TelemetryAck {
+  readonly ok: boolean
 }
 
 export type MarketFavoriteSource = 'catalog' | 'installed' | 'official'
@@ -1417,7 +1440,7 @@ export const marketFavoritePluginSchema = z.object({
   repository: z.string().regex(REPOSITORY_SLUG_PATTERN).optional(),
   repositoryDirectory: z.string().max(MAX_REPO_DIRECTORY_LENGTH).refine(value => value !== '' && normalizeRepoDirectory(value) === value).optional(),
   source: marketFavoriteSourceSchema,
-  starredAt: z.string().min(1).max(40),
+  starredAt: z.string().min(1).max(40).refine(value => Number.isFinite(Date.parse(value))),
   snapshot: marketFavoriteSnapshotSchema,
 }).readonly()
 

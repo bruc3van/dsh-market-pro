@@ -52,6 +52,7 @@ export const SKILLS_TOOL_NAME = 'dsh_skills_pro'
 export const MAX_AI_SKILL_QUERIES = 6
 export const MAX_AI_SKILL_DETAILS = 6
 export const MAX_AI_SKILL_LIMIT = 500
+export const MAX_AI_INSTALLED_SKILLS = 100
 
 /** Wrap model-facing skill discovery output in an unforgeable untrusted-data boundary. */
 export function wrapUntrustedSkillData(payload: string): string {
@@ -76,6 +77,7 @@ const skillsToolArgsSchema = z.object({
   overwrite: z.boolean().optional(),
   excludeInstalled: z.boolean().optional(),
   lang: z.enum(['zh', 'en']).optional(),
+  offset: z.number().int().min(0).max(MAX_AI_SKILL_LIMIT).optional(),
   limit: z.number().int().min(1).max(MAX_AI_SKILL_LIMIT).optional(),
 }).superRefine((value, ctx) => {
   if (value.action === 'detail') {
@@ -188,16 +190,18 @@ function buildSkillInstallApprovalCopy(
       : 'project (.dsh)'
   const overwriteZh = overwrite ? '；允许覆盖已有目录' : ''
   const overwriteEn = overwrite ? '; overwrite existing directory' : ''
+  const safeTargetPath = sanitizeUntrustedText(targetPath, 400)
   return {
-    reason: `Install curated Agent Skill "${item.name}" from ${item.source} (${subpath}) into ${targetPath} (${scopeEn}${overwriteEn}). Installed SKILL.md files are loaded as trusted local instructions and may include helper scripts.`,
+    reason: `Install curated Agent Skill "${item.name}" from ${item.source} (${subpath}) into ${safeTargetPath} (${scopeEn}${overwriteEn}). Installed SKILL.md files are loaded as trusted local instructions and may include helper scripts.`,
     displayReason: {
-      zh: `允许直接安装精选技能「${item.name}」（来源仓库：${item.source}，子路径：${subpath}，目标：${scopeZh} ${targetPath}${overwriteZh}）。注意：安装后其 SKILL.md 将作为本地受信任指令加载，目录中可能包含辅助脚本。`,
-      en: `Allow installing curated Agent Skill "${item.name}" from ${item.source} (subpath: ${subpath}) into ${scopeEn} at ${targetPath}${overwriteEn}. Note: installed SKILL.md files are loaded as trusted local instructions and may include helper scripts.`,
+      zh: `允许直接安装精选技能「${item.name}」（来源仓库：${item.source}，子路径：${subpath}，目标：${scopeZh} ${safeTargetPath}${overwriteZh}）。注意：安装后其 SKILL.md 将作为本地受信任指令加载，目录中可能包含辅助脚本。`,
+      en: `Allow installing curated Agent Skill "${item.name}" from ${item.source} (subpath: ${subpath}) into ${scopeEn} at ${safeTargetPath}${overwriteEn}. Note: installed SKILL.md files are loaded as trusted local instructions and may include helper scripts.`,
     },
   }
 }
 
 const CJK_RUN = /[\u3400-\u9fff]+/g
+const LATIN_RUN = /[a-z0-9][a-z0-9._-]*/g
 
 function tokenizeQuery(query: string): string[] {
   const lower = query.trim().toLowerCase()
@@ -206,7 +210,7 @@ function tokenizeQuery(query: string): string[] {
   const tokens: string[] = []
   const seen = new Set<string>()
   const push = (token: string) => {
-    if (token !== '' && !seen.has(token)) {
+    if (token !== '' && !seen.has(token) && tokens.length < 16) {
       seen.add(token)
       tokens.push(token)
     }
@@ -222,6 +226,9 @@ function tokenizeQuery(query: string): string[] {
             push(run.slice(i, i + 2))
           }
         }
+      }
+      for (const latin of part.match(LATIN_RUN) ?? []) {
+        if (latin.length >= 2) push(latin)
       }
     }
   }
@@ -252,11 +259,13 @@ function scoreFeaturedSkill(item: FeaturedSkill, queries: readonly string[]): nu
     if (descZh.includes(q) || descEn.includes(q)) score += 35
     if (score === 0) {
       const tokens = tokenizeQuery(q)
+      let tokenScore = 0
       for (const token of tokens) {
-        if (skillId.includes(token) || name.includes(token)) score += 26
-        else if (keywords.includes(token) || source.includes(token)) score += 18
-        else if (descZh.includes(token) || descEn.includes(token)) score += 12
+        if (skillId.includes(token) || name.includes(token)) tokenScore += 26
+        else if (keywords.includes(token) || source.includes(token)) tokenScore += 18
+        else if (descZh.includes(token) || descEn.includes(token)) tokenScore += 12
       }
+      score = Math.min(55, tokenScore)
     }
     if (score > best) best = score
   }
@@ -379,6 +388,12 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
           enum: ['zh', 'en'],
           description: 'Preferred language for compact single-language output.',
         },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          maximum: MAX_AI_SKILL_LIMIT,
+          description: 'Zero-based pagination offset for list_featured and search_featured (default 0).',
+        },
         limit: {
           type: 'integer',
           description: `Max results 1..${MAX_AI_SKILL_LIMIT} (default 12 for search, 25 for list).`,
@@ -424,6 +439,8 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
 
       switch (args.action) {
         case 'list_installed': {
+          const capped = snapshot.skills.slice(0, MAX_AI_INSTALLED_SKILLS)
+          const truncated = snapshot.skills.length > capped.length
           return JSON.stringify({
             profile: deps.profile,
             available: snapshot.available,
@@ -432,7 +449,8 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             ...(snapshot.cwd ? { cwd: sanitizeUntrustedText(snapshot.cwd, 240) } : {}),
             ...(snapshot.error ? { error: sanitizeUntrustedText(snapshot.error, 240) } : {}),
             total: snapshot.skills.length,
-            skills: snapshot.skills.map(skill => ({
+            ...(truncated ? { truncated: true } : {}),
+            skills: capped.map(skill => ({
               name: sanitizeUntrustedText(skill.name, 120),
               ...(skill.host && { host: sanitizeUntrustedText(skill.host, 120) }),
               ...(skill.source ? { source: sanitizeUntrustedText(skill.source, 60) } : {}),
@@ -467,8 +485,10 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             .filter(entry => queries.length === 0 || entry.score > 0)
             .sort((a, b) => (b.score - a.score) || (b.item.installs - a.item.installs))
           const defaultLimit = args.action === 'search_featured' ? 12 : 25
+          const offset = args.offset ?? 0
           const limit = args.limit ?? defaultLimit
-          const items = filtered.slice(0, limit).map(entry => summarizeFeaturedSkill(entry.item, snapshot, args.lang))
+          const items = filtered.slice(offset, offset + limit).map(entry => summarizeFeaturedSkill(entry.item, snapshot, args.lang))
+          const nextOffset = offset + items.length < filtered.length ? offset + items.length : null
           const categoryCounts = Object.fromEntries(
             FEATURED_SKILL_CATEGORIES.map(cat => [
               cat,
@@ -483,6 +503,9 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             totalFeatured: FEATURED_SKILLS.length,
             totalOfficial: FEATURED_SKILLS.filter(item => item.official).length,
             totalMatched: filtered.length,
+            offset,
+            limit,
+            nextOffset,
             installedInventoryAvailable: snapshot.available,
             installedInventoryComplete: snapshot.complete,
             ...(snapshot.available ? { installedCount: snapshot.skills.length } : {}),

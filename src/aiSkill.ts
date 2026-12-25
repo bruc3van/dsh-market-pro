@@ -149,9 +149,6 @@ export interface MarketAiSkillDeps {
 export function registerMarketAiSkill(ctx: Context, deps: MarketAiSkillDeps): {
   sync(): void
 } {
-  const registry = (ctx as unknown as { skills?: SkillRegistryWriteFace }).skills
-  if (registry === undefined) return { sync: () => {} }
-
   const spec = {
     name: MARKET_SKILL_NAME,
     description: MARKET_SKILL_DESCRIPTION,
@@ -169,86 +166,122 @@ export function registerMarketAiSkill(ctx: Context, deps: MarketAiSkillDeps): {
     content: spec.content,
   })
 
-  if (typeof registry.registerProvider === 'function') {
-    let controlRef: SkillProviderControlFace | undefined
-    ctx.effect(() => {
-      try {
-        return registry.registerProvider!((control) => {
-          controlRef = control
-          return {
-            name: MARKET_SKILL_PROVIDER,
-            async list(options) {
-              options.signal?.throwIfAborted()
-              if (!deps.readSettings().aiAssistantEnabled) return []
-              return [{
-                name: spec.name,
-                description: spec.description,
-                whenToUse: spec.whenToUse,
-                invocation: { modelInvocable: true, userInvocable: true },
-                source: 'bundled',
-                provider: MARKET_SKILL_PROVIDER,
-                rank: MARKET_SKILL_RANK,
-                locator: spec.name,
-              }]
-            },
-            async get(candidate, options) {
-              options.signal?.throwIfAborted()
-              if (!deps.readSettings().aiAssistantEnabled) return undefined
-              if (candidate.name !== spec.name) return undefined
-              return buildDefinition(MARKET_SKILL_PROVIDER)
-            },
-          }
-        })
-      } catch (error) {
-        console.warn('[dsh-market-pro] could not register built-in skill provider:', error)
-        return () => {}
-      }
-    }, 'dsh-market-pro: ai skill provider')
+  let activeSync: () => void = () => {}
 
-    return {
-      sync: () => {
+  const bindRegistry = (scope: Context, registry: SkillRegistryWriteFace): void => {
+    if (typeof registry.registerProvider === 'function') {
+      let controlRef: SkillProviderControlFace | undefined
+      scope.effect(() => {
+        let disposeProvider: (() => void) | undefined
+        try {
+          disposeProvider = registry.registerProvider!((control) => {
+            controlRef = control
+            return {
+              name: MARKET_SKILL_PROVIDER,
+              async list(options) {
+                options.signal?.throwIfAborted()
+                if (!deps.readSettings().aiAssistantEnabled) return []
+                return [{
+                  name: spec.name,
+                  description: spec.description,
+                  whenToUse: spec.whenToUse,
+                  invocation: { modelInvocable: true, userInvocable: true },
+                  source: 'bundled',
+                  provider: MARKET_SKILL_PROVIDER,
+                  rank: MARKET_SKILL_RANK,
+                  locator: spec.name,
+                }]
+              },
+              async get(candidate, options) {
+                options.signal?.throwIfAborted()
+                if (!deps.readSettings().aiAssistantEnabled) return undefined
+                if (candidate.name !== spec.name) return undefined
+                return buildDefinition(MARKET_SKILL_PROVIDER)
+              },
+            }
+          })
+        } catch (error) {
+          console.warn('[dsh-market-pro] could not register built-in skill provider:', error)
+          return () => {}
+        }
+        return () => {
+          controlRef = undefined
+          try {
+            disposeProvider?.()
+          } catch (error) {
+            console.warn('[dsh-market-pro] could not dispose built-in skill provider:', error)
+          }
+        }
+      }, 'dsh-market-pro: ai skill provider')
+
+      activeSync = () => {
         try {
           controlRef?.invalidate()
         } catch (error) {
           console.warn('[dsh-market-pro] could not invalidate built-in skill provider:', error)
         }
-      },
+      }
+      return
+    }
+
+    if (typeof registry.register === 'function') {
+      let activeDisposer: (() => void) | undefined
+      const disposeActive = (): void => {
+        const disposer = activeDisposer
+        activeDisposer = undefined
+        if (disposer === undefined) return
+        try {
+          disposer()
+        } catch (error) {
+          console.warn('[dsh-market-pro] could not dispose built-in runtime skill:', error)
+        }
+      }
+      const syncRegistered = (): void => {
+        const enabled = deps.readSettings().aiAssistantEnabled
+        if (!enabled) {
+          disposeActive()
+          return
+        }
+        if (activeDisposer !== undefined) return
+        try {
+          activeDisposer = registry.register!({
+            name: spec.name,
+            description: spec.description,
+            whenToUse: spec.whenToUse,
+            invocation: { modelInvocable: true, userInvocable: true },
+            source: 'bundled',
+            content: spec.content,
+          })
+        } catch (error) {
+          disposeActive()
+          console.warn('[dsh-market-pro] could not register built-in runtime skill:', error)
+        }
+      }
+      scope.effect(() => {
+        syncRegistered()
+        return () => {
+          activeSync = () => {}
+          disposeActive()
+        }
+      }, 'dsh-market-pro: ai skill')
+      activeSync = syncRegistered
     }
   }
 
-  if (typeof registry.register === 'function') {
-    let activeDisposer: (() => void) | undefined
-    const disposeActive = (): void => {
-      activeDisposer?.()
-      activeDisposer = undefined
-    }
-    const sync = (): void => {
-      const enabled = deps.readSettings().aiAssistantEnabled
-      if (!enabled) {
-        disposeActive()
-        return
-      }
-      if (activeDisposer !== undefined) return
-      try {
-        activeDisposer = registry.register!({
-          name: spec.name,
-          description: spec.description,
-          whenToUse: spec.whenToUse,
-          invocation: { modelInvocable: true, userInvocable: true },
-          source: 'bundled',
-          content: spec.content,
-        })
-      } catch (error) {
-        disposeActive()
-        console.warn('[dsh-market-pro] could not register built-in runtime skill:', error)
-      }
-    }
-    ctx.effect(() => {
-      sync()
-      return disposeActive
-    }, 'dsh-market-pro: ai skill')
-    return { sync }
+  const directRegistry = (ctx as unknown as { skills?: SkillRegistryWriteFace }).skills
+  if (typeof (ctx as unknown as { inject?: unknown }).inject === 'function' && directRegistry === undefined) {
+    ctx.inject(['skills'], (scope) => {
+      const getter = (scope as unknown as { get?: (name: string) => unknown }).get
+      const registry = (typeof getter === 'function'
+        ? getter.call(scope, 'skills')
+        : (scope as unknown as { skills?: unknown }).skills) as SkillRegistryWriteFace | undefined
+      if (registry !== undefined) bindRegistry(scope, registry)
+    })
+  } else if (directRegistry !== undefined) {
+    bindRegistry(ctx, directRegistry)
   }
 
-  return { sync: () => {} }
+  return {
+    sync: () => { activeSync() },
+  }
 }

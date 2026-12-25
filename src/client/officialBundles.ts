@@ -338,7 +338,7 @@ function changeFailureText(result: HostBundleChangeResult): string {
  */
 export type OfficialBundleActionOutcome =
   | { readonly action: 'enable' | 'disable'; readonly packageName: string; readonly status: 'applied' | 'restart-required' | 'overridden' | 'error'; readonly message?: string }
-  | { readonly action: 'uninstall'; readonly packageName: string; readonly status: 'removed' | 'restart-required' | 'error'; readonly message?: string }
+  | { readonly action: 'uninstall'; readonly packageName: string; readonly status: 'removed' | 'restart-required' | 'overridden' | 'error'; readonly message?: string }
   | { readonly action: 'update'; readonly packageName: string; readonly status: 'restart-required' | 'overridden' | 'error'; readonly message?: string }
 
 export function createOfficialBundlesController(options: {
@@ -418,6 +418,7 @@ export function createOfficialBundlesController(options: {
     })
     try {
       await task()
+      await load()
     } finally {
       if (!disposed) {
         publish({
@@ -426,7 +427,6 @@ export function createOfficialBundlesController(options: {
         })
       }
     }
-    await load()
   }
 
   return {
@@ -554,6 +554,9 @@ export function createOfficialBundlesController(options: {
           } else if (removed.value.application === 'restart-required') {
             publish({ notice: { kind: 'restart', packageName, message: '' } })
             options.onSettled?.({ action: 'uninstall', packageName, status: 'restart-required' })
+          } else if (removed.value.application === 'overridden') {
+            publish({ notice: { kind: 'overridden', packageName, message: '' } })
+            options.onSettled?.({ action: 'uninstall', packageName, status: 'overridden' })
           } else if (removed.value.application === 'applied') {
             publish({ notice: { kind: 'removed', packageName, message: '' } })
             options.onSettled?.({ action: 'uninstall', packageName, status: 'removed' })

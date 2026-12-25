@@ -117,8 +117,10 @@ export function ShareCardDialog({
   // Keep controls synced to persisted author/theme whenever the modal opens, even while loading.
   useEffect(() => {
     if (!open) return
+    const storedTheme = readStoredShareTheme()
     setSavedAuthor(readStoredShareAuthor())
-    setTheme(readStoredShareTheme())
+    setTheme(storedTheme)
+    themeRef.current = storedTheme
     setFeedback({ kind: 'none' })
   }, [open, sessionKey])
 
@@ -138,15 +140,11 @@ export function ShareCardDialog({
       session.close(themeRef.current, openRoundRef.current.mode)
       openRoundRef.current = null
     }
-    const storedAuthor = readStoredShareAuthor()
-    const storedTheme = readStoredShareTheme()
-    setSavedAuthor(storedAuthor)
-    setTheme(storedTheme)
+    const currentTheme = themeRef.current
     setFeedback({ kind: 'none' })
-    themeRef.current = storedTheme
     latestModeRef.current = content.mode
     openRoundRef.current = { sessionKey, mode: content.mode }
-    session.open(storedTheme, content.mode)
+    session.open(currentTheme, content.mode)
     return () => {
       session.close(themeRef.current, latestModeRef.current)
       openRoundRef.current = null
@@ -212,7 +210,22 @@ export function ShareCardDialog({
     const attempt = telemetrySessionRef.current?.beginShare('copy_text', activeTheme, activeMode)
     const prompt = buildShareDocumentPlainText(doc)
     try {
-      await navigator.clipboard.writeText(prompt)
+      if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+        await navigator.clipboard.writeText(prompt)
+      } else if (typeof document !== 'undefined') {
+        const textarea = document.createElement('textarea')
+        textarea.value = prompt
+        textarea.setAttribute('readonly', 'true')
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        const ok = document.execCommand('copy')
+        textarea.remove()
+        if (!ok) throw new Error('clipboard unavailable')
+      } else {
+        throw new Error('clipboard unavailable')
+      }
       attempt?.finish(true)
       setFeedback({ kind: 'ok', text: t('share.textCopied') })
       notifications?.push({ tone: 'success', title: t('toast.copiedTitle'), detail: t('share.textCopied'), dedupeKey: 'share-copy' })
@@ -249,8 +262,17 @@ export function ShareCardDialog({
       setFeedback({ kind: 'ok', text: t('share.imageCopied') })
       notifications?.push({ tone: 'success', title: t('toast.copiedTitle'), detail: t('share.imageCopied'), dedupeKey: 'share-copy' })
     } catch {
+      let blob: Blob
       try {
-        const blob = await blobPromise
+        blob = await blobPromise
+      } catch (renderError) {
+        attempt?.finish(false)
+        const reason = renderError instanceof Error ? renderError.message : String(renderError)
+        setFeedback({ kind: 'error', text: t('share.exportFailed', { reason }) })
+        notifications?.push({ tone: 'error', title: t('toast.copyFailedTitle'), detail: reason, dedupeKey: 'share-copy' })
+        return
+      }
+      try {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
         attempt?.finish(true)
         setFeedback({ kind: 'ok', text: t('share.imageCopied') })

@@ -33,5 +33,8 @@ const install = () => {}
  * @param ctx - Cordis context carrying the invariant service.
  * @returns the installed registration's disposer after setup succeeds.
  */
-export const apply = (ctx: Context): Promise<() => void> =>
-  Promise.resolve((ctx.reflect.get('invariants') as LegacyInvariants).register(PACKAGE_NAME, install))
+export const apply = (ctx: Context): Promise<() => void> => {
+  const invariants = ctx.reflect.get('invariants') as LegacyInvariants | undefined
+  if (typeof invariants?.register !== 'function') return Promise.resolve(() => {})
+  return Promise.resolve(invariants.register(PACKAGE_NAME, install))
+}

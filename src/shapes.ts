@@ -26,8 +26,12 @@
  */
 export const PACKAGE_NAME = 'dsh-market-pro'
 
+/** Maximum character length admitted for inline data-URL or HTTPS plugin icons. */
+export const MAX_MARKET_ICON_LENGTH = 400_000
+
 /** Logos render only as image elements, from inline image data or HTTPS. */
 export function isMarketIcon(value: string): boolean {
+  if (value.length > MAX_MARKET_ICON_LENGTH) return false
   if (/^data:image\/(?:png|jpe?g|gif|webp|avif|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) return true
   try {
     const url = new URL(value)
@@ -41,7 +45,7 @@ export function isMarketIcon(value: string): boolean {
  * enforces the same shape, so the "host rebuilds the href" invariant is held
  * by the contract rather than by a comment.
  */
-export const REPOSITORY_SLUG_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
+export const REPOSITORY_SLUG_PATTERN = /^(?!\.\.?\/)[A-Za-z0-9._-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/
 
 /**
  * The only branch-name shape the review prompt may interpolate. Branches are

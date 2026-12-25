@@ -355,7 +355,7 @@ function cjkBigrams(term: string): string[] {
 }
 
 function tokenizeQuery(query: string): string[] {
-  const normalized = query.trim().toLocaleLowerCase()
+  const normalized = query.trim().toLowerCase()
   if (normalized === '') return []
   const tokens: string[] = []
   const seen = new Set<string>()
@@ -364,10 +364,13 @@ function tokenizeQuery(query: string): string[] {
     seen.add(token)
     tokens.push(token)
   }
+  const trimEdgePunct = (raw: string): string =>
+    raw.replace(/^[.,:：·・()（）【】[\]'"!?！？]+|[.,:：·・()（）【】[\]'"!?！？]+$/g, '')
   for (const chunk of normalized.split(/[\s,，、;；/]+/)) {
     if (chunk === '') continue
     if (!CJK_CHAR.test(chunk)) {
-      push(chunk)
+      const cleaned = trimEdgePunct(chunk)
+      push(cleaned !== '' ? cleaned : chunk)
       continue
     }
     for (const part of chunk.split(CJK_SPLIT)) {
@@ -386,6 +389,66 @@ function tokenizeQuery(query: string): string[] {
 interface CandidateRow {
   readonly item: MarketPlugin
   readonly featuredReason?: string
+}
+
+interface PreparedCandidateRow extends CandidateRow {
+  readonly fullNameLower: string
+  readonly pkgLower: string
+  readonly nameLower: string
+  readonly titlesLower: string
+  readonly keywordsLower: string
+  readonly targetsLower: string
+  readonly proseLower: string
+  readonly metaLower: string
+  readonly combinedLower: string
+  readonly categoryLower: string
+  readonly categoryZhLower: string
+  readonly categoryEnLower: string
+}
+
+interface PreparedCatalogPools {
+  readonly featured: readonly PreparedCandidateRow[]
+  readonly all: readonly PreparedCandidateRow[]
+}
+
+const preparedCatalogPoolsCache = new WeakMap<MarketCatalog, PreparedCatalogPools>()
+
+function prepareCandidateRow(row: CandidateRow): PreparedCandidateRow {
+  const { item, featuredReason } = row
+  const fullNameLower = item.fullName.toLowerCase()
+  const pkgLower = (item.packageName ?? '').toLowerCase()
+  const nameLower = item.name.toLowerCase()
+  const titlesLower = `${item.titleZh ?? ''} ${item.titleEn ?? ''}`.toLowerCase()
+  const keywordsLower = (item.keywords ?? []).join(' ').toLowerCase()
+  const targetsLower = (item.installInfo?.targets.map(t => t.install).join(' ') ?? '').toLowerCase()
+  const proseLower = `${item.description} ${item.descriptionEn ?? ''} ${featuredReason ?? ''} ${item.installInfo?.tasks.join(' ') ?? ''}`.toLowerCase()
+  const metaLower = `${item.category} ${item.categoryZh} ${item.categoryEn} ${item.language}`.toLowerCase()
+  return {
+    ...row,
+    fullNameLower,
+    pkgLower,
+    nameLower,
+    titlesLower,
+    keywordsLower,
+    targetsLower,
+    proseLower,
+    metaLower,
+    combinedLower: `${titlesLower} ${keywordsLower} ${proseLower} ${metaLower}`,
+    categoryLower: item.category.toLowerCase(),
+    categoryZhLower: item.categoryZh.toLowerCase(),
+    categoryEnLower: item.categoryEn.toLowerCase(),
+  }
+}
+
+function getPreparedCatalogPools(catalog: MarketCatalog): PreparedCatalogPools {
+  const cached = preparedCatalogPoolsCache.get(catalog)
+  if (cached !== undefined) return cached
+  const built: PreparedCatalogPools = {
+    featured: buildFeaturedPool(catalog).map(prepareCandidateRow),
+    all: buildAllCatalogPool(catalog).map(prepareCandidateRow),
+  }
+  preparedCatalogPoolsCache.set(catalog, built)
+  return built
 }
 
 function candidateIdentity(item: MarketPlugin): string {
@@ -520,17 +583,20 @@ function buildAllCatalogPool(catalog: MarketCatalog): CandidateRow[] {
   return pool
 }
 
-function scoreCandidate(row: CandidateRow, terms: readonly string[], fullQuery: string): { matchedCount: number; exactTerms: number; score: number } {
-  const { item, featuredReason } = row
-  const fullName = item.fullName.toLocaleLowerCase()
-  const pkg = (item.packageName ?? '').toLocaleLowerCase()
-  const name = item.name.toLocaleLowerCase()
-  const titles = `${item.titleZh ?? ''} ${item.titleEn ?? ''}`.toLocaleLowerCase()
-  const keywords = (item.keywords ?? []).join(' ').toLocaleLowerCase()
-  const targets = (item.installInfo?.targets.map(t => t.install).join(' ') ?? '').toLocaleLowerCase()
-  const prose = `${item.description} ${item.descriptionEn ?? ''} ${featuredReason ?? ''} ${item.installInfo?.tasks.join(' ') ?? ''}`.toLocaleLowerCase()
-  const meta = `${item.category} ${item.categoryZh} ${item.categoryEn} ${item.language}`.toLocaleLowerCase()
-  const combinedText = `${titles} ${keywords} ${prose} ${meta}`
+function scoreCandidate(row: PreparedCandidateRow, terms: readonly string[], fullQuery: string): { matchedCount: number; exactTerms: number; score: number } {
+  const {
+    item,
+    featuredReason,
+    fullNameLower: fullName,
+    pkgLower: pkg,
+    nameLower: name,
+    titlesLower: titles,
+    keywordsLower: keywords,
+    targetsLower: targets,
+    proseLower: prose,
+    metaLower: meta,
+    combinedLower: combinedText,
+  } = row
 
   let matchedCount = 0
   let exactTerms = 0
@@ -680,26 +746,30 @@ function sortKeyOf(item: MarketPlugin, sort: AiSearchSort, referenceMs: number):
   }
 }
 
+function compareTieKey(left: string, right: string): number {
+  return left === right ? 0 : left < right ? -1 : 1
+}
+
 function compareSortKeys(left: SortKey, right: SortKey, sort: AiSearchSort): number {
   const dayCmp = left.day === right.day ? 0 : right.day > left.day ? 1 : -1
   if (sort === 'downloads') {
     return right.downloads - left.downloads
       || right.stars - left.stars
       || dayCmp
-      || left.tieKey.localeCompare(right.tieKey)
+      || compareTieKey(left.tieKey, right.tieKey)
   }
   if (sort === 'stars') {
-    return right.stars - left.stars || dayCmp || left.tieKey.localeCompare(right.tieKey)
+    return right.stars - left.stars || dayCmp || compareTieKey(left.tieKey, right.tieKey)
   }
   if (sort === 'updated') {
-    return dayCmp || right.stars - left.stars || left.tieKey.localeCompare(right.tieKey)
+    return dayCmp || right.stars - left.stars || compareTieKey(left.tieKey, right.tieKey)
   }
   return left.inactive - right.inactive
     || right.heat - left.heat
     || right.downloads - left.downloads
     || dayCmp
     || right.stars - left.stars
-    || left.tieKey.localeCompare(right.tieKey)
+    || compareTieKey(left.tieKey, right.tieKey)
 }
 
 /** Search curated picks or the complete catalog with weighted relevance, CJK 2-gram fallback, and multi-query merging. */
@@ -711,7 +781,7 @@ export function searchAiCatalog(
 ): AiSearchResult {
   const { offset, limit } = normalizePage(options.offset, options.limit)
   const scope: AiSearchScope = options.scope ?? 'all'
-  const category = (options.category ?? '').trim().toLocaleLowerCase()
+  const category = (options.category ?? '').trim().toLowerCase()
   const installableOnly = options.installableOnly === true
   const excludeInstalled = options.excludeInstalled === true
   const includeArchived = options.includeArchived === true
@@ -722,7 +792,7 @@ export function searchAiCatalog(
     ...(typeof options.query === 'string' ? [options.query] : []),
     ...(Array.isArray(options.queries) ? options.queries : []),
   ]) {
-    const raw = candidate.trim().toLocaleLowerCase()
+    const raw = candidate.trim().toLowerCase()
     if (raw === '' || seenQueries.has(raw)) continue
     const terms = tokenizeQuery(raw)
     if (terms.length === 0) continue
@@ -733,17 +803,16 @@ export function searchAiCatalog(
   const sort: AiSearchSort = options.sort ?? (queryPlans.length > 0 ? 'relevance' : 'active')
   const lookup = buildInstalledLookup(installedPackages)
 
-  const pool = scope === 'featured' ? buildFeaturedPool(catalog) : buildAllCatalogPool(catalog)
+  const pools = getPreparedCatalogPools(catalog)
+  const pool = scope === 'featured' ? pools.featured : pools.all
 
-  const filtered = pool.filter(({ item }) => {
+  const filtered = pool.filter((row) => {
+    const { item } = row
     if (!includeArchived && (item.archived || item.disabled)) return false
     if (installableOnly && installStatusOf(item) !== 'command') return false
     if (excludeInstalled && matchInstalled(lookup, item) !== undefined) return false
     if (category !== '') {
-      const cat = item.category.toLocaleLowerCase()
-      const catZh = item.categoryZh.toLocaleLowerCase()
-      const catEn = item.categoryEn.toLocaleLowerCase()
-      if (cat !== category && catZh !== category && catEn !== category) return false
+      if (row.categoryLower !== category && row.categoryZhLower !== category && row.categoryEnLower !== category) return false
     }
     return true
   })
@@ -752,9 +821,9 @@ export function searchAiCatalog(
     .filter(entry => entry.key !== FEATURED_CATEGORY && entry.key !== SUBSCRIPTION_CATEGORY)
     .map(entry => ({ key: clip(entry.key, 60), zh: clip(entry.zh, 50), en: clip(entry.en, 50) }))
   const categoryKnown = category === '' || availableCategories.some(entry =>
-    entry.key.toLocaleLowerCase() === category
-    || entry.zh.toLocaleLowerCase() === category
-    || entry.en.toLocaleLowerCase() === category)
+    entry.key.toLowerCase() === category
+    || entry.zh.toLowerCase() === category
+    || entry.en.toLowerCase() === category)
 
   const parsedRef = catalog.fetchedAt === '' ? Number.NaN : parseDayMs(catalog.fetchedAt)
   const referenceMs = Number.isFinite(parsedRef) ? parsedRef : Date.now()

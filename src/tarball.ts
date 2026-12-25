@@ -24,14 +24,17 @@ function readAscii(block: Uint8Array, start: number, end: number): string {
 function parseOctal(block: Uint8Array, start: number, end: number): number {
   const raw = readAscii(block, start, end).trim()
   if (raw === '') return 0
+  if (!/^[0-7]+$/.test(raw)) throw new Error('invalid tar entry size')
   const parsed = Number.parseInt(raw, 8)
   if (!Number.isFinite(parsed) || parsed < 0) throw new Error('invalid tar entry size')
   return parsed
 }
 
 function normalizeTarPath(raw: string): string {
-  return raw.replace(/^\.\//, '').replace(/^\/+/, '')
+  return raw.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+/, '')
 }
+
+const MAX_TAR_METADATA_BYTES = 65_536
 
 function parsePaxPath(data: Buffer): string | undefined {
   let pos = 0
@@ -189,8 +192,13 @@ export async function extractFilesFromTgzResponse(
         } else if (isRegularFile && optionalSet.has(resolvedPath) && !optionalFound.has(resolvedPath)) {
           captureKind = 'optional'
           captureOptionalPath = resolvedPath
-        } else if (isLongName) captureKind = 'longname'
-        else if (isPax) captureKind = 'pax'
+        } else if (isLongName) {
+          if (size > MAX_TAR_METADATA_BYTES) throw new Error('tar longname entry is too large')
+          captureKind = 'longname'
+        } else if (isPax) {
+          if (size > MAX_TAR_METADATA_BYTES) throw new Error('tar pax entry is too large')
+          captureKind = 'pax'
+        }
 
         remainingBody = size
         remainingPad = (TAR_BLOCK - (size % TAR_BLOCK)) % TAR_BLOCK
@@ -291,6 +299,17 @@ export async function extractFilesFromTgzResponse(
   gunzip.on('end', () => {
     if (!finished) {
       finished = true
+      if (!doneParsing && (phase === 'body' || remainingBody > 0 || (phase === 'header' && pending.length > 0))) {
+        if (canSwallowPostPrimaryError()) {
+          interruptOptional()
+          resolveDone()
+          return
+        }
+        const truncated = new Error('catalog tarball tar stream was truncated')
+        streamError = truncated
+        rejectDone(truncated)
+        return
+      }
       resolveDone()
     }
   })
@@ -465,6 +484,8 @@ export async function extractSubdirFromTgzResponse(
   options?.signal?.addEventListener('abort', onAbort, { once: true })
   const gunzip = createGunzip()
   const files = new Map<string, Buffer>()
+  const lowerFiles = new Map<string, string>()
+  const directoryPrefixes = new Set<string>()
   const executeBits = new Map<string, number>()
   let fileExecuteBits = 0
 
@@ -490,6 +511,22 @@ export async function extractSubdirFromTgzResponse(
   }
 
   const commitFile = (relPath: string, bytes: Buffer): void => {
+    const lower = relPath.toLowerCase()
+    const existingCasePath = lowerFiles.get(lower)
+    if (existingCasePath !== undefined && existingCasePath !== relPath) {
+      throw new Error(`skill archive contains case-conflicting paths: "${existingCasePath}" and "${relPath}"`)
+    }
+    if (directoryPrefixes.has(lower)) {
+      throw new Error(`skill archive contains conflicting file and directory path: "${relPath}"`)
+    }
+    const parts = lower.split('/')
+    for (let i = 1; i < parts.length; i += 1) {
+      const ancestor = parts.slice(0, i).join('/')
+      if (lowerFiles.has(ancestor)) {
+        throw new Error(`skill archive contains conflicting file and directory path: "${relPath}"`)
+      }
+      directoryPrefixes.add(ancestor)
+    }
     const previous = files.get(relPath)
     if (previous === undefined && files.size >= limits.maxFiles) {
       throw new Error(`skill exceeds the ${String(limits.maxFiles)}-file limit`)
@@ -500,6 +537,7 @@ export async function extractSubdirFromTgzResponse(
     }
     extractedBytes = nextTotal
     files.set(relPath, bytes)
+    lowerFiles.set(lower, relPath)
     if (fileExecuteBits) executeBits.set(relPath, fileExecuteBits)
     else executeBits.delete(relPath)
   }
@@ -536,22 +574,26 @@ export async function extractSubdirFromTgzResponse(
         resetCapture()
 
         if (isLongName) {
-          if (size > 65_536) throw new Error('tar longname entry is too large')
+          if (size > MAX_TAR_METADATA_BYTES) throw new Error('tar longname entry is too large')
           captureKind = 'longname'
         } else if (isPax) {
-          if (size > 65_536) throw new Error('tar pax entry is too large')
+          if (size > MAX_TAR_METADATA_BYTES) throw new Error('tar pax entry is too large')
           captureKind = 'pax'
         } else if (isRegularFile) {
           const slash = resolvedPath.indexOf('/')
           if (slash > 0) {
             const repoRel = resolvedPath.slice(slash + 1)
+            const repoSegments = repoRel.split('/')
+            const hasIgnoredSegment = repoSegments.some(seg => seg === '.git' || seg === 'node_modules')
             let candidate: string | null = null
-            if (prefix !== '') {
-              if (repoRel.startsWith(prefix)) {
-                candidate = normalizeRelativeSkillPath(repoRel.slice(prefix.length))
+            if (!hasIgnoredSegment) {
+              if (prefix !== '') {
+                if (repoRel.startsWith(prefix)) {
+                  candidate = normalizeRelativeSkillPath(repoRel.slice(prefix.length))
+                }
+              } else if (repoRel !== '') {
+                candidate = normalizeRelativeSkillPath(repoRel)
               }
-            } else if (repoRel !== '' && !repoRel.startsWith('.git/') && !repoRel.startsWith('node_modules/')) {
-              candidate = normalizeRelativeSkillPath(repoRel)
             }
             if (candidate !== null) {
               if (size > limits.maxFileBytes) {
@@ -641,6 +683,12 @@ export async function extractSubdirFromTgzResponse(
   gunzip.on('end', () => {
     if (!finished) {
       finished = true
+      if (!doneParsing && (phase === 'body' || remainingBody > 0 || (phase === 'header' && pending.length > 0))) {
+        const truncated = new Error('skill archive tar stream was truncated')
+        streamError = truncated
+        rejectDone(truncated)
+        return
+      }
       resolveDone()
     }
   })

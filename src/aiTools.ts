@@ -1,5 +1,5 @@
 /**
- * Read-only `dsh_market_pro` Agent tool registered into the Host tool registry
+ * `dsh_market_pro` Agent tool registered into the Host tool registry
  * when the runtime provides `ctx.tools` and `aiAssistantEnabled` is on.
  *
  * Deliberately imports nothing from `@deepseek-ai/dsh-tools` at runtime so
@@ -17,6 +17,7 @@ import {
   classifyIncompatibleItems,
   evaluateDshEngineRange,
   extractDshEngineFromRequirements,
+  isValidSemver,
   type CompatibilityDirection,
   type IncompatibleRequirementItem,
 } from './compatibility.ts'
@@ -780,6 +781,7 @@ export type MarketUpdatePluginsOutcome =
 /** Explicit machine-readable outcome of `install_plugin` for Agent branching. */
 export type MarketInstallPluginOutcome =
   | 'api-unavailable'
+  | 'incompatible'
   | 'refused'
   | 'approval-required'
   | 'applied'
@@ -1475,8 +1477,10 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
                 return selectionWasRestored(restored.application)
               }),
             )
-            const pendingBuilds = pendingUpdateBuilds(outcome, deps.dshVersion).slice(0, MAX_AI_BUILD_NAMES)
+            const rawPendingBuilds = pendingUpdateBuilds(outcome, deps.dshVersion)
+            const pendingBuilds = rawPendingBuilds.slice(0, MAX_AI_BUILD_NAMES)
               .filter(name => sanitizeUntrustedText(name, 160) === name)
+            const unapprovableBuilds = rawPendingBuilds.length - pendingBuilds.length
             if (pendingBuilds.length) {
               if (updateBuilds.size >= MAX_TRACKED_PENDING_BUILDS) updateBuilds.delete(updateBuilds.keys().next().value!)
               updateBuilds.set(item.packageName, { item, names: pendingBuilds })
@@ -1494,11 +1498,12 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
               ? classifyIncompatibleItems(outcome.result.error.incompatible, deps.dshVersion).direction
               : undefined
             results.push({
-              packageName: item.packageName,
-              from: outcome.from || item.installed,
-              to: outcome.to || item.latest,
+              packageName: sanitizeUntrustedText(item.packageName, 160),
+              from: sanitizeUntrustedText(outcome.from || item.installed, 80),
+              to: sanitizeUntrustedText(outcome.to || item.latest, 80),
               status: app,
               ...(pendingBuilds.length && { pendingBuilds }),
+              ...(unapprovableBuilds > 0 ? { unapprovableBuilds } : {}),
               ...(item.self ? { self: true } : {}),
               ...(outcome.restore ? { restore: outcome.restore.application } : {}),
               ...(selectionRestore !== undefined ? { selectionRestore } : {}),
@@ -1664,7 +1669,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
                 })
                 if (compatIssue !== undefined) {
                   const nextStep = compatIssue.recommendedTarget !== undefined
-                    ? `Do not retry the incompatible target. Offer the compatible target "${compatIssue.recommendedTarget}" instead.`
+                    ? 'Do not retry the incompatible target. Offer the compatible target reported in recommendedTarget from the data payload instead.'
                     : compatIssue.direction === 'host-too-old'
                       ? 'Explain that the running DSH client is older than the version this plugin requires, and advise the user to upgrade DSH before installing.'
                       : 'Explain that this plugin version is incompatible with the running DSH version; suggest checking the repository or a compatible release without retrying.'
@@ -1711,7 +1716,15 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         exec?.signal?.addEventListener('abort', onAbort, { once: true })
         let installResult: Awaited<ReturnType<NonNullable<HostPluginManagerUpdateFace['installBundle']>>>
         try {
-          const expected = expectedNpmTarget(spec)
+          const explicitExpected = expectedNpmTarget(spec)
+          // Pin unversioned npm specs to the exact package+version confirmed in the approval dialog.
+          const inspectedExpected = explicitExpected === undefined
+            && inspection.kind === 'npm'
+            && inspection.name !== undefined && PACKAGE_NAME_PATTERN.test(inspection.name)
+            && inspection.version !== undefined && isValidSemver(inspection.version)
+            ? { name: inspection.name, version: inspection.version }
+            : undefined
+          const expected = explicitExpected ?? inspectedExpected
           installResult = await activeManager.installBundle(spec, {
             ...(expected && { expected }),
             ...(officialConnector !== undefined ? { saveExact: true } : {}),
@@ -1758,7 +1771,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             enabled: installResult.enabled ?? enabled,
             restartRequired,
             ...(installResult.restartReason ? { restartReason: sanitizeUntrustedText(installResult.restartReason, 200) } : {}),
-            ...(installResult.warnings?.length ? { warnings: installResult.warnings.map(w => sanitizeUntrustedText(w, 200)) } : {}),
+            ...(installResult.warnings?.length ? { warnings: installResult.warnings.slice(0, 20).map(w => sanitizeUntrustedText(w, 200)) } : {}),
             nextStep: officialConnector !== undefined
               ? (restartRequired
                 ? 'Report that the official connector was installed and remind the user to restart DSH, then open DSH Market Pro -> Connectors (连接器) to sign in or authorize the account.'

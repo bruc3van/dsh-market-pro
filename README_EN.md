@@ -43,7 +43,7 @@ Do not load `dsh-doc`, fetch npm, run terminal commands, or read local config fi
 
 ### Plugin Catalog, Compatibility & Install
 
-- **Featured, Official & Full Catalog**: Filters out topic riders and non-plugin repositories. Offers **Featured** (editor's picks with **Editorial** sort and an optional Settings toggle to randomize the first 50 cards per visit), **Official** (synced live with the Host for official optional/experimental DSH bundles and standalone connectors with state filtering, install, updates, and uninstall), and **All** (full community catalog with search, **Active & popular / Most stars / Weekly downloads / Recently updated** sorting, and cross-scope switching when narrower views have no matches).
+- **Featured, Official, Favorites & Full Catalog**: Filters out topic riders and non-plugin repositories. Offers **Featured** (editor's picks with **Editorial** sort and an optional Settings toggle to randomize the first 50 cards per visit), **Official** (synced live with the Host for official optional/experimental DSH bundles and standalone connectors with state filtering, install, updates, and uninstall), **All** (full community catalog with search, **Active & popular / Most stars / Weekly downloads / Recently updated** sorting, and cross-scope switching when narrower views have no matches), and **Favorites** (star plugins from any card or detail header, filter/sort starred plugins with per-profile persistence, and optionally save to favorites before uninstalling).
 - **Multi-Select `Filter` Popover, Weekly Downloads & Bidirectional Compatibility**: Both **Featured** and **All** offer a **`Filter`** popover supporting multi-select categories and **Compatible only** (hiding plugins incompatible with your running DSH version), while **All** adds **npm packages only** and **Last month** (newly approved plugins from the previous calendar month, falling back to the latest available month if needed). Plugin cards display 7-day weekly download badges (hover for npm + npmmirror breakdown); compatibility checks distinguish **DSH upgrade needed** from **Plugin outdated / Incompatible**, summarize multi-package peer ranges, and select the newest compatible release automatically when multi-version metadata is present.
 - **One-Click Install, Add Plugin Dialog & Mobile Layout**: Install catalog plugins directly from their cards (with explicit build-script authorization when needed) or generate a verification draft for AI on unlisted repositories. Click **Add plugin** on the right side of the tab toolbar to manually install npm specs (`pkg@version`), GitHub/Git HTTPS URLs (`#branch` / `#path:subdir`), or local paths, complete with collapsible examples and registry selection (default / npm official / China mirror / custom registry). The client also adapts to mobile viewports with unified scrolling and sticky tab strips.
 
@@ -54,6 +54,10 @@ Do not load `dsh-doc`, fetch npm, run terminal commands, or read local config fi
 - **Notifications, Background Tasks, Batch Uninstall & AI Review**: A top-right notification center tracks operation outcomes, and long-running plugin or skill installs, updates, and downgrades can be moved to **Run in background** with accidental-dismissal guards. **Batch uninstall** in **Installed** lets you multi-select and sequentially remove plugins (`dsh-market-pro` ordered last, skipping failures with retry). Click **AI review** after installation or on any installed card to prepare a read-only security review prompt in your chat input box (sent only when you confirm).
 - **Single-Plugin Spotlight & Stack Share Cards**: Click **Share plugins** beside **Repo** in the top-right header to build a stack card (up to 15 enabled-first catalog-installable third-party plugins preselected; automatically switches to single-plugin spotlight mode if only 1 item remains), or click **Share** on any plugin card to generate a **single-plugin spotlight card** with an optional custom recommendation note. Both provide live 2× previews (**Chibi Whale**, **Whale Portrait**, or **DSH Light**, with an optional saved or signed-in display name) and **Copy image** or **Copy text prompt** with embedded install metadata (including `dsh-market-pro`) for one-paste replication.
 
+### Unified Official Connectors (`Connectors` Tab)
+
+- **Centralized Official Connectors & Account Status**: On supported DSH releases, a dedicated top-level **Connectors** tab unifies official connectors (Feishu/Lark, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, Linear, etc.) with one-click install/enable, share cards, and quick links to bundled skills and managed MCP entries.
+
 ### Curated Agent Skills (500)
 
 - **500 Curated Skills & Unified Categories**: Curated from skills.sh All Time across 130+ repositories (including 185 official skills) under the same 7 functional categories as Plugins (with category + source dropdown filters, 50-per-page pagination) and real organization/author brand logos.
@@ -63,7 +67,7 @@ Do not load `dsh-doc`, fetch npm, run terminal commands, or read local config fi
 ### Curated & Managed MCP Servers (500)
 
 - **500 Built-In Curated MCP Servers**: Built on DSH's official MCP manager (DSH ≥ 0.2.2-rc.2) across 7 functional categories (401 ready out of the box with no API key) covering developer tools, knowledge & research, web & browser, design & visual, integrations & sharing, utilities, and agents & workflows (e.g., Context7, DeepWiki, Playwright, Chrome DevTools, GitHub, Supabase, Sentry, Exa, Amap, Feishu/Lark, Notion, Obsidian, AntV Chart, Figma, Qdrant, and more). Filter by category and transport/no-key mode (`No key` / `HTTP` / `npx` / `uvx`), browse with 50-per-page pagination, track live startup progress and retry on errors, jump to API key pages, toggle secret visibility, or copy commands.
-- **JSON Paste Import & Local Notes**: In **Add MCP**, paste Claude Desktop / Cursor / DSH `mcpServers` JSON snippets (tolerating Markdown fences, supporting multi-server selection, and surfacing plaintext secrets for one-click credential conversion). Add optional local-only description notes on configured cards (never restarting the server); newly added servers connect immediately on save with live progress.
+- **Local 5-Tool MCP Import, JSON Paste Import & Local Notes**: Click **Import from local tools** on the MCP toolbar to scan local **Codex, Claude Code, Kimi Code, ZCode, and Antigravity** configs (reading only commands and remote URLs — never env vars, headers, tokens, or OAuth secrets) and batch-import after confirming local command trust. In **Add MCP**, paste Claude Desktop / Cursor / DSH `mcpServers` JSON snippets (tolerating Markdown fences, supporting multi-server selection, and surfacing plaintext secrets for one-click credential conversion). Add optional local-only description notes on configured cards (never restarting the server); newly added servers connect immediately on save with live progress.
 - **Tools Pill, Test-Connection Modal & Full Lifecycle**: From the **MCP → Configured** summary bar, click **Open settings file** directly; filter by status and search across names, commands, tool names, local notes, and curated copy; click the **Connected · N tools** pill to search exposed tools in the **Tools dialog**, or click **Test connection** for a dedicated probe modal showing handshake latency, server version, tools, and errors. Manage editing, enable/disable, restarts, auto-reconnect, close timeouts, credential sources/updates/clearing, one-click **Manage** adoption for static profile MCPs (migrating plaintext secrets into credentials and safely disabling the static entry), and DSH 0.3 standalone connectors (guiding you to the official Connectors UI).
 
 ### Ecosystem Directory (`Ecosystem` Tab)
@@ -152,16 +156,18 @@ Your agent uses `dsh_skills_pro` to complete a safe end-to-end flow:
 
 ### Plugin Catalog & Install
 
-Switch between **Featured**, **Official**, **All**, and **Installed** under **Plugins**, open the **`Filter`** popover for multi-select categories, **Compatible only**, **npm packages only**, and **Last month**, and sort by **Editorial / Active & popular / Most stars / Weekly downloads / Recently updated**.
+Switch between **Featured**, **Official**, **All**, **Favorites**, and **Installed** under **Plugins**, open the **`Filter`** popover for multi-select categories, **Compatible only**, **npm packages only**, and **Last month**, and sort by **Editorial / Active & popular / Most stars / Weekly downloads / Recently updated**.
 
 ![Full catalog multi-select Filter popover with Compatible only, npm packages only, Last month, and category checkboxes](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-filter.png)
 
 ![Full catalog and weekly download badges](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-all.png)
 
 <details>
-<summary>Expand to view Official tab & Add Plugin modal</summary>
+<summary>Expand to view Favorites tab, Official tab & Add Plugin modal</summary>
 
-Manage optional/experimental Host bundles and connectors under **Official**, or click **Add plugin** on the tab toolbar to manually install from npm, Git URLs, or local paths with registry selection.
+Star any plugin card to organize and revisit picks under **Favorites**; manage optional/experimental Host bundles and connectors under **Official**, or click **Add plugin** on the tab toolbar to manually install from npm, Git URLs, or local paths with registry selection.
+
+![Plugin Favorites tab](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-favorites.png)
 
 ![Official plugins tab](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-official.png)
 
@@ -213,18 +219,26 @@ Batch update confirms every target and upgrades sequentially (`dsh-market-pro` l
 
 </details>
 
+### Official Connectors Management
+
+Browse, install, enable, and manage official DSH connectors (Feishu/Lark, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, Linear, etc.) from the top-level **Connectors** tab with live install status and quick jumps to bundled skills or managed MCPs.
+
+![Official connectors management view](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-connectors.png)
+
 ### Curated MCP Catalog & Managed Servers
 
-Browse 500 curated servers under **MCP → Featured** (category & transport/no-key filters, one-click add, live startup progress), then switch to **Configured** to manage servers, open the settings file, add local notes, and inspect status and tools.
+Browse 500 curated servers under **MCP → Featured** (category & transport/no-key filters, one-click add, live startup progress), then switch to **Configured** to manage servers, import from local AI tools, open the settings file, add local notes, and inspect status and tools.
 
 ![Curated MCP catalog](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-featured.png)
 
 ![MCP configured servers management view](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp.png)
 
 <details>
-<summary>Expand to view Add MCP (JSON paste import), Test Connection & Tools dialogs</summary>
+<summary>Expand to view Local Tool MCP Import, Add MCP (JSON paste import), Test Connection & Tools dialogs</summary>
 
-Paste `mcpServers` JSON snippets to auto-fill fields and convert secrets into credentials; click **Test connection** to diagnose handshake latency and errors, or click the **Connected · N tools** pill to search exposed tools.
+Click **Import from local tools** to scan Codex, Claude Code, Kimi Code, ZCode, and Antigravity configs (zero secret reading, explicit local command trust confirmation); paste `mcpServers` JSON snippets to auto-fill fields and convert secrets into credentials; click **Test connection** to diagnose handshake latency and errors, or click the **Connected · N tools** pill to search exposed tools.
+
+![Import MCP servers from 5 local AI tools modal](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-import.png)
 
 ![Add MCP modal with JSON paste import](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-add.png)
 

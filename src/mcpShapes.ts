@@ -58,6 +58,12 @@ const KNOWN_SECRET = [
   /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./,
 ]
 const SECRET_QUERY = /[?&][^=&#]*(?:key|token|secret|password|auth)[^=&#]*=([^&#]+)/gi
+const URL_USERINFO = /^(https?:\/\/)([^/?#]+)@/i
+const AUTH_SCHEME_PREFIX = /^(?:Bearer|Basic|token)\s+/i
+
+function stripCredentialTokens(value: string): string {
+  return value.replace(TOKEN, '').trim()
+}
 
 /**
  * Whether a value, read on its own, looks like a credential: a well-known
@@ -66,36 +72,52 @@ const SECRET_QUERY = /[?&][^=&#]*(?:key|token|secret|password|auth)[^=&#]*=([^&#
  */
 export function looksSecretValue(value: string): boolean {
   const trimmed = value.trim()
-  if (trimmed === '' || credentialRefsIn(trimmed).length > 0) return false
-  if (KNOWN_SECRET.some(pattern => pattern.test(trimmed))) return true
-  return /^[A-Za-z0-9_\-.+=]{32,}$/.test(trimmed) && /[0-9]/.test(trimmed) && /[A-Za-z]/.test(trimmed)
-    && !/^[0-9a-f]{40}$/.test(trimmed)
+  if (trimmed === '') return false
+  const remainder = credentialRefsIn(trimmed).length > 0 ? stripCredentialTokens(trimmed) : trimmed
+  if (remainder === '') return false
+  if (KNOWN_SECRET.some(pattern => pattern.test(remainder))) return true
+  return /^[A-Za-z0-9_\-.+=]{32,}$/.test(remainder) && /[0-9]/.test(remainder) && /[A-Za-z]/.test(remainder)
+    && !/^[0-9a-f]{40}$/.test(remainder)
 }
 
-/** Whether a named field (an env variable or a header) holds a secret in the clear. */
+/** Whether a named field (an env variable or a header) holds a secret in the clear (including mixed templates). */
 export function isSecretField(name: string, value: string): boolean {
-  if (value.trim() === '' || credentialRefsIn(value).length > 0) return false
-  return SECRET_NAME.test(name) ? !/^(?:true|false|0|1|on|off|yes|no)$/i.test(value.trim()) : looksSecretValue(value)
+  const trimmed = value.trim()
+  if (trimmed === '') return false
+  const candidate = credentialRefsIn(trimmed).length > 0
+    ? stripCredentialTokens(trimmed.replace(AUTH_SCHEME_PREFIX, ''))
+    : trimmed
+  if (candidate === '') return false
+  return SECRET_NAME.test(name) ? !/^(?:true|false|0|1|on|off|yes|no)$/i.test(candidate) : looksSecretValue(candidate)
 }
 
-/** Whether a URL carries a secret in its query string. */
+/** Whether a URL carries a secret in its query string or userinfo (including mixed templates). */
 export function isSecretUrl(url: string): boolean {
-  return [...url.matchAll(SECRET_QUERY)].some(match => credentialRefsIn(match[1]!).length === 0)
+  const normalized = url.replace(/[\t\r\n]/g, '')
+  if ([...normalized.matchAll(SECRET_QUERY)].some(match => stripCredentialTokens(match[1]!) !== '')) return true
+  const userinfoMatch = URL_USERINFO.exec(normalized)
+  if (userinfoMatch !== null) {
+    const userinfo = userinfoMatch[2]!
+    const colon = userinfo.indexOf(':')
+    const secretPart = colon >= 0 ? userinfo.slice(colon + 1) : userinfo
+    if (stripCredentialTokens(secretPart) !== '') return true
+  }
+  return false
 }
 
 /**
  * Which argument positions carry a secret: one that looks like a credential
  * on its own, the value after a `--api-key`-style flag, or the right side of
- * a `--token=…` form.
+ * a `--token=…` form (including mixed plaintext + `${credential:REF}` values).
  */
 export function secretArgIndexes(args: readonly string[]): number[] {
   const indexes: number[] = []
   args.forEach((arg, index) => {
     const eq = arg.indexOf('=')
-    const inline = arg.startsWith('-') && eq > 0 && SECRET_FLAG.test(arg.slice(0, eq)) && arg.slice(eq + 1) !== ''
-      && credentialRefsIn(arg).length === 0
+    const inline = arg.startsWith('-') && eq > 0 && SECRET_FLAG.test(arg.slice(0, eq))
+      && stripCredentialTokens(arg.slice(eq + 1)) !== ''
     const afterFlag = index > 0 && SECRET_FLAG.test(args[index - 1]!) && !arg.startsWith('-')
-      && credentialRefsIn(arg).length === 0 && arg.trim() !== ''
+      && stripCredentialTokens(arg) !== ''
     if (inline || afterFlag || looksSecretValue(arg)) indexes.push(index)
   })
   return indexes
@@ -120,10 +142,20 @@ export function maskArg(arg: string): string {
   return arg.startsWith('-') && eq > 0 ? `${arg.slice(0, eq + 1)}${MASK}` : MASK
 }
 
-/** Mask a URL's secret query values. */
+/** Mask a URL's secret query values and userinfo credentials. */
 export function maskUrl(url: string): string {
-  return url.replace(/([?&][^=&#]*(?:key|token|secret|password|auth)[^=&#]*=)([^&#]+)/gi,
-    (whole, prefix: string, value: string) => credentialRefsIn(value).length > 0 ? whole : `${prefix}${MASK}`)
+  const cleaned = url.replace(/[\t\r\n]/g, '')
+  const maskedUserinfo = cleaned.replace(URL_USERINFO, (whole, scheme: string, userinfo: string) => {
+    const colon = userinfo.indexOf(':')
+    if (colon >= 0) {
+      const user = userinfo.slice(0, colon)
+      const pass = userinfo.slice(colon + 1)
+      return stripCredentialTokens(pass) === '' ? whole : `${scheme}${user}:${MASK}@`
+    }
+    return stripCredentialTokens(userinfo) === '' ? whole : `${scheme}${MASK}@`
+  })
+  return maskedUserinfo.replace(/([?&][^=&#]*(?:key|token|secret|password|auth)[^=&#]*=)([^&#]+)/gi,
+    (whole, prefix: string, value: string) => stripCredentialTokens(value) === '' ? whole : `${prefix}${MASK}`)
 }
 /** Whether the managed instance already has a startup or retry in progress. */
 export function isMcpStarting(state: string | undefined): boolean {
@@ -135,13 +167,15 @@ export type McpCommandRisk = 'fetch' | 'shell' | 'inline'
 
 /** Per-interpreter flags that take code on the command line (`node -c` and `ruby -c` only check syntax). */
 const INLINE_CODE_FLAGS: readonly (readonly [RegExp, RegExp])[] = [
-  [/^(?:node|nodejs|bun|tsx)$/, /^(?:-e|-p|-pe|--eval|--print)$/],
+  [/^(?:node|nodejs|bun|tsx)$/, /^(?:-e|-p|-pe|-r|--(?:eval|print|require|import)(?:=|$))/],
   [/^deno$/, /^eval$/],
-  [/^(?:python[\d.]*|py)$/, /^-[A-Za-z]*c$/],
-  [/^(?:perl|ruby)$/, /^-[A-Za-z0-9]*[eE]$/],
-  [/^php$/, /^-r$/],
-  [/^osascript$/, /^-e$/],
+  [/^(?:python[\d.]*|py)$/, /^(?:-[A-Za-z]*c|-m(?:=|$))/],
+  [/^(?:perl|ruby)$/, /^-[A-Za-z0-9]*[eE]/],
+  [/^php$/, /^-r/],
+  [/^osascript$/, /^-e/],
 ]
+
+const VALUED_PKG_MANAGER_OPTS = new Set(['-C', '--dir', '--prefix', '--cwd', '--config', '--registry', '--filter'])
 
 /**
  * Which risk notes a command earns. One definition for the Host approval copy
@@ -151,13 +185,37 @@ export function commandRisks(command: string, args: readonly string[]): McpComma
   const all = [command, ...args]
   const words = all.map(word => word.replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase())
   const risks: McpCommandRisk[] = []
-  /** `tool` followed by `sub` as its subcommand: the first word after it that is not a flag. */
-  const subcommand = (tool: string, ...subs: string[]): boolean => words.some((word, index) =>
-    word === tool && subs.includes(words.slice(index + 1).find(next => !next.startsWith('-')) ?? ''))
+  /** `tool` followed by `sub` as its subcommand: skip known valued flags before the subcommand. */
+  const subcommand = (tool: string, ...subs: string[]): boolean => words.some((word, index) => {
+    if (word !== tool) return false
+    const rest = all.slice(index + 1)
+    for (let i = 0; i < rest.length; i += 1) {
+      const token = rest[i]!
+      if (VALUED_PKG_MANAGER_OPTS.has(token)) {
+        i += 1
+        continue
+      }
+      if (token.startsWith('-')) continue
+      return subs.includes(token.toLowerCase())
+    }
+    return false
+  })
+  const isUvToolRun = words.some((word, index) => {
+    if (word !== 'uv') return false
+    const nonFlags = words.slice(index + 1).filter(next => !next.startsWith('-'))
+    return nonFlags[0] === 'tool' && nonFlags[1] === 'run'
+  })
   if (words.some(word => ['npx', 'pnpx', 'bunx', 'uvx', 'pipx'].includes(word))
+    || isUvToolRun
     || subcommand('pnpm', 'dlx') || subcommand('yarn', 'dlx') || subcommand('npm', 'exec', 'x') || subcommand('bun', 'x')) risks.push('fetch')
-  const shell = words.findIndex(word => ['cmd', 'sh', 'bash', 'zsh', 'powershell', 'pwsh'].includes(word))
-  if (shell >= 0 && all.slice(shell + 1).some(arg => /^(?:\/c|\/k|-[a-z]*c|-command|-encodedcommand)$/i.test(arg))) risks.push('shell')
+  const SHELL_BINARIES = new Set(['cmd', 'sh', 'bash', 'zsh', 'dash', 'fish', 'ksh', 'ash', 'powershell', 'pwsh', 'wscript', 'cscript', 'mshta'])
+  const UNCONDITIONAL_SCRIPT_HOSTS = new Set(['wscript', 'cscript', 'mshta'])
+  const shellHit = words.some((word, index) => {
+    if (!SHELL_BINARIES.has(word)) return false
+    if (UNCONDITIONAL_SCRIPT_HOSTS.has(word)) return true
+    return all.slice(index + 1).some(arg => /^(?:\/[ck]|-[a-z]*c|-c(?:om(?:mand)?)?|-e(?:c|nc(?:odedcommand)?)?|-file)$/i.test(arg))
+  })
+  if (shellHit) risks.push('shell')
   if (INLINE_CODE_FLAGS.some(([interpreter, flag]) => words.some((word, index) =>
     interpreter.test(word) && all.slice(index + 1).some(arg => flag.test(arg))))) risks.push('inline')
   return risks

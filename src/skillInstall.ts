@@ -14,6 +14,7 @@ import { randomBytes } from 'node:crypto'
 import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { hasUnsafeTextChars } from './aiSanitize.ts'
 import type {
   DeleteInstalledSkillRequest,
   DeleteInstalledSkillResult,
@@ -69,11 +70,45 @@ export async function readAgentsSkillLock(home: string = homedir()): Promise<Rea
   }
 }
 
+function isInsideDir(root: string, target: string): boolean {
+  const rel = relative(resolve(root), resolve(target))
+  return rel !== '' && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel)
+}
+
+const skillTargetLocks = new Map<string, Promise<void>>()
+
+async function withSkillTargetLock<T>(targetPath: string, task: () => Promise<T>): Promise<T> {
+  const key = process.platform === 'win32' ? resolve(targetPath).toLowerCase() : resolve(targetPath)
+  const previous = skillTargetLocks.get(key) ?? Promise.resolve()
+  const run = previous.then(task, task)
+  const settled = run.then(() => undefined, () => undefined)
+  skillTargetLocks.set(key, settled)
+  try {
+    return await run
+  } finally {
+    if (skillTargetLocks.get(key) === settled) skillTargetLocks.delete(key)
+  }
+}
+
+async function assertNoSymlinkDirs(paths: readonly string[]): Promise<void> {
+  for (const dirPath of paths) {
+    try {
+      const info = await lstat(dirPath)
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        throw new Error(`refusing to install through non-directory or symlink path: ${dirPath}`)
+      }
+    } catch (error) {
+      if (errorCodeOf(error) === 'ENOENT') continue
+      throw error
+    }
+  }
+}
+
 export function isInsideAgentsUserSkills(skillDir: string, home: string = homedir()): boolean {
   const agentsSkillsRoot = join(agentsHome(home), 'skills')
   const normalizedTarget = resolve(skillDir)
   const rel = relative(agentsSkillsRoot, normalizedTarget)
-  if (rel === '' || rel === '..' || rel.startsWith('..') || isAbsolute(rel)) return false
+  if (rel === '' || rel === '..' || rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) return false
   return !rel.includes('/') && !rel.includes('\\')
 }
 
@@ -240,7 +275,7 @@ export function resolveSkillInstallTarget(
     rootDir = join(agentsHome(home), 'skills')
   } else {
     const trimmed = projectDir?.trim() ?? ''
-    if (trimmed === '' || trimmed.length > 4096 || /[\u0000-\u001f]/.test(trimmed) || !isAbsolute(trimmed)) {
+    if (trimmed === '' || trimmed.length > 4096 || hasUnsafeTextChars(trimmed) || !isAbsolute(trimmed)) {
       return { ok: false, code: 'invalid-project-dir', error: 'project directory must be a valid absolute path' }
     }
     normalizedProjectDir = resolve(trimmed)
@@ -350,11 +385,14 @@ async function renameWithRetry(
 
 async function rmWithRetry(
   target: string,
-  options: { readonly recursive?: boolean; readonly force?: boolean; readonly retryDelayMs?: number } = {},
+  options: { readonly recursive?: boolean; readonly force?: boolean; readonly retryDelayMs?: number; readonly signal?: AbortSignal } = {},
 ): Promise<void> {
   const delays = fsRetryDelays(options.retryDelayMs)
   let lastError: unknown
   for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    if (options.signal?.aborted) {
+      throw options.signal.reason instanceof Error ? options.signal.reason : new Error('aborted')
+    }
     try {
       await rm(target, { recursive: options.recursive ?? false, force: options.force ?? false })
       return
@@ -362,7 +400,10 @@ async function rmWithRetry(
       lastError = error
       if (!isTransientLockError(error) || attempt === delays.length) throw error
       if (attempt === 0) await makeWritableRecursive(target)
-      await new Promise(resolveDelay => setTimeout(resolveDelay, delays[attempt]!))
+      await new Promise<void>(resolveDelay => {
+        const timer = setTimeout(resolveDelay, delays[attempt]!)
+        timer.unref?.()
+      })
     }
   }
   throw lastError
@@ -378,8 +419,7 @@ async function writeSkillTreeFiles(
   for (const [relPath, content] of files) {
     signal.throwIfAborted()
     const destFile = resolve(destDir, relPath)
-    const relCheck = relative(destDir, destFile)
-    if (relCheck === '' || relCheck.startsWith('..') || isAbsolute(relCheck)) {
+    if (!isInsideDir(destDir, destFile)) {
       throw new Error(`unsafe extracted file path "${relPath}"`)
     }
     await mkdir(dirname(destFile), { recursive: true })
@@ -771,20 +811,34 @@ export async function fetchSkillSubdirFromJsDelivr(
   }
 
   const downloaded = new Map<string, Buffer>()
+  const executeBits = new Map<string, number>()
+  const batchController = new AbortController()
+  const batchSignal = AbortSignal.any([signal, batchController.signal])
   let totalBytes = 0
   let cursor = 0
   let preferredHostIndex = 0
   let workerError: string | undefined
 
+  const failBatch = (reason: string): void => {
+    if (workerError === undefined) workerError = reason
+    batchController.abort()
+  }
+
   const downloadOne = async (candidate: { readonly repoPath: string; readonly relPath: string }): Promise<void> => {
-    const encoded = encodePathSegments(candidate.repoPath)
+    let encoded: string
+    try {
+      encoded = encodePathSegments(candidate.repoPath)
+    } catch (error) {
+      failBatch(describeErrorWithCode(error))
+      return
+    }
     const order = [
       ...fileHosts.slice(preferredHostIndex),
       ...fileHosts.slice(0, preferredHostIndex),
     ]
     let fileErr = `failed to download ${candidate.relPath}`
     for (let i = 0; i < order.length; i += 1) {
-      if (signal.aborted || workerError !== undefined) return
+      if (batchSignal.aborted || workerError !== undefined) return
       const host = order[i]!
       const fileUrl = `https://${host}/gh/${source}@${ref}/${encoded}`
       try {
@@ -792,7 +846,7 @@ export async function fetchSkillSubdirFromJsDelivr(
           fetchImpl,
           fileUrl,
           { 'user-agent': 'dsh-market-pro' },
-          signal,
+          batchSignal,
           timeouts,
           limits.maxFileBytes,
         )
@@ -803,35 +857,46 @@ export async function fetchSkillSubdirFromJsDelivr(
         const buf = fileFetch.buffer
         totalBytes += buf.byteLength
         if (totalBytes > limits.maxExtractedBytes) {
-          throw new Error(`extracted skill files exceed ${limits.maxExtractedBytes} bytes limit`)
+          failBatch(`extracted skill files exceed ${limits.maxExtractedBytes} bytes limit`)
+          return
         }
         downloaded.set(candidate.relPath, buf)
+        if (
+          /\.(?:sh|bash|zsh|py|rb|pl)$/i.test(candidate.relPath)
+          || (buf.byteLength >= 2 && buf[0] === 0x23 && buf[1] === 0x21)
+        ) {
+          executeBits.set(candidate.relPath, 0o111)
+        }
         preferredHostIndex = fileHosts.indexOf(host)
         return
       } catch (error) {
-        if (signal.aborted) return
+        if (batchSignal.aborted) return
         fileErr = describeErrorWithCode(error)
         if (fileErr.includes('exceed')) {
-          workerError = fileErr
+          failBatch(fileErr)
           return
         }
       }
     }
-    workerError = fileErr
+    failBatch(fileErr)
   }
 
-  const workers = Array.from({ length: Math.min(JSDELIVR_CONCURRENCY, candidates.length) }, async () => {
-    while (cursor < candidates.length && workerError === undefined && !signal.aborted) {
-      const next = candidates[cursor]!
-      cursor += 1
-      await downloadOne(next)
-    }
-  })
-  await Promise.all(workers)
+  try {
+    const workers = Array.from({ length: Math.min(JSDELIVR_CONCURRENCY, candidates.length) }, async () => {
+      while (cursor < candidates.length && workerError === undefined && !batchSignal.aborted) {
+        const next = candidates[cursor]!
+        cursor += 1
+        await downloadOne(next)
+      }
+    })
+    await Promise.all(workers)
+  } catch (error) {
+    if (!signal.aborted) failBatch(describeErrorWithCode(error))
+  }
 
   if (signal.aborted) return { ok: false, error: 'installation cancelled' }
   if (workerError !== undefined) return { ok: false, error: workerError }
-  return { ok: true, files: downloaded }
+  return { ok: true, files: downloaded, ...(executeBits.size > 0 ? { executeBits } : {}) }
 }
 
 function failResult(
@@ -869,9 +934,9 @@ export async function installFeaturedSkillOnHost(
 
   if (projectDir !== undefined) {
     try {
-      const info = await stat(projectDir)
-      if (!info.isDirectory()) {
-        return failResult(item.id, item.name, request.scope, targetPath, 'invalid-project-dir', 'selected project path is not a directory')
+      const info = await lstat(projectDir)
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        return failResult(item.id, item.name, request.scope, targetPath, 'invalid-project-dir', 'selected project path is not a real directory')
       }
     } catch {
       return failResult(item.id, item.name, request.scope, targetPath, 'invalid-project-dir', 'selected project directory does not exist')
@@ -1052,7 +1117,7 @@ export async function installFeaturedSkillOnHost(
           onHeaders,
         })
 
-      void promise.then((outcome) => {
+      const onOutcome = (outcome: SourceOutcome): void => {
         if (settled) return
         if (signal.aborted) {
           settle({ ok: false, cancelled: true })
@@ -1070,6 +1135,10 @@ export async function installFeaturedSkillOnHost(
           return
         }
         finishIfExhausted()
+      }
+
+      void promise.then(onOutcome, (error) => {
+        onOutcome({ ok: false, error: describeErrorWithCode(error) })
       })
     }
 
@@ -1119,9 +1188,24 @@ export async function installFeaturedSkillOnHost(
           : 'skill copy fallback failed'
     return `${label}: ${describeErrorWithCode(error)}`
   }
+  return await withSkillTargetLock(targetPath, async () => {
   try {
     writeStage = 'mkdir'
+    const dirsToCheck = [
+      ...(projectDir !== undefined ? [projectDir, join(projectDir, '.dsh')] : [dirname(rootDir)]),
+      rootDir,
+      stagingRoot,
+    ]
+    await assertNoSymlinkDirs(dirsToCheck)
     await mkdir(rootDir, { recursive: true })
+    await assertNoSymlinkDirs([rootDir, stagingRoot])
+    if (projectDir !== undefined) {
+      const realProject = await realpath(projectDir)
+      const realRoot = await realpath(rootDir)
+      if (!isInsideDir(realProject, realRoot)) {
+        throw new Error('skills root escapes the selected project directory')
+      }
+    }
     await mkdir(stageDir, { recursive: true })
     writeStage = 'write'
     const provenance = `${JSON.stringify({
@@ -1238,12 +1322,20 @@ export async function installFeaturedSkillOnHost(
       wrapFsError(writeStage, error),
     )
   } finally {
-    await rmWithRetry(stageDir, { recursive: true, force: true, retryDelayMs: options.retryDelayMs }).catch(() => undefined)
+    // Cleanup must run even after caller cancellation; bound retries with an
+    // independent deadline rather than passing the already-aborted `signal`.
+    const cleanupSignal = AbortSignal.timeout(5_000)
+    await rmWithRetry(stageDir, { recursive: true, force: true, retryDelayMs: options.retryDelayMs, signal: cleanupSignal }).catch((cleanupError) => {
+      console.warn('[dsh-market-pro] skill stage cleanup failed:', stageDir, describeErrorWithCode(cleanupError))
+    })
     if (backupDir !== undefined && (committed || !movedToBackup || restoredFromBackup)) {
-      await rmWithRetry(backupDir, { recursive: true, force: true, retryDelayMs: options.retryDelayMs }).catch(() => undefined)
+      await rmWithRetry(backupDir, { recursive: true, force: true, retryDelayMs: options.retryDelayMs, signal: cleanupSignal }).catch((cleanupError) => {
+        console.warn('[dsh-market-pro] skill backup cleanup failed:', backupDir, describeErrorWithCode(cleanupError))
+      })
     }
     await rmdir(stagingRoot).catch(() => undefined)
   }
+  })
 }
 
 function findSkillsRootDir(targetPath: string, extraSkillRoots: readonly string[] = []): string | null {
@@ -1306,6 +1398,7 @@ export async function deleteInstalledSkillOnHost(
       error: 'resolved skill path is not a deletable user or project skill directory',
     }
   }
+  return await withSkillTargetLock(targetPath, async () => {
   try {
     const rootInfo = await lstat(skillsRoot)
     if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
@@ -1325,7 +1418,8 @@ export async function deleteInstalledSkillOnHost(
       || relParent.startsWith('..\\')
       || isAbsolute(relParent)
     const realTarget = join(realParent, basename(targetPath))
-    const realCheckRoots = extraRoots.length > 0 ? [...extraRoots, realSkillsRoot] : undefined
+    const rootFromExtra = extraRoots.includes(skillsRoot)
+    const realCheckRoots = rootFromExtra ? [...extraRoots, realSkillsRoot] : (extraRoots.length > 0 ? extraRoots : undefined)
     if (escapesRoot || !isDeletableSkillPath(realTarget, realCheckRoots)) {
       return {
         ok: false,
@@ -1349,8 +1443,8 @@ export async function deleteInstalledSkillOnHost(
         error: 'skill target path is not a directory',
       }
     }
-    const entries = await readdir(realTarget)
-    const hasSkillDoc = entries.some(entry => entry.toLowerCase() === 'skill.md')
+    const entries = await readdir(realTarget, { withFileTypes: true })
+    const hasSkillDoc = entries.some(entry => entry.name.toLowerCase() === 'skill.md' && entry.isFile())
     if (!hasSkillDoc) {
       return {
         ok: false,
@@ -1381,4 +1475,5 @@ export async function deleteInstalledSkillOnHost(
       error: error instanceof Error ? error.message : String(error),
     }
   }
+  })
 }

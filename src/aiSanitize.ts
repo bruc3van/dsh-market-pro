@@ -47,6 +47,7 @@ const GUIDANCE_LIMIT = 1200
 /** Wrap a model-facing payload in an untrusted-data envelope that third-party text cannot close. */
 export function wrapUntrustedData(tag: string, source: string, payload: string): string {
   const safe = payload
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu, ' ')
     .replace(INVISIBLE_INJECTION_PATTERN, '')
     .replaceAll('<', '＜')
     .replaceAll('>', '＞')

@@ -100,6 +100,23 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   const settings = registerSafeMarketSettings(ctx, resolved)
   const readSettings = () => settings.get()
   let syncAiAssistant: (() => void) | undefined
+  const clearTelemetryIdentityIfDisabled = (): void => {
+    if (readSettings().telemetryEnabled) return
+    if (seat.status === 'opening') telemetryClearedWhileOpening = true
+    if (
+      seat.data.telemetryId !== ''
+      || seat.data.telemetryLastPingDay !== ''
+      || seat.data.telemetryLastPingKind !== ''
+    ) {
+      updateSeatData({
+        ...seat.data,
+        telemetryId: '',
+        telemetryLastPingDay: '',
+        telemetryLastPingKind: '',
+      })
+    }
+  }
+
   const writeSettings = async (update: SafeMarketSettingsUpdate) => {
     // Write the field the update names. The wire codec (a discriminated
     // union) has already rejected any unknown field, so the computed key can
@@ -110,13 +127,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     syncAiAssistant?.()
     if (update.field === 'enabled' && next.enabled) catalog.warmup()
     if (update.field === 'telemetryEnabled' && !next.telemetryEnabled) {
-      if (seat.status === 'opening') telemetryClearedWhileOpening = true
-      updateSeatData({
-        ...seat.data,
-        telemetryId: '',
-        telemetryLastPingDay: '',
-        telemetryLastPingKind: '',
-      })
+      clearTelemetryIdentityIfDisabled()
     }
     return next
   }
@@ -138,6 +149,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   let seat: StorageSeatState = { status: 'opening', data: initialDomainState }
   let telemetryClearedWhileOpening = false
   const disposeController = new AbortController()
+  const isDisposed = (): boolean => seat.status === 'disposed' || disposeController.signal.aborted
   let resolveDomainReady!: () => void
   const domainReady = new Promise<void>((resolve) => { resolveDomainReady = resolve })
 
@@ -194,7 +206,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   }
   const telemetry = createTelemetryReporter({
     pluginVersion: selfVersion,
-    dshVersion: rawDshVersion,
+    dshVersion: dshVersion || 'unknown',
     isEnabled: () => !hostTelemetryDisabled && readSettings().telemetryEnabled,
     resolvePublicPluginTarget,
     resolvePublicEcosystemTarget,
@@ -388,11 +400,11 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     notifyLegacyChange: reason => ctx.emit('plugin-manager/changed', { reason }),
   })
 
-  const isDisposed = (): boolean => seat.status === 'disposed' || disposeController.signal.aborted
-
   ctx.effect(async () => {
     let domain: { close(): Promise<void> } | undefined
+    let writeChain: Promise<void> = Promise.resolve()
     const closeDomain = async (): Promise<void> => {
+      await writeChain.catch(() => undefined)
       if (domain === undefined) return
       const target = domain
       domain = undefined
@@ -412,9 +424,12 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
         return closeDomain
       }
       const persist = (next: SafeMarketDomainState): void => {
-        // Durability is an optimization, and a failed write must not take the
-        // market down with it — the reduction is still in memory either way.
-        void opened.global.set(next).catch((error: unknown) => {
+        // Serialize writes so an older large catalog flush cannot land after a
+        // later telemetry opt-out clear, and drain before closeDomain().
+        writeChain = writeChain.then(
+          () => opened.global.set(next),
+          () => opened.global.set(next),
+        ).catch((error: unknown) => {
           console.warn('[dsh-market-pro] catalog cache write failed:', error)
         })
       }
@@ -579,12 +594,16 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     onInstallOutcome: result => reportSkillOutcome('ai', result),
   })
   syncAiAssistant = () => {
-    aiSkill.sync()
-    aiTool.sync()
-    aiMcpTool.sync()
-    aiSkillsTool.sync()
+    for (const target of [aiSkill, aiTool, aiMcpTool, aiSkillsTool]) {
+      try {
+        target.sync()
+      } catch (error) {
+        console.warn('[dsh-market-pro] AI assistant sync failed:', error)
+      }
+    }
   }
   ctx.on('loader/volatile-update', () => {
+    clearTelemetryIdentityIfDisabled()
     syncAiAssistant?.()
     if (readSettings().enabled) catalog.warmup()
   })

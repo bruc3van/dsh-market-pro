@@ -193,13 +193,14 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, catalo
               title: t('favorites.toastBatchAddedTitle', { count: String(records.length) }),
               dedupeKey: 'favorites:batch-add',
             })
-          } else if (result.error) {
+          } else {
             notifications?.push({
               tone: 'error',
               title: t('favorites.toastFailedTitle'),
-              detail: result.error,
+              detail: result.error || undefined,
               dedupeKey: 'favorites:error',
             })
+            return
           }
         } finally {
           if (mountedRef.current) setStarring(false)

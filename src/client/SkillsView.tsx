@@ -39,6 +39,9 @@ import { buildRefreshTooltip } from './refreshTooltip.ts'
 import { matchesSkill, pageOf } from './rows.ts'
 import { scrollResultsContainerToTop } from './BackToTop.tsx'
 
+const SKILLS_NOOP_SUBSCRIBE = () => () => {}
+const SKILLS_NULL_SNAPSHOT = () => null
+
 export const NO_SESSION = 'no-session'
 export const SESSIONS_PENDING = 'sessions-pending'
 
@@ -174,11 +177,14 @@ export function SkillsView({
   const selectedFeatured = openSkillItem !== undefined ? openSkillItem : localSelectedFeatured
   const setSelectedFeatured = onOpenSkillItemChange ?? setLocalSelectedFeatured
   const skillInstallState = useSyncExternalStore(
-    skillInstaller?.subscribe ?? (() => () => {}),
-    skillInstaller?.getSnapshot ?? (() => null),
+    skillInstaller?.subscribe ?? SKILLS_NOOP_SUBSCRIBE,
+    skillInstaller?.getSnapshot ?? SKILLS_NULL_SNAPSHOT,
   )
+  const initialInstallRevRef = useRef(skillInstallState?.revision ?? 0)
   useEffect(() => {
-    if (skillInstallState && skillInstallState.revision > 0) {
+    const rev = skillInstallState?.revision ?? 0
+    if (rev > initialInstallRevRef.current) {
+      initialInstallRevRef.current = rev
       setRefresh(value => value + 1)
     }
   }, [skillInstallState?.revision])
@@ -232,7 +238,11 @@ export function SkillsView({
   const available = view.status === 'ready'
   const readyResult = view.status === 'ready' ? view.result : null
   const remoteHost = state.status === 'ready' ? state.result.host : undefined
-  const defaultProjectDir = !remoteHost && (available || view.status === 'no-session') ? readyResult?.cwd ?? '' : undefined
+  const lastProjectDirRef = useRef<string | undefined>(undefined)
+  const computedProjectDir = !remoteHost && (available || view.status === 'no-session') ? readyResult?.cwd ?? '' : undefined
+  if (remoteHost) lastProjectDirRef.current = undefined
+  else if (computedProjectDir !== undefined) lastProjectDirRef.current = computedProjectDir
+  const defaultProjectDir = state.status === 'loading' ? lastProjectDirRef.current : computedProjectDir
   const hasFailure = view.status === 'failed'
   const retry = () => setRefresh(value => value + 1)
   const needle = query.trim().toLocaleLowerCase()
@@ -983,8 +993,8 @@ function FeaturedSkillModal({
   const isZh = t('lang') === 'zh'
   const scopeRadioName = useId()
   const sharedState = useSyncExternalStore(
-    skillInstaller?.subscribe ?? (() => () => {}),
-    skillInstaller?.getSnapshot ?? (() => null),
+    skillInstaller?.subscribe ?? SKILLS_NOOP_SUBSCRIBE,
+    skillInstaller?.getSnapshot ?? SKILLS_NULL_SNAPSHOT,
   )
   const isSharedForItem = sharedState !== null && sharedState.item?.id === item.id && sharedState.phase !== 'idle'
   const otherSkillInstalling = sharedState !== null && sharedState.phase === 'installing' && sharedState.item?.id !== item.id

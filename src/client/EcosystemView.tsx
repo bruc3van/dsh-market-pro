@@ -188,7 +188,7 @@ export function EcosystemView({
         </ul>
 
         <p className="dsh_market_note">
-          <a href="https://github.com/bruc3van/awesome-dsh-plugin-pro/blob/main/data/ecosystem.json" target="_blank" rel="noreferrer">
+          <a href="https://github.com/bruc3van/awesome-dsh-plugin-pro/blob/main/data/ecosystem.json" target="_blank" rel="noopener noreferrer">
             {t('ecosystem.contribute')}
           </a>
         </p>

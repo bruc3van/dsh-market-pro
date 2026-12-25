@@ -356,14 +356,30 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     }
   }
 
-  const sendFeedback = async (
+  const MAX_QUEUED_EVENTS_PER_LANE = 16
+  const createEventLane = () => {
+    let chain: Promise<void> = Promise.resolve()
+    let pending = 0
+    return (task: () => Promise<void>): Promise<void> => {
+      if (pending >= MAX_QUEUED_EVENTS_PER_LANE) return Promise.resolve()
+      pending += 1
+      const run = chain.then(task, task).finally(() => { pending -= 1 })
+      chain = run.catch(() => undefined)
+      return run
+    }
+  }
+  const enqueueFeedback = createEventLane()
+  const enqueueShareCard = createEventLane()
+  const enqueueEcosystemClick = createEventLane()
+
+  const sendFeedback = (
     event: 'plugin_install' | 'mcp_install' | 'skill_install',
     target: string,
     mode: 'direct' | 'ai' | 'featured' | 'custom',
     result: 'ok' | 'failed',
     errorCode?: TelemetryErrorCode,
     errorDetail?: string,
-  ): Promise<void> => {
+  ): Promise<void> => enqueueFeedback(async () => {
     if (options.storage.ready !== undefined) {
       await options.storage.ready.catch(() => undefined)
     }
@@ -397,79 +413,83 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     })
     if (ok) feedbackFailuresToday = 0
     else feedbackFailuresToday += 1
-  }
+  })
 
-  const sendShareCard = async (
+  const sendShareCard = (
     action: TelemetryShareCardAction,
     theme: TelemetryShareCardTheme,
     result?: TelemetryShareCardResult,
     mode?: TelemetryShareCardMode,
   ): Promise<void> => {
-    if (!SHARE_CARD_ACTIONS.has(action) || !SHARE_CARD_THEMES.has(theme)) return
-    if (options.storage.ready !== undefined) {
-      await options.storage.ready.catch(() => undefined)
-    }
-    if (!canSend()) return
-    const today = telemetryDay(now())
-    if (shareCardFailureDay !== today) {
-      shareCardFailureDay = today
-      shareCardFailuresToday = 0
-    }
-    if (shareCardFailuresToday >= MAX_DAILY_SHARE_FAILURES) return
-    const id = ensureInstallId()
-    const safeMode = mode !== undefined && SHARE_CARD_MODES.has(mode) ? mode : undefined
-    const safeResult = SHARE_EXECUTION_ACTIONS.has(action)
-      ? (result === 'failed' ? 'failed' : 'ok')
-      : undefined
-    const ok = await post({
-      v: 1,
-      event: 'share_card',
-      id,
-      pluginVersion,
-      dshVersion,
-      hostKind: observedHostKind,
-      os,
-      locale: observedLocale,
-      action,
-      theme,
-      ...(safeMode !== undefined ? { mode: safeMode } : {}),
-      ...(safeResult !== undefined ? { result: safeResult } : {}),
+    if (!SHARE_CARD_ACTIONS.has(action) || !SHARE_CARD_THEMES.has(theme)) return Promise.resolve()
+    return enqueueShareCard(async () => {
+      if (options.storage.ready !== undefined) {
+        await options.storage.ready.catch(() => undefined)
+      }
+      if (!canSend()) return
+      const today = telemetryDay(now())
+      if (shareCardFailureDay !== today) {
+        shareCardFailureDay = today
+        shareCardFailuresToday = 0
+      }
+      if (shareCardFailuresToday >= MAX_DAILY_SHARE_FAILURES) return
+      const id = ensureInstallId()
+      const safeMode = mode !== undefined && SHARE_CARD_MODES.has(mode) ? mode : undefined
+      const safeResult = SHARE_EXECUTION_ACTIONS.has(action)
+        ? (result === 'failed' ? 'failed' : 'ok')
+        : undefined
+      const ok = await post({
+        v: 1,
+        event: 'share_card',
+        id,
+        pluginVersion,
+        dshVersion,
+        hostKind: observedHostKind,
+        os,
+        locale: observedLocale,
+        action,
+        theme,
+        ...(safeMode !== undefined ? { mode: safeMode } : {}),
+        ...(safeResult !== undefined ? { result: safeResult } : {}),
+      })
+      if (ok) shareCardFailuresToday = 0
+      else shareCardFailuresToday += 1
     })
-    if (ok) shareCardFailuresToday = 0
-    else shareCardFailuresToday += 1
   }
 
-  const sendEcosystemClick = async (
+  const sendEcosystemClick = (
     target: string,
     linkKind: TelemetryEcosystemLinkKind,
   ): Promise<void> => {
-    if (!ECOSYSTEM_LINK_KINDS.has(linkKind)) return
-    if (options.storage.ready !== undefined) {
-      await options.storage.ready.catch(() => undefined)
-    }
-    if (!canSend()) return
-    const today = telemetryDay(now())
-    if (ecosystemClickFailureDay !== today) {
-      ecosystemClickFailureDay = today
-      ecosystemClickFailuresToday = 0
-    }
-    if (ecosystemClickFailuresToday >= MAX_DAILY_ECOSYSTEM_FAILURES) return
-    const id = ensureInstallId()
-    const ok = await post({
-      v: 1,
-      event: 'ecosystem_click',
-      id,
-      pluginVersion,
-      dshVersion,
-      hostKind: observedHostKind,
-      os,
-      locale: observedLocale,
-      target,
-      linkKind,
-      source: 'plugin',
+    if (!ECOSYSTEM_LINK_KINDS.has(linkKind)) return Promise.resolve()
+    return enqueueEcosystemClick(async () => {
+      if (options.storage.ready !== undefined) {
+        await options.storage.ready.catch(() => undefined)
+      }
+      if (!canSend()) return
+      const today = telemetryDay(now())
+      if (ecosystemClickFailureDay !== today) {
+        ecosystemClickFailureDay = today
+        ecosystemClickFailuresToday = 0
+      }
+      if (ecosystemClickFailuresToday >= MAX_DAILY_ECOSYSTEM_FAILURES) return
+      const id = ensureInstallId()
+      const ok = await post({
+        v: 1,
+        event: 'ecosystem_click',
+        id,
+        pluginVersion,
+        dshVersion,
+        hostKind: observedHostKind,
+        os,
+        locale: observedLocale,
+        target,
+        linkKind,
+        source: 'plugin',
+      })
+      if (ok) ecosystemClickFailuresToday = 0
+      else ecosystemClickFailuresToday += 1
     })
-    if (ok) ecosystemClickFailuresToday = 0
-    else ecosystemClickFailuresToday += 1
   }
 
   const pluginTargetResolver = options.resolvePublicPluginTarget ?? options.isPublicPluginTarget

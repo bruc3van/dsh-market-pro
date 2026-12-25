@@ -47,6 +47,7 @@ export interface AiOfficialConnectorsReport {
   readonly dshVersion?: string
   readonly minDshVersion: string
   readonly accountsServiceAvailable: boolean
+  readonly inventoryError?: string
   readonly installedCount: number
   readonly connectedCount: number
   readonly connectors: readonly AiOfficialConnectorItem[]
@@ -169,34 +170,30 @@ export async function inspectHostOfficialConnectors(
   const accountsServiceAvailable = accountsService !== undefined && typeof accountsService.watch === 'function'
 
   const bundleByName = new Map<string, { readonly installed: boolean; readonly enabled: boolean; readonly version: string }>()
+  const recordBundles = (list: readonly { readonly name?: unknown; readonly installed?: unknown; readonly enabled?: unknown; readonly version?: unknown }[]): void => {
+    for (const row of list) {
+      if (typeof row.name !== 'string') continue
+      bundleByName.set(row.name, {
+        installed: row.installed === true,
+        enabled: row.enabled === true,
+        version: typeof row.version === 'string' ? row.version : '',
+      })
+    }
+  }
 
   let bundlesLoaded = false
+  let inventoryError: string | undefined
   if (manager !== undefined && typeof manager.listBundles === 'function') {
     try {
-      const list = await manager.listBundles({ names: OFFICIAL_CONNECTOR_PACKAGE_NAMES })
-      for (const row of list) {
-        if (typeof row.name !== 'string') continue
-        bundleByName.set(row.name, {
-          installed: row.installed === true,
-          enabled: row.enabled === true,
-          version: typeof row.version === 'string' ? row.version : '',
-        })
-      }
+      recordBundles(await manager.listBundles({ names: OFFICIAL_CONNECTOR_PACKAGE_NAMES }))
       bundlesLoaded = true
     } catch {
       try {
-        const list = await manager.listBundles()
-        for (const row of list) {
-          if (typeof row.name !== 'string') continue
-          bundleByName.set(row.name, {
-            installed: row.installed === true,
-            enabled: row.enabled === true,
-            version: typeof row.version === 'string' ? row.version : '',
-          })
-        }
+        recordBundles(await manager.listBundles())
         bundlesLoaded = true
-      } catch {
+      } catch (error) {
         bundlesLoaded = false
+        inventoryError = error instanceof Error ? error.message : String(error)
       }
     }
   }
@@ -211,8 +208,10 @@ export async function inspectHostOfficialConnectors(
           version: pkg.version,
         })
       }
-    } catch {
-      // Leave bundle map empty when neither source responds.
+      bundlesLoaded = true
+      inventoryError = undefined
+    } catch (error) {
+      inventoryError = error instanceof Error ? error.message : String(error)
     }
   }
 
@@ -242,7 +241,9 @@ export async function inspectHostOfficialConnectors(
     const accountPhase = asPhase(account?.display?.phase)
     const statusZh = account?.display?.status?.zh ? sanitizeUntrustedText(account.display.status.zh, 140) : undefined
     const statusEn = account?.display?.status?.en ? sanitizeUntrustedText(account.display.status.en, 140) : undefined
-    const versionMismatch = installed && dshVersion !== undefined && installedVersion !== undefined && installedVersion !== dshVersion
+    const normalizeVer = (ver: string) => ver.trim().replace(/^v(?=\d)/i, '')
+    const versionMismatch = installed && dshVersion !== undefined && installedVersion !== undefined
+      && normalizeVer(installedVersion) !== normalizeVer(dshVersion)
       ? true as const
       : undefined
 
@@ -277,6 +278,7 @@ export async function inspectHostOfficialConnectors(
     ...(dshVersion !== undefined ? { dshVersion: clip(dshVersion, 60) } : {}),
     minDshVersion: OFFICIAL_CONNECTORS_MIN_DSH_VERSION,
     accountsServiceAvailable,
+    ...(inventoryError !== undefined ? { inventoryError: sanitizeUntrustedText(inventoryError, 240) } : {}),
     installedCount,
     connectedCount,
     connectors,

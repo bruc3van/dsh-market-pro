@@ -11,6 +11,7 @@ import type {
   DeleteInstalledSkillResult,
   InstallFeaturedSkillRequest,
   InstallFeaturedSkillResult,
+  McpAdoptRequest,
   McpAdoptResult,
   McpHostContext,
   McpImportRequest,
@@ -29,6 +30,7 @@ import type {
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   SetInstalledEnabledUpdate,
+  TelemetryAck,
   TelemetryClientEvent,
   UninstallInstalledUpdate,
   UpsertFavoritesRequest,
@@ -62,10 +64,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     uninstallInstalled: (update: UninstallInstalledUpdate) => Promise<RemoteResult<MarketInstalledResult>>
     inspectMcp: (sessionId: string | null) => Promise<RemoteResult<McpHostContext>>
     probeMcp: (name: string, signal?: AbortSignal) => Promise<RemoteResult<McpProbeResult>>
-    adoptMcp: (request: { loaderId: string }) => Promise<RemoteResult<McpAdoptResult>>
+    adoptMcp: (request: McpAdoptRequest) => Promise<RemoteResult<McpAdoptResult>>
     installFeaturedSkill: (request: InstallFeaturedSkillRequest, signal?: AbortSignal) => Promise<RemoteResult<InstallFeaturedSkillResult>>
     deleteInstalledSkill: (request: DeleteInstalledSkillRequest) => Promise<RemoteResult<DeleteInstalledSkillResult>>
-    reportTelemetry: (event: TelemetryClientEvent) => Promise<RemoteResult<{ readonly ok: boolean }>>
+    reportTelemetry: (event: TelemetryClientEvent) => Promise<RemoteResult<TelemetryAck>>
     listRecentNpmVersions: (packageName: string, signal?: AbortSignal) => Promise<RemoteResult<RecentNpmVersionsResult>>
     scanMcpImports: () => Promise<RemoteResult<McpImportScanResult>>
     importMcpServers: (request: McpImportRequest) => Promise<RemoteResult<McpImportResult>>
@@ -85,10 +87,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'dshMarketPro/uninstallInstalled': (update: UninstallInstalledUpdate) => Promise<RemoteResult<MarketInstalledResult>>
     'dshMarketPro/inspectMcp': (sessionId: string | null) => Promise<RemoteResult<McpHostContext>>
     'dshMarketPro/probeMcp': (name: string, signal?: AbortSignal) => Promise<RemoteResult<McpProbeResult>>
-    'dshMarketPro/adoptMcp': (request: { loaderId: string }) => Promise<RemoteResult<McpAdoptResult>>
+    'dshMarketPro/adoptMcp': (request: McpAdoptRequest) => Promise<RemoteResult<McpAdoptResult>>
     'dshMarketPro/installFeaturedSkill': (request: InstallFeaturedSkillRequest, signal?: AbortSignal) => Promise<RemoteResult<InstallFeaturedSkillResult>>
     'dshMarketPro/deleteInstalledSkill': (request: DeleteInstalledSkillRequest) => Promise<RemoteResult<DeleteInstalledSkillResult>>
-    'dshMarketPro/reportTelemetry': (event: TelemetryClientEvent) => Promise<RemoteResult<{ readonly ok: boolean }>>
+    'dshMarketPro/reportTelemetry': (event: TelemetryClientEvent) => Promise<RemoteResult<TelemetryAck>>
     'dshMarketPro/listRecentNpmVersions': (packageName: string, signal?: AbortSignal) => Promise<RemoteResult<RecentNpmVersionsResult>>
     'dshMarketPro/scanMcpImports': () => Promise<RemoteResult<McpImportScanResult>>
     'dshMarketPro/importMcpServers': (request: McpImportRequest) => Promise<RemoteResult<McpImportResult>>

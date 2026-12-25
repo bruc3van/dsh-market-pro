@@ -255,6 +255,7 @@ export function apply(ctx: ClientContext): void {
     telemetrySuppressedByEnv: false,
   })
   let settingsGeneration = 0
+  let envGeneration = 0
 
   const workspaces = ctx.get('workspaces') as MarketWorkspaces
   const sessions = ctx.get('sessions') as ISessions
@@ -341,9 +342,10 @@ export function apply(ctx: ClientContext): void {
   const loadEnvironment = async (): Promise<void> => {
     const remote = market
     if (remote === undefined) return
+    const generation = ++envGeneration
     try {
       const result = await remote.describe()
-      if (market !== remote) return
+      if (market !== remote || generation !== envGeneration) return
       if (!result.ok) {
         reportError('describe', result.error)
         return
@@ -361,7 +363,7 @@ export function apply(ctx: ClientContext): void {
         refreshOfficialConnectors?.()
       }
     } catch (error) {
-      if (market === remote) reportError('describe', error)
+      if (market === remote && generation === envGeneration) reportError('describe', error)
     }
   }
 
@@ -426,7 +428,9 @@ export function apply(ctx: ClientContext): void {
     if (market === mounted) sendClientHello()
     return () => {
       settingsGeneration += 1
+      envGeneration += 1
       catalogCache.invalidate()
+      favorites.reset()
       market = undefined
       void dispose()
     }
@@ -437,6 +441,7 @@ export function apply(ctx: ClientContext): void {
   ctx.on('connection/reset', () => {
     directoryBrowser.reset()
     catalogCache.invalidate()
+    favorites.reset()
     void Promise.all([loadSettings(), loadEnvironment(), favorites.load(true)]).then(() => {
       sendClientHello()
     })
@@ -986,6 +991,10 @@ export function apply(ctx: ClientContext): void {
     },
     () => scope.getSnapshot().value.includePrereleaseUpdates,
   )
+  ctx.effect(() => () => {
+    pluginUpdater.dispose()
+    pluginDowngrader.dispose()
+  }, 'dsh-market-pro: dispose version controllers')
   let prevDowngradePhase = pluginDowngrader.getSnapshot().phase
   ctx.effect(() => pluginDowngrader.subscribe(() => {
     const snap = pluginDowngrader.getSnapshot()

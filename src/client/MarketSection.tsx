@@ -387,6 +387,7 @@ function useInstalled({ t, active, listInstalled, subscribeInstalledChanges, set
   // captures the value it bumped to; a verb that writes fresh state advances
   // it too, retiring any read that has not yet returned.
   const readSeq = useRef(0)
+  const busyRef = useRef(false)
 
   const applyReady = useCallback((result: MarketInstalledResult): void => {
     setState({ status: 'ready', result })
@@ -422,10 +423,13 @@ function useInstalled({ t, active, listInstalled, subscribeInstalledChanges, set
   const describe = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
   const toggle = (item: MarketInstalledPackage): void => {
+    if (busyRef.current) return
+    busyRef.current = true
     setAction({ status: 'toggling', packageName: item.packageName })
     // A new action retires the last outcome line, whatever it said.
     setFeedback({ status: 'none' })
     void setInstalledEnabled(item.packageName, !item.enabled).then((result) => {
+      busyRef.current = false
       if (!mounted.current) return
       // This verb's own list is the fresh one; retire any read still in flight.
       readSeq.current += 1
@@ -433,6 +437,7 @@ function useInstalled({ t, active, listInstalled, subscribeInstalledChanges, set
       applyReady(result)
       if (result.restartRequired) setFeedback({ status: 'notice', message: t('installed.restartRequired') })
     }, (error: unknown) => {
+      busyRef.current = false
       if (!mounted.current) return
       setAction({ status: 'idle' })
       setFeedback({ status: 'error', message: t('installed.actionFailed', { reason: describe(error) }) })
@@ -443,9 +448,12 @@ function useInstalled({ t, active, listInstalled, subscribeInstalledChanges, set
   }
 
   const uninstall = (item: MarketInstalledPackage): void => {
+    if (busyRef.current) return
+    busyRef.current = true
     setAction({ status: 'uninstalling', packageName: item.packageName })
     setFeedback({ status: 'none' })
     void uninstallInstalled(item.packageName).then((result) => {
+      busyRef.current = false
       if (!mounted.current) return
       // This verb's own list is the fresh one; retire any read still in flight.
       readSeq.current += 1
@@ -466,6 +474,7 @@ function useInstalled({ t, active, listInstalled, subscribeInstalledChanges, set
       applyReady(result)
       onPackageUninstalled?.(item.packageName)
     }, (error: unknown) => {
+      busyRef.current = false
       if (!mounted.current) return
       setAction({ status: 'idle' })
       setFeedback({ status: 'error', message: t('installed.actionFailed', { reason: describe(error) }) })
@@ -775,7 +784,7 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
   readiness: WorkspaceReadiness
   starred?: boolean
   onToggleFavorite?: () => void
-  onStarBeforeUninstall?: () => Promise<void>
+  onStarBeforeUninstall?: () => Promise<boolean>
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
   onShare?: (plugin: SingleSharePlugin) => void
   getPluginReleaseNotes?: PluginReleaseNotesReader
@@ -986,10 +995,13 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
                     if (installBusy || busyRow) return
                     if (starBeforeUninstall && !starred && onStarBeforeUninstall) {
                       setStarringBeforeUninstall(true)
-                      void onStarBeforeUninstall().finally(() => {
+                      void onStarBeforeUninstall().then((saved) => {
                         if (!mountedRef.current) return
                         setStarringBeforeUninstall(false)
-                        if (confirmingRef.current) uninstall(item)
+                        if (saved && confirmingRef.current) uninstall(item)
+                      }, () => {
+                        if (!mountedRef.current) return
+                        setStarringBeforeUninstall(false)
                       })
                     } else {
                       uninstall(item)
@@ -1272,7 +1284,7 @@ function InstalledCards({ t, installed, needle, installedFilter, updatableCount,
   readiness: WorkspaceReadiness
   favoritesIndex?: FavoriteLookupIndex
   onToggleFavoriteInstalled?: (item: MarketInstalledPackage, matched?: MarketPlugin) => void
-  onStarInstalled?: (item: MarketInstalledPackage, matched?: MarketPlugin) => Promise<void>
+  onStarInstalled?: (item: MarketInstalledPackage, matched?: MarketPlugin) => Promise<boolean>
   onReview: (item: MarketInstalledPackage, viaNewWorkspace: boolean) => void
   onSharePlugin?: (plugin: SingleSharePlugin) => void
   getPluginReleaseNotes?: PluginReleaseNotesReader
@@ -1828,8 +1840,8 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     onPackageUninstalled,
   })
   const officialState = useSyncExternalStore(
-    officialBundles?.subscribe ?? (() => () => {}),
-    officialBundles?.getSnapshot ?? (() => null),
+    officialBundles?.subscribe ?? NOOP_SUBSCRIBE,
+    officialBundles?.getSnapshot ?? NULL_SNAPSHOT,
   )
   const favoritesState = useSyncExternalStore<FavoritesState | null>(
     favorites?.subscribe ?? NOOP_SUBSCRIBE,
@@ -2002,13 +2014,18 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     [lastMonthWindow.month],
   )
   const lastMonthCountForScope = showLastMonthFilter ? lastMonthWindow.items.length : 0
-  const filterCategories = featuredSelected
-    ? catalog.featured?.categories ?? []
-    : catalog?.categories.filter(entry => entry.key !== FEATURED_CATEGORY && entry.key !== SUBSCRIPTION_CATEGORY) ?? []
-  const activeCategories = useMemo(
-    () => selectedCategories.filter(key => filterCategories.some(entry => entry.key === key)),
-    [selectedCategories, filterCategories],
+  const filterCategories = useMemo(
+    () => (featuredSelected
+      ? catalog?.featured?.categories ?? []
+      : catalog?.categories.filter(entry => entry.key !== FEATURED_CATEGORY && entry.key !== SUBSCRIPTION_CATEGORY) ?? []),
+    [featuredSelected, catalog],
   )
+  const activeCategories = useMemo(() => {
+    if (selectedCategories.length === 0) return selectedCategories
+    const allowed = new Set(filterCategories.map(entry => entry.key))
+    const filtered = selectedCategories.filter(key => allowed.has(key))
+    return filtered.length === selectedCategories.length ? selectedCategories : filtered
+  }, [selectedCategories, filterCategories])
   const dshVersion = snapshot.dshVersion?.trim() || undefined
   const resolvedFavorites = useMemo(
     () => (favoritesState === null
@@ -2268,10 +2285,10 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
     }))
   }
 
-  const starInstalledBeforeUninstall = async (item: MarketInstalledPackage, matched?: MarketPlugin): Promise<void> => {
-    if (favorites === undefined) return
+  const starInstalledBeforeUninstall = async (item: MarketInstalledPackage, matched?: MarketPlugin): Promise<boolean> => {
+    if (favorites === undefined) return false
     const candidate = buildFavoriteFromInstalled(item, { matched, starredAt: new Date().toISOString() })
-    if (candidate === null) return
+    if (candidate === null) return false
     const label = (english ? (item.titleEn || matched?.titleEn) : (item.titleZh || matched?.titleZh)) || shortName(item.packageName)
     const result = await favorites.add([candidate])
     notifyFavoriteOutcome({
@@ -2282,6 +2299,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
       id: candidate.id,
       outcome: { ok: result.ok, starred: result.ok, ...(result.error !== undefined ? { error: result.error } : {}) },
     })
+    return result.ok
   }
 
   const toggleOfficialFavorite = (bundle: HostBundleInfo): void => {
@@ -2819,16 +2837,13 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
                       onClick={() => onSharePlugin(buildSingleSharePluginFromCatalog(item, { owned, reason, english }))}
                     />
                   )}
-                  <a className="dsh_market_link" href={item.url} target="_blank" rel="noreferrer">{t(item.fullName ? 'repo' : 'package.page')}</a>
+                  <a className="dsh_market_link" href={item.url} target="_blank" rel="noopener noreferrer">{t(item.fullName ? 'repo' : 'package.page')}</a>
                   {/* Manage updates using the installed package's exact identity. */}
                   {owned !== undefined
                     ? (
                       <>
                         <MarketButton intent={canInstallMore ? 'secondary' : 'primary'}
-                          onClick={() => {
-                            scrollResultsToTop()
-                            setCategory(INSTALLED_FILTER)
-                          }}>{t('direct.manage')}</MarketButton>
+                          onClick={() => manageInstalledPackage(owned.packageName)}>{t('direct.manage')}</MarketButton>
                         {canInstallMore && (
                           <MarketButton intent="primary" disabled={!directInstaller || installBusy}
                             onClick={() => setDirectItem(item)}>{t('direct.install')}</MarketButton>
@@ -2850,7 +2865,7 @@ function PluginsPage({ t, english, snapshot, loadCatalog, peekCatalog, listInsta
         <p className="dsh_market_note">
           {t('snapshot', { date: catalog.fetchedAt.slice(0, 10), scanned: String(catalog.scanned) })}
           {' · '}
-          <a href="https://github.com/bruc3van/awesome-dsh-plugin-pro" target="_blank" rel="noreferrer">{t('source')}</a>
+          <a href="https://github.com/bruc3van/awesome-dsh-plugin-pro" target="_blank" rel="noopener noreferrer">{t('source')}</a>
           {state.status === 'ready' && state.stale ? ` · ${t('stale')}` : ''}
         </p>
       )}
@@ -3033,10 +3048,10 @@ export function MarketSection({
       title,
     })
   }, [directInstaller, english, isMutationBlocked])
-  const directState = useSyncExternalStore(directInstaller?.subscribe ?? (() => () => {}), directInstaller?.getSnapshot ?? (() => null))
-  const updateState = useSyncExternalStore(pluginUpdater?.subscribe ?? (() => () => {}), pluginUpdater?.getSnapshot ?? (() => null))
-  const batchUninstallState = useSyncExternalStore(batchUninstaller?.subscribe ?? (() => () => {}), batchUninstaller?.getSnapshot ?? (() => null))
-  const skillInstallState = useSyncExternalStore(skillInstaller?.subscribe ?? (() => () => {}), skillInstaller?.getSnapshot ?? (() => null))
+  const directState = useSyncExternalStore(directInstaller?.subscribe ?? NOOP_SUBSCRIBE, directInstaller?.getSnapshot ?? NULL_SNAPSHOT)
+  const updateState = useSyncExternalStore(pluginUpdater?.subscribe ?? NOOP_SUBSCRIBE, pluginUpdater?.getSnapshot ?? NULL_SNAPSHOT)
+  const batchUninstallState = useSyncExternalStore(batchUninstaller?.subscribe ?? NOOP_SUBSCRIBE, batchUninstaller?.getSnapshot ?? NULL_SNAPSHOT)
+  const skillInstallState = useSyncExternalStore(skillInstaller?.subscribe ?? NOOP_SUBSCRIBE, skillInstaller?.getSnapshot ?? NULL_SNAPSHOT)
   const favoritesState = useSyncExternalStore(favorites?.subscribe ?? NOOP_SUBSCRIBE, favorites?.getSnapshot ?? NULL_SNAPSHOT)
   const [installedRevision, setInstalledRevision] = useState(0)
   const [installedPackages, setInstalledPackages] = useState<readonly MarketInstalledPackage[]>([])

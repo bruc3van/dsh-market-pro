@@ -124,6 +124,8 @@ export function apply(ctx: Context, config?: Config): void {
       + 'into the install command this market stages for review')
     return
   }
+  let disposed = false
+  ctx.effect(() => () => { disposed = true }, 'dsh-market-pro: dispose-guard')
   ctx.effect(async () => {
     // Two guards, because the two phases fail for unrelated reasons and the
     // difference is the whole diagnostic value of this file. Importing the
@@ -143,6 +145,7 @@ export function apply(ctx: Context, config?: Config): void {
         error instanceof Error ? error.message : String(error))
       return () => {}
     }
+    if (disposed) return () => {}
     try {
       return body.applyMarket(ctx, resolved)
     } catch (error) {

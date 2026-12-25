@@ -61,7 +61,7 @@ export function skillDirectory(directory: string, cwd?: string, home = homedir()
       directory = customSkillsRoot
     }
   }
-  const root = directory.match(/^(.*?[\\/](?:\.agents|\.dsh)[\\/]skills)(?:[\\/]|$)/)
+  const root = directory.match(/^(.*?[\\/](?:\.agents|\.dsh)[\\/]skills)(?:[\\/]|$)/i)
   directory = root?.[1] ?? directory
   const paths = win32.isAbsolute(directory) && !posix.isAbsolute(directory) ? win32 : posix
   const inside = (base: string): string | undefined => {

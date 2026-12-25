@@ -221,7 +221,11 @@ export function resolveCompleteCatalogLists(options: {
       const key = entry.item.fullName.toLowerCase()
       if (key === '') continue
       const repoRow = byName.get(key)
-      const hydratedEntry = repoRow?.npmWeeklyDownloads !== undefined && repoRow.npmWeeklyDownloadsMirror !== undefined
+      // Only attribute repository-wide npm download totals to a subscription
+      // entry when it is the sole subscription package for that repository.
+      const hydratedEntry = subRepoCount.get(key) === 1
+        && repoRow?.npmWeeklyDownloads !== undefined
+        && repoRow.npmWeeklyDownloadsMirror !== undefined
         ? {
           ...entry.item,
           npmWeeklyDownloads: repoRow.npmWeeklyDownloads,

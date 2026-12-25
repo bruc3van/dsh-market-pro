@@ -12,7 +12,7 @@ import {
   packageNameFromInstallSpec,
   parseGitHubInstallSpec,
 } from './installInfo.ts'
-import { allCatalogPlugins, ownedBy, ownedByTarget, shortName } from './ownedMatch.ts'
+import { allCatalogPlugins, ownedBy, ownedByTarget, shortName, uniqueCommandTargets } from './ownedMatch.ts'
 import { isMarketIcon, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN } from './shapes.ts'
 
 export interface OfficialFavoriteInput {
@@ -46,10 +46,12 @@ function trimToMax(value: string | undefined, max: number): string | undefined {
 function safeUrl(value: string | undefined): string | undefined {
   if (value === undefined) return undefined
   const trimmed = value.trim()
-  if (trimmed === '' || trimmed.length > 512) return undefined
+  if (trimmed === '' || trimmed.length > 512 || /[\u0000-\u001f\u007f-\u009f\s]/u.test(trimmed)) return undefined
   try {
     const parsed = new URL(trimmed)
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : undefined
+    return parsed.protocol === 'https:' && parsed.hostname !== '' && !parsed.username && !parsed.password
+      ? trimmed
+      : undefined
   } catch {
     return undefined
   }
@@ -85,12 +87,6 @@ function safeIcon(value: string | undefined): string | undefined {
   return isMarketIcon(trimmed) ? trimmed : undefined
 }
 
-function uniqueCommandTargets(item: MarketPlugin) {
-  if (item.installInfo?.mode !== 'command') return []
-  const targets = item.installInfo.targets
-  return targets.filter((entry, index) => targets.findIndex(other => other.install === entry.install) === index)
-}
-
 function encodeDirectoryForId(dir: string): string {
   return dir.split('/').map(segment => encodeURIComponent(segment)).join('/')
 }
@@ -106,7 +102,7 @@ function installedSpecOf(
     if (repository === undefined) return undefined
     return safeInstallSpec(
       directory !== undefined
-        ? `https://github.com/${repository}#path:${directory}`
+        ? `https://github.com/${repository}#path:${encodeDirectoryForId(directory)}`
         : `https://github.com/${repository}`,
     )
   }
@@ -469,7 +465,12 @@ export function mergeFavorites(
       if (sameIdentityTarget(out[i]!, item)) matchedIndices.push(i)
     }
     if (matchedIndices.length === 0) {
-      out.push(item)
+      const normalizedId = canonicalFavoriteId({
+        packageName: item.packageName,
+        repository: item.repository,
+        repositoryDirectory: item.repositoryDirectory,
+      }) ?? item.id
+      out.push(normalizedId === item.id ? item : { ...item, id: normalizedId })
       continue
     }
     let combined = out[matchedIndices[0]!]!
@@ -506,7 +507,17 @@ function catalogScore(item: MarketPlugin): number {
   return (item.packageName ? 4 : 0) + (item.icon ? 2 : 0) + (item.installInfo?.mode === 'command' ? 1 : 0)
 }
 
+const EMPTY_CATALOG_LOOKUP: CatalogLookupIndex = {
+  byPackage: new Map(),
+  byRepoPath: new Map(),
+  byRepo: new Map(),
+}
+const catalogLookupCache = new WeakMap<MarketCatalog, CatalogLookupIndex>()
+
 export function buildCatalogLookupForFavorites(catalog: MarketCatalog | null): CatalogLookupIndex {
+  if (catalog === null) return EMPTY_CATALOG_LOOKUP
+  const cached = catalogLookupCache.get(catalog)
+  if (cached !== undefined) return cached
   const byPackage = new Map<string, MarketPlugin>()
   const byRepoPath = new Map<string, MarketPlugin>()
   const byRepo = new Map<string, MarketPlugin>()
@@ -534,7 +545,9 @@ export function buildCatalogLookupForFavorites(catalog: MarketCatalog | null): C
       put(byRepo, item.fullName.toLowerCase(), item)
     }
   }
-  return { byPackage, byRepoPath, byRepo }
+  const built: CatalogLookupIndex = { byPackage, byRepoPath, byRepo }
+  catalogLookupCache.set(catalog, built)
+  return built
 }
 
 export function findCatalogItemForFavorite(

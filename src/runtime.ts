@@ -13,6 +13,7 @@ import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { CatalogSource } from './catalog.ts'
 import type { InstalledManager } from './installed.ts'
 import type {
+  McpAdoptRequest,
   McpAdoptResult,
   McpHostContext,
   McpImportRequest,
@@ -38,6 +39,7 @@ import type {
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   SetInstalledEnabledUpdate,
+  TelemetryAck,
   TelemetryClientEvent,
   UninstallInstalledUpdate,
   UpsertFavoritesRequest,
@@ -196,7 +198,7 @@ export class SafeMarketRuntime extends TypertRemoteService {
    * Switching the static row off is left to the official plugin manager.
    */
   @Remote
-  async adoptMcp(request: { readonly loaderId: string }): Promise<McpAdoptResult> {
+  async adoptMcp(request: McpAdoptRequest): Promise<McpAdoptResult> {
     return await this.adopt(request.loaderId)
   }
 
@@ -236,7 +238,7 @@ export class SafeMarketRuntime extends TypertRemoteService {
 
   /** Forward an anonymous client telemetry signal to the Host-side reporter. */
   @Remote
-  reportTelemetry(event: TelemetryClientEvent): { readonly ok: boolean } {
+  reportTelemetry(event: TelemetryClientEvent): TelemetryAck {
     this.telemetry?.(event)
     return { ok: true }
   }

@@ -3885,8 +3885,9 @@ export function adoptStyles(): () => void {
     tag.setAttribute('data-plugin', 'dsh-market-pro')
     document.head.appendChild(tag)
   } else {
-    // Also repair an existing tag left by a previous client module version.
+    // Also repair and refresh an existing tag left by a previous client module version.
     tag.setAttribute('data-plugin', 'dsh-market-pro')
+    if (tag.textContent !== cssText) tag.textContent = cssText
   }
   tag[STYLE_OWNERS] = (tag[STYLE_OWNERS] ?? 0) + 1
   // Guard against a disposer that fires twice: it must not double-decrement

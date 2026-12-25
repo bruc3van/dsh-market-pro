@@ -213,6 +213,12 @@ export function createConnectorAccountsController(
   }
 
   const processFrame = (accounts: readonly ConnectorAccountEntry[]): void => {
+    const presentKeys = new Set(accounts.map(account => account.key))
+    for (const [key, tracked] of followedOps) {
+      if (!presentKeys.has(key) && tracked.seenActive) {
+        followedOps.delete(key)
+      }
+    }
     for (const account of accounts) {
       const tracked = followedOps.get(account.key)
       if (tracked === undefined) continue
@@ -324,7 +330,11 @@ export function createConnectorAccountsController(
           options.onError?.(account.key, msg)
           return msg
         }
-        openUrl(url)
+        if (!openUrl(url)) {
+          const msg = 'authorization popup was blocked'
+          options.onError?.(account.key, msg)
+          return msg
+        }
         return ''
       }
 

@@ -42,8 +42,9 @@ export function deriveSubscription(
   const names = new Set<string>()
   const entries = index.plugins.map(plugin => {
     const packageName = typeof plugin.name === 'string' ? plugin.name : ''
-    if (!PACKAGE_NAME_PATTERN.test(packageName) || names.has(packageName)) throw new Error('Invalid or duplicate subscription plugin identity')
-    names.add(packageName)
+    const packageKey = packageName.toLowerCase()
+    if (!PACKAGE_NAME_PATTERN.test(packageName) || names.has(packageKey)) throw new Error('Invalid or duplicate subscription plugin identity')
+    names.add(packageKey)
     const rawVersions = Array.isArray(plugin.versions) ? plugin.versions : []
     const candidates: {
       readonly version: string
@@ -58,8 +59,10 @@ export function deriveSubscription(
       let install = ''
       if (source?.type === 'npm' && typeof version?.version === 'string' && isSafeVersion(version.version))
         install = `${packageName}@${version.version}`
-      if (source?.type === 'git' && typeof source.url === 'string' && typeof source.commit === 'string' && /^[a-f0-9]{40}$/i.test(source.commit))
-        install = `${source.url.replace(/\.git$/, '')}#${source.commit}${source.path ? `&path:${String(source.path)}` : ''}`
+      if (source?.type === 'git' && typeof source.url === 'string' && typeof source.commit === 'string' && /^[a-f0-9]{40}$/i.test(source.commit)) {
+        const subPath = typeof source.path === 'string' && source.path.trim() !== '' ? `&path:${source.path.trim()}` : ''
+        install = `${source.url.replace(/\.git$/, '')}#${source.commit}${subPath}`
+      }
       if (!install || !isInstallSpec(install)) {
         if (i === 0) throw new Error(`Invalid subscription install source for ${packageName}`)
         continue
@@ -81,6 +84,7 @@ export function deriveSubscription(
     const repoMatch = typeof repoUrl === 'string' ? repoUrl.match(/^https:\/\/(github\.com|gitee\.com)\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)(?:[\/#?]|$)/) : null
     const fullName = repoMatch?.[2]?.replace(/\.git$/, '') ?? ''
     if (fullName && !REPOSITORY_SLUG_PATTERN.test(fullName)) throw new Error(`Invalid subscription repository for ${packageName}`)
+    const npmUrlName = packageName.toLowerCase()
     const known = repoMatch?.[1] === 'github.com' ? repositories.get(fullName.toLowerCase()) : undefined
     const category = typeof plugin.metadata?.category === 'string' ? plugin.metadata.category : 'utilities'
     const categoryTitle = index.metadata?.categories?.[category]?.title
@@ -88,11 +92,12 @@ export function deriveSubscription(
     const titleEn = label(plugin.title, 'en') || titleZh
     const description = label(plugin.description, 'zh') || label(plugin.description, 'en')
     const keywords = Array.isArray(plugin.metadata?.keywords) ? plugin.metadata.keywords.filter((word): word is string => typeof word === 'string').slice(0, 100).map(word => label(word, 'zh')) : []
-    for (const tag of Array.isArray(plugin.metadata?.labels) ? plugin.metadata.labels : []) {
+    for (const tag of Array.isArray(plugin.metadata?.labels) ? plugin.metadata.labels.slice(0, 50) : []) {
       if (typeof tag !== 'string') continue
       const title = index.metadata?.labels?.[tag]?.title
       keywords.push(label(title, 'zh'), label(title, 'en'))
     }
+    const cleanKeywords = keywords.filter(Boolean).slice(0, 160)
     const stars = plugin.metadata?.sortKeys?.stars
     const updated = plugin.metadata?.sortKeys?.repositoryUpdated
     const rawDownloads = plugin.metadata?.sortKeys?.npm_weekly_downloads
@@ -111,15 +116,15 @@ export function deriveSubscription(
       ...(known?.addedAt !== undefined ? { addedAt: known.addedAt } : {}),
       ...(npmWeeklyDownloads !== undefined ? { npmWeeklyDownloads } : {}),
       packageName, titleZh, titleEn, descriptionEn: label(plugin.description, 'en') || description,
-      keywords: keywords.filter(Boolean),
+      keywords: cleanKeywords,
       fullName, owner: fullName.split('/')[0] || label(plugin.author, 'zh') || 'npm',
-      name: packageName, url: repoMatch ? `https://${repoMatch[1]}/${fullName}` : `https://www.npmjs.com/package/${packageName}`,
+      name: packageName, url: repoMatch ? `https://${repoMatch[1]}/${fullName}` : `https://www.npmjs.com/package/${npmUrlName}`,
       description, stars: typeof stars === 'number' && Number.isFinite(stars) && stars >= 0 ? Math.floor(stars) : known?.stars ?? 0,
       language: known?.language ?? '', license: known?.license ?? '',
       pushedAt: typeof updated === 'number' && Number.isFinite(updated) && updated > 0 && updated < 8.64e12 ? new Date(updated * 1000).toISOString() : known?.pushedAt ?? '',
       defaultBranch: known?.defaultBranch ?? 'main',
       category, categoryZh: label(categoryTitle, 'zh') || category, categoryEn: label(categoryTitle, 'en') || category,
-      installInfo: { mode: 'command', targets: [target], tasks: keywords.filter(Boolean).slice(0, 30),
+      installInfo: { mode: 'command', targets: [target], tasks: cleanKeywords.slice(0, 30),
         requirements: chosen.enginesDsh !== undefined ? [`DSH ${chosen.enginesDsh}`] : [], note: '', manual: '' },
     }
     return { item, reason: '' }

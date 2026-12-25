@@ -70,11 +70,11 @@ export function BackToTop({ root, page, label, unifiedScroll = false }: {
     const scrollTarget: HTMLElement = hostBody ?? element
     const capture = hostBody === null
     scrollTarget.addEventListener('scroll', update, capture)
-    const resize = new ResizeObserver(update)
-    resize.observe(element)
+    const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null
+    resize?.observe(element)
     const scroller = hostBody ?? resolveBackToTopScroller(element)
-    if (scroller && scroller !== element) resize.observe(scroller)
-    return () => { scrollTarget.removeEventListener('scroll', update, capture); resize.disconnect() }
+    if (scroller && scroller !== element) resize?.observe(scroller)
+    return () => { scrollTarget.removeEventListener('scroll', update, capture); resize?.disconnect() }
   }, [root, page, unifiedScroll])
   if (!visible) return null
   return <Tooltip label={label} side="top" portal><button type="button" className="dsh_market_backToTop" aria-label={label}
@@ -83,7 +83,8 @@ export function BackToTop({ root, page, label, unifiedScroll = false }: {
       const scroller = resolveBackToTopScroller(element)
       if (!element || !scroller) return
       element.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true })
-      scroller.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+      const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+      scroller.scrollTo({ top: 0, behavior: reducedMotion ? 'instant' : 'smooth' })
     }}>
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M5 4h14M12 20V8M6 14l6-6 6 6" />

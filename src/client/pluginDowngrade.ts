@@ -347,7 +347,14 @@ export function createPluginDowngrader(
 
         set({ step: 'installing' })
         const requestId = createInstallRequestId() as PluginInstallRequestId
-        const pending = { requestId, packageName, from, to: choice.version, wasEnabled, removedFirst }
+        const pending: PendingInstall = {
+          requestId,
+          packageName,
+          from,
+          to: choice.version,
+          wasEnabled,
+          removedFirst,
+        }
         let result: ChangeResult
         try {
           const reply = await api.installBundle(`${packageName}@${choice.version}`, {
@@ -382,6 +389,12 @@ export function createPluginDowngrader(
       activeLookup = undefined
       generation += 1
       set({ ...IDLE_DOWNGRADE_STATE, revision: state.revision })
+    },
+    dispose() {
+      activeLookup?.abort()
+      activeLookup = undefined
+      generation += 1
+      listeners.clear()
     },
   }
 }

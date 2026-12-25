@@ -62,7 +62,7 @@ export function PluginReleaseNotes({ plugin, version, read, t }: {
         <>
           {notes.text !== '' && <p className="dsh_market_releaseNotes" tabIndex={0}>{notes.text}</p>}
           {notes.text === '' && <p>{t('update.notesEmpty')}</p>}
-          <a className="dsh_market_inlineLink" href={notes.url} target="_blank" rel="noreferrer">{t('batchUpdate.notesSource')}</a>
+          <a className="dsh_market_inlineLink" href={notes.url} target="_blank" rel="noopener noreferrer">{t('batchUpdate.notesSource')}</a>
         </>
       )}
     </details>
@@ -97,10 +97,18 @@ export function PluginReleaseNotesTooltip({ plugin, version, read, t, anchor }: 
     <Tooltip label={label} side="top" portal delayMs={delay} maxWidth={360} disabled={anchor.props.disabled ?? false}>
       {cloneElement(anchor, {
         onPointerEnter: event => {
-          if (event.pointerType === 'mouse') timer.current = setTimeout(() => { void load() }, delay)
+          anchor.props.onPointerEnter?.(event)
+          if (event.pointerType === 'mouse') {
+            clearTimeout(timer.current)
+            timer.current = setTimeout(() => { void load() }, delay)
+          }
         },
-        onPointerLeave: () => clearTimeout(timer.current),
-        onFocus: () => {
+        onPointerLeave: event => {
+          anchor.props.onPointerLeave?.(event)
+          clearTimeout(timer.current)
+        },
+        onFocus: event => {
+          anchor.props.onFocus?.(event)
           clearTimeout(timer.current)
           void load()
         },

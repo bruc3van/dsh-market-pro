@@ -324,13 +324,16 @@ function drawIllustratedCardBackdrop(
   ctx.moveTo(geometry.cardX, headerBottom - 21)
   ctx.bezierCurveTo(geometry.cardX + 180, headerBottom - 50, artX - 16, headerBottom + 25, cardRight, headerBottom - 47)
   ctx.stroke()
-  if (artwork !== undefined) {
+  if (artwork !== undefined && artwork.naturalWidth > 0 && artwork.naturalHeight > 0) {
     const scale = Math.min(artWidth / artwork.naturalWidth, 198 / artwork.naturalHeight)
     const width = artwork.naturalWidth * scale
     const height = artwork.naturalHeight * scale
     ctx.drawImage(artwork, artX + (artWidth - width) / 2, headerBottom - height, width, height)
   }
 }
+
+const MAX_CANVAS_AREA_PX = 16_000_000
+const MAX_CANVAS_HEIGHT_PX = 12_000
 
 export function drawCardShellAndBackdrop(
   canvas: HTMLCanvasElement,
@@ -345,10 +348,13 @@ export function drawCardShellAndBackdrop(
   const illustrated = portrait || chibi
   const logicalWidth = STAGE_WIDTH
   const logicalHeight = Math.ceil(layout.totalHeight)
+  const areaScale = Math.sqrt(MAX_CANVAS_AREA_PX / Math.max(1, logicalWidth * logicalHeight))
+  const heightScale = MAX_CANVAS_HEIGHT_PX / Math.max(1, logicalHeight)
+  const effectiveScale = Math.min(EXPORT_SCALE, areaScale, heightScale)
 
-  canvas.width = logicalWidth * EXPORT_SCALE
-  canvas.height = logicalHeight * EXPORT_SCALE
-  ctx.setTransform(EXPORT_SCALE, 0, 0, EXPORT_SCALE, 0, 0)
+  canvas.width = Math.max(1, Math.round(logicalWidth * effectiveScale))
+  canvas.height = Math.max(1, Math.round(logicalHeight * effectiveScale))
+  ctx.setTransform(effectiveScale, 0, 0, effectiveScale, 0, 0)
 
   // 1. Studio mat
   ctx.fillStyle = palette.mat

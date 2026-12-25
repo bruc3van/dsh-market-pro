@@ -295,6 +295,27 @@ export function starCount(stars: number): string {
   return formatCompactCount(stars)
 }
 
+interface PreparedRowSearch {
+  readonly zh: string
+  readonly en: string
+}
+
+const rowSearchCache = new WeakMap<MarketPlugin, PreparedRowSearch>()
+
+function haystackOf(item: MarketPlugin, english: boolean): string {
+  let cached = rowSearchCache.get(item)
+  if (cached === undefined) {
+    const base = `${item.fullName} ${item.name} ${item.packageName ?? ''} ${item.titleZh ?? ''} ${item.titleEn ?? ''} ${item.keywords?.join(' ') ?? ''} ${item.installInfo?.targets.map(t => t.install).join(' ') ?? ''} ${item.installInfo?.tasks.join(' ') ?? ''} ${item.description} ${item.descriptionEn ?? ''}`.toLocaleLowerCase()
+    const lang = item.language.toLocaleLowerCase()
+    cached = {
+      zh: `${base} ${item.categoryZh.toLocaleLowerCase()} ${lang}`,
+      en: `${base} ${item.categoryEn.toLocaleLowerCase()} ${lang}`,
+    }
+    rowSearchCache.set(item, cached)
+  }
+  return english ? cached.en : cached.zh
+}
+
 /** Whether one row survives the current query and category filter (single or multi-select). */
 export function matches(item: MarketPlugin, query: string, category: string | readonly string[], english: boolean): boolean {
   if (typeof category === 'string') {
@@ -303,8 +324,7 @@ export function matches(item: MarketPlugin, query: string, category: string | re
     return false
   }
   if (query === '') return true
-  const haystack = `${item.fullName} ${item.name} ${item.packageName ?? ''} ${item.titleZh ?? ''} ${item.titleEn ?? ''} ${item.keywords?.join(' ') ?? ''} ${item.installInfo?.targets.map(t => t.install).join(" ") ?? ""} ${item.installInfo?.tasks.join(" ") ?? ""} ${item.description} ${item.descriptionEn ?? ''} ${english ? item.categoryEn : item.categoryZh} ${item.language}`
-    .toLocaleLowerCase()
+  const haystack = haystackOf(item, english)
   return query.split(/\s+/).every(word => haystack.includes(word))
 }
 

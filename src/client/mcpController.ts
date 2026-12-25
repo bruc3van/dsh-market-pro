@@ -388,20 +388,39 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
     set({ adopted: value === undefined ? rest : { ...rest, [name]: value } })
   }
 
+  let credSeq = 0
+  let mutateChain: Promise<unknown> = Promise.resolve()
+
   const loadCredentials = async (): Promise<void> => {
+    const seq = ++credSeq
     const remote = hosts.credentials()
     const refs = [...new Set(Object.values(serversOf(state.settings?.value)).flatMap(entryRefs))]
-    if (remote === undefined || refs.length === 0) return
-    const described: Record<string, McpCredentialInfo> = {}
+    if (remote === undefined) return
+    if (refs.length === 0) {
+      if (seq === credSeq && Object.keys(state.credentials).length > 0) set({ credentials: {} })
+      return
+    }
+    const next: Record<string, McpCredentialInfo> = {}
     for (let start = 0; start < refs.length; start += CREDENTIAL_BATCH) {
+      const batch = refs.slice(start, start + CREDENTIAL_BATCH)
       try {
-        const reply = await remote.describe(refs.slice(start, start + CREDENTIAL_BATCH))
-        if (reply.ok) Object.assign(described, reply.value)
+        const reply = await remote.describe(batch)
+        if (seq !== credSeq) return
+        if (reply.ok) {
+          Object.assign(next, reply.value)
+        } else {
+          for (const ref of batch) {
+            if (Object.hasOwn(state.credentials, ref)) next[ref] = state.credentials[ref]!
+          }
+        }
       } catch {
-        // A credential read is decoration on the card; the server list stands without it.
+        if (seq !== credSeq) return
+        for (const ref of batch) {
+          if (Object.hasOwn(state.credentials, ref)) next[ref] = state.credentials[ref]!
+        }
       }
     }
-    set({ credentials: { ...state.credentials, ...described } })
+    if (seq === credSeq) set({ credentials: next })
   }
 
   const loadSettings = async (): Promise<void> => {
@@ -579,21 +598,27 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
     ensureWatch()
   }
 
-  const mutate = async (ops: McpSettingsOp[], view = state.settings): Promise<McpSaveOutcome> => {
-    const remote = hosts.settings()
-    if (remote === undefined || view === null) return { ok: false, message: 'settings-unavailable', conflict: false }
-    // A write supersedes any read in flight or scheduled: its reply is newer.
-    clearTimeout(settingsTimer)
-    const seq = ++settingsSeq
-    const reply = await remote.mutate(view.ns, ops, view.revision)
-    if (!reply.ok) {
-      const conflict = /conflict/i.test(reply.error.code)
-      if (conflict) await loadSettings()
-      return { ok: false, message: failure(reply), conflict }
+  const mutate = async (ops: McpSettingsOp[], explicitView?: McpSnapshot['settings']): Promise<McpSaveOutcome> => {
+    const run = async (): Promise<McpSaveOutcome> => {
+      const remote = hosts.settings()
+      const view = explicitView !== undefined ? explicitView : state.settings
+      if (remote === undefined || view === null) return { ok: false, message: 'settings-unavailable', conflict: false }
+      // A write supersedes any read in flight or scheduled: its reply is newer.
+      clearTimeout(settingsTimer)
+      const seq = ++settingsSeq
+      const reply = await remote.mutate(view.ns, ops, view.revision)
+      if (!reply.ok) {
+        const conflict = /conflict/i.test(reply.error.code)
+        if (conflict) await loadSettings()
+        return { ok: false, message: failure(reply), conflict }
+      }
+      if (seq === settingsSeq) set({ settings: reply.value })
+      void loadCredentials()
+      return { ok: true }
     }
-    if (seq === settingsSeq) set({ settings: reply.value })
-    void loadCredentials()
-    return { ok: true }
+    const chained = mutateChain.then(run, run)
+    mutateChain = chained.catch(() => undefined)
+    return await chained
   }
 
   /** Run one row verb with its busy flag and error seat. */

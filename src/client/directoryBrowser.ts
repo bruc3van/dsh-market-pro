@@ -223,7 +223,7 @@ export function createDirectoryBrowser(navigation: DirectoryPickerNavigation): D
       if (activeSession !== sessionSeq || !state.open) return false
       emit({ ...state, creating: false, createError: '' })
       await browse(createdPath)
-      return true
+      return activeSession === sessionSeq && state.open
     } catch (error) {
       if (activeSession !== sessionSeq || !state.open) return false
       emit({

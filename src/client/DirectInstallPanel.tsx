@@ -300,7 +300,7 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
         : allAlreadyInstalled ? <MarketButton size="md" intent="primary" onClick={dismiss}>{t('direct.close')}</MarketButton>
         : (available || (showResult && state.phase === 'failed')) ? <>
           {visibleItem && (allRemainingIncompatible || isIncompatFailure) && (
-            <a className="dsh_market_link" href={visibleItem.url} target="_blank" rel="noreferrer">
+            <a className="dsh_market_link" href={visibleItem.url} target="_blank" rel="noopener noreferrer">
               {t(visibleItem.fullName ? 'repo' : 'package.page')}
             </a>
           )}
@@ -356,7 +356,7 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
           )}
         </>
         : <>
-          {visibleItem && <a className="dsh_market_link" href={visibleItem.url} target="_blank" rel="noreferrer">{t(visibleItem.fullName ? 'repo' : 'package.page')}</a>}
+          {visibleItem && <a className="dsh_market_link" href={visibleItem.url} target="_blank" rel="noopener noreferrer">{t(visibleItem.fullName ? 'repo' : 'package.page')}</a>}
           <MarketButton size="md" intent="secondary" onClick={dismiss}>{t('direct.close')}</MarketButton>
           {visibleItem && onAgentInstall && <MarketButton size="md" intent="primary" disabled={reviewBusy}
             onClick={() => { if (canDismiss) onAgentInstall() }}>{reviewBusy ? t('installing') : t('direct.agentInstall')}</MarketButton>}

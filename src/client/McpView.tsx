@@ -952,7 +952,7 @@ function FeaturedMcpCard({ t, item, match, liveStatus, writable, onAdd, onViewCo
       </div>
       <MarketDescription text={description} />
       <div className="dsh_market_foot dsh_market_mcpFeaturedFooter">
-        <a className="dsh_market_link" href={item.homepage} target="_blank" rel="noreferrer">
+        <a className="dsh_market_link" href={item.homepage} target="_blank" rel="noopener noreferrer">
           {t('mcp.featured.homepage')}
         </a>
         <div className="dsh_market_mcpFeaturedFooterRight">
@@ -1037,15 +1037,40 @@ function FeaturedMcpModal({ t, item, snapshot, controller, toolsOf, notification
   const preview = item.transport === 'stdio' ? commandLine(previewDraft!.command, previewDraft!.args) : featuredTargetPreview(item)
   const canSubmit = !inProgress
 
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(copyTimer.current), [])
+
   const copyPreview = async () => {
     try {
-      await navigator.clipboard.writeText(preview)
+      if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+        await navigator.clipboard.writeText(preview)
+      } else if (typeof document !== 'undefined') {
+        const textarea = document.createElement('textarea')
+        textarea.value = preview
+        textarea.setAttribute('readonly', 'true')
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        const ok = document.execCommand('copy')
+        textarea.remove()
+        if (!ok) throw new Error('clipboard unavailable')
+      } else {
+        throw new Error('clipboard unavailable')
+      }
       if (!mounted.current) return
       setCopied(true)
       notifications?.push({ tone: 'success', title: t('toast.copiedTitle'), detail: item.title, dedupeKey: 'clipboard' })
-      setTimeout(() => { if (mounted.current) setCopied(false) }, 1_800)
-    } catch {
-      // Clipboard API may be unavailable in restricted contexts.
+      clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => { if (mounted.current) setCopied(false) }, 1_800)
+    } catch (error) {
+      if (!mounted.current) return
+      notifications?.push({
+        tone: 'error',
+        title: t('toast.copyFailedTitle'),
+        detail: error instanceof Error ? error.message : String(error),
+        dedupeKey: 'clipboard',
+      })
     }
   }
 
@@ -1429,6 +1454,13 @@ function ProbeDialog({ t, name, row, probe, busy, writable, legacy, onRetry, onE
   const retryAllowed = row !== undefined && canProbe(row) && !running && busy === undefined && !legacy
   const editable = writable && row !== undefined && isConfigured(row)
   const modalTitle = t('mcp.probe.modalTitle', { name })
+  const handleClose = () => {
+    if (running) {
+      notifyBlockedClose()
+      return
+    }
+    onClose()
+  }
 
   return (
     <Modal
@@ -1436,13 +1468,7 @@ function ProbeDialog({ t, name, row, probe, busy, writable, legacy, onRetry, onE
       headless
       title={modalTitle}
       className="dsh_market_modal"
-      onClose={() => {
-        if (running) {
-          notifyBlockedClose()
-          return
-        }
-        onClose()
-      }}
+      onClose={handleClose}
     >
       <div className="dsh_market_directPanel dsh_market_mcpEditor">
         <div className="dsh_market_directHead">
@@ -1450,7 +1476,7 @@ function ProbeDialog({ t, name, row, probe, busy, writable, legacy, onRetry, onE
             <h3>{modalTitle}</h3>
             {subtitleParts.length > 0 && <small>{subtitleParts.join(' · ')}</small>}
           </div>
-          <button type="button" className="dsh_market_directClose" aria-label={t('mcp.featured.close')} onClick={onClose}>
+          <button type="button" className="dsh_market_directClose" disabled={running} aria-label={t('mcp.featured.close')} onClick={handleClose}>
             <IconCloseOutlineRegular size={16} />
           </button>
         </div>
@@ -1543,7 +1569,7 @@ function ProbeDialog({ t, name, row, probe, busy, writable, legacy, onRetry, onE
             <MarketButton size="md" intent="secondary" disabled={!retryAllowed} onClick={onRetry}>
               {running ? t('mcp.probing') : t('mcp.probe.retry')}
             </MarketButton>
-            <MarketButton size="md" intent="primary" onClick={onClose}>
+            <MarketButton size="md" intent="primary" disabled={running} onClick={handleClose}>
               {t('mcp.featured.close')}
             </MarketButton>
           </div>
@@ -2304,7 +2330,11 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, notif
   const plaintext = draftPlaintext(draft).filter(where => !(where === 'url' && draft.authorization !== undefined))
   const previous = row === null ? undefined : serversOf(snapshot.settings?.user)[row.name]
   const requiresCredentials = newDraftPlaintext(draft, previous, row !== null && draft.name.trim() !== row.name).length > 0
-  const refsTaken = new Set([...draft.pending.map(secret => secret.ref), ...Object.keys(snapshot.credentials)])
+  const refsTaken = new Set([
+    ...draft.pending.map(secret => secret.ref),
+    ...Object.keys(snapshot.credentials),
+    ...snapshot.rows.flatMap(existingRow => existingRow.refs),
+  ])
   const trusted = trustedLine === line
   const needsTrust = commandChanged && draft.command.trim() !== ''
   // An empty command is not gated here: the click runs validation, which

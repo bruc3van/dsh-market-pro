@@ -194,7 +194,7 @@ export function MarketDetailActions({ subject, useScope, t, stageReview, close, 
       }
     } catch (error) {
       if (!mountedRef.current || activeNameRef.current !== targetName) return
-      notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: String(error), dedupeKey: 'detail:' + name })
+      notifications?.push({ tone: 'error', title: t('toast.actionFailedTitle'), detail: error instanceof Error ? error.message : String(error), dedupeKey: 'detail:' + name })
     } finally {
       if (mountedRef.current && activeNameRef.current === targetName) setBusy(false)
     }

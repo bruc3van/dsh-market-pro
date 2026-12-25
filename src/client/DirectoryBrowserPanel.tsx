@@ -173,15 +173,15 @@ export function DirectoryBrowserPanel({ controller, ownerId, notifications, t }:
                 type="text"
                 spellCheck={false}
                 value={folderName}
-                disabled={state.creating}
+                disabled={busy}
                 aria-label={t('workspace.browser.folderName')}
                 placeholder={t('workspace.browser.folderName')}
                 onChange={event => { controller.clearCreateError(); setFolderName(event.target.value) }}
               />
-              <MarketButton type="submit" intent="primary" disabled={state.creating || folderName.trim() === ''}>
+              <MarketButton type="submit" intent="primary" disabled={busy || folderName.trim() === ''}>
                 {state.creating ? t('workspace.browser.creating') : t('workspace.browser.create')}
               </MarketButton>
-              <MarketButton intent="secondary" disabled={state.creating} onClick={closeCreateForm}>
+              <MarketButton intent="secondary" disabled={busy} onClick={closeCreateForm}>
                 {t('installed.cancel')}
               </MarketButton>
             </form>

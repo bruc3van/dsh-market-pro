@@ -55,6 +55,7 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
     setSelected(null)
     setQuery('')
     setSelectedOnly(false)
+    setIcons(new Map())
   }, [open])
 
   useEffect(() => {
@@ -104,12 +105,20 @@ export function SharePluginsPanel({ open, packages, catalog, catalogLoading, eng
   }), [icons, singlePackageName])
 
   const resolveExportAssets = useCallback(async (): Promise<Omit<ShareCardAssets, 'artwork'>> => {
-    const loaded = await (iconLoadRef.current ?? loadSafePluginIcons(selectedPlugins))
+    const pending = iconLoadRef.current ?? loadSafePluginIcons(selectedPlugins)
+    let timeoutId: ReturnType<typeof setTimeout> | undefined
+    const loaded = await Promise.race([
+      pending,
+      new Promise<ReadonlyMap<string, HTMLImageElement>>((resolve) => {
+        timeoutId = setTimeout(() => resolve(icons), 3_500)
+      }),
+    ])
+    if (timeoutId !== undefined) clearTimeout(timeoutId)
     return {
       icons: loaded,
       ...(singlePackageName !== undefined ? { singleIcon: loaded.get(singlePackageName) } : {}),
     }
-  }, [selectedPlugins, singlePackageName])
+  }, [selectedPlugins, singlePackageName, icons])
 
   const visiblePlugins = useMemo(
     () => filterShareablePlugins(shareable, query, selectedOnly, selectedSet),
