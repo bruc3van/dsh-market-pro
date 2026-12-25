@@ -138,12 +138,11 @@ export async function fetchFollowing(
 }
 
 /**
- * Parse a JSON body that may arrive still compressed. Decompresses
- * asynchronously to avoid blocking the Node.js event loop on multi-megabyte
- * catalog payloads, while preserving gzip magic-number detection when the host
- * fetch wrapper strips or alters `content-encoding`.
+ * Read and decompress a response body into raw UTF-8 bytes without blocking
+ * the Node.js event loop, while preserving gzip magic-number detection when
+ * the host fetch wrapper strips or alters `content-encoding`.
  */
-export async function readJson(response: Response, maxBytes = MAX_CATALOG_BYTES, signal?: AbortSignal): Promise<unknown> {
+export async function readBytes(response: Response, maxBytes = MAX_CATALOG_BYTES, signal?: AbortSignal): Promise<Buffer> {
   const tooLarge = maxBytes === MAX_CATALOG_BYTES
     ? 'catalog exceeds the 64 MiB size limit'
     : `response exceeds the ${String(maxBytes)} byte size limit`
@@ -200,39 +199,47 @@ export async function readJson(response: Response, maxBytes = MAX_CATALOG_BYTES,
     if (idleTimer !== undefined) clearTimeout(idleTimer)
     reader.releaseLock()
   }
-  let bytes: Uint8Array = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, length)
+  let bytes: Buffer = chunks.length === 1
+    ? Buffer.from(chunks[0]!.buffer, chunks[0]!.byteOffset, chunks[0]!.byteLength)
+    : Buffer.concat(chunks, length)
   const encoding = (response.headers.get('content-encoding') ?? '').trim().toLowerCase()
   const isGzipMagic = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
   const decodeOptions = { maxOutputLength: maxBytes }
   if (isGzipMagic) {
     try {
-      bytes = await gunzipAsync(bytes, decodeOptions)
+      bytes = Buffer.from(await gunzipAsync(bytes, decodeOptions))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw new Error(tooLarge)
       throw error
     }
   } else if (encoding === 'br' || encoding === 'deflate') {
-    // Only skip declared decompression when the bytes already parse as plain JSON
-    // (some host fetch wrappers transparently decode while keeping the header).
     let start = 0
     while (start < bytes.length && (bytes[start] === 0x20 || bytes[start] === 0x09 || bytes[start] === 0x0a || bytes[start] === 0x0d)) start += 1
     const looksPlain = bytes[start] === 0x7b || bytes[start] === 0x5b || (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)
     if (looksPlain) {
       try {
-        return JSON.parse(new TextDecoder().decode(bytes))
+        JSON.parse(new TextDecoder().decode(bytes))
+        return bytes
       } catch {
         // First byte matched `{`/`[` by chance inside compressed stream; decode below.
       }
     }
     try {
-      bytes = encoding === 'br'
-        ? await brotliDecompressAsync(bytes, decodeOptions)
-        : await inflateAsync(bytes, decodeOptions)
+      bytes = Buffer.from(
+        encoding === 'br'
+          ? await brotliDecompressAsync(bytes, decodeOptions)
+          : await inflateAsync(bytes, decodeOptions),
+      )
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') throw new Error(tooLarge)
       throw error
     }
   }
+  return bytes
+}
+
+export async function readJson(response: Response, maxBytes = MAX_CATALOG_BYTES, signal?: AbortSignal): Promise<unknown> {
+  const bytes = await readBytes(response, maxBytes, signal)
   return JSON.parse(new TextDecoder().decode(bytes))
 }
 

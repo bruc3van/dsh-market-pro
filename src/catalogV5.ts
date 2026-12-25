@@ -4,7 +4,8 @@
  * `data/dsh-market-index.json` into the internal schema-4 shape so the
  * downstream hydration pipeline stays single-path.
  */
-import { fetchFollowing, MAX_CATALOG_BYTES, readJson } from './catalogTransport.ts'
+import { createHash } from 'node:crypto'
+import { fetchFollowing, MAX_CATALOG_BYTES, readBytes } from './catalogTransport.ts'
 
 export interface RawV5ChunkMeta {
   readonly id: string
@@ -33,13 +34,19 @@ export interface RawV5Manifest {
   readonly chunks: readonly RawV5ChunkMeta[]
 }
 
-const FEED_VERSION_PATTERN = /^0\.\d{8}\.(?:0|[1-9]\d{0,8})$/
+const FEED_VERSION_PATTERN = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})(?:-[0-9A-Za-z.-]{1,32})?$/
 const SAFE_FEED_PATH_PATTERN = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/
+const SHA256_PATTERN = /^[a-f0-9]{64}$/
 const V5_MANIFEST_SUFFIX = 'data/catalog-v5/manifest.json'
 const V5_FETCH_CONCURRENCY = 4
+export const MAX_V5_CHUNKS = 256
+export const MAX_V5_CHUNK_BYTES = 16 * 1024 * 1024
+export const MAX_V5_TOTAL_BYTES = MAX_CATALOG_BYTES
 
 export function isValidFeedVersion(value: unknown): value is string {
-  return typeof value === 'string' && FEED_VERSION_PATTERN.test(value.trim())
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  return FEED_VERSION_PATTERN.test(trimmed) && !trimmed.includes('..')
 }
 
 export function isSafeRelativeFeedPath(value: unknown): value is string {
@@ -60,7 +67,48 @@ export function isV5Manifest(body: unknown): body is RawV5Manifest {
     && Array.isArray(rec.license_table)
     && Array.isArray(rec.chunks)
     && rec.chunks.length > 0
+    && rec.chunks.length <= MAX_V5_CHUNKS
   )
+}
+
+export function validateV5ChunkDescriptors(manifest: RawV5Manifest): readonly RawV5ChunkMeta[] {
+  if (!Array.isArray(manifest.chunks) || manifest.chunks.length === 0) {
+    throw new Error('schema-5 manifest carried no chunks')
+  }
+  if (manifest.chunks.length > MAX_V5_CHUNKS) {
+    throw new Error(`schema-5 manifest exceeds the ${String(MAX_V5_CHUNKS)} chunk limit`)
+  }
+  const seenPaths = new Set<string>([manifest.subscription_path])
+  const seenIds = new Set<string>()
+  for (const meta of manifest.chunks) {
+    if (
+      meta === null
+      || typeof meta !== 'object'
+      || Array.isArray(meta)
+      || typeof meta.id !== 'string'
+      || meta.id.trim() === ''
+      || !isSafeRelativeFeedPath(meta.path)
+    ) {
+      throw new Error('schema-5 manifest contains an invalid chunk descriptor')
+    }
+    if (seenPaths.has(meta.path)) {
+      throw new Error(`schema-5 manifest contains duplicate or conflicting path: ${meta.path}`)
+    }
+    if (seenIds.has(meta.id)) {
+      throw new Error(`schema-5 manifest contains duplicate chunk id: ${meta.id}`)
+    }
+    seenPaths.add(meta.path)
+    seenIds.add(meta.id)
+  }
+  return manifest.chunks
+}
+
+export function verifyV5BytesSha256(bytes: Buffer, expected: unknown, label: string): void {
+  if (typeof expected !== 'string' || !SHA256_PATTERN.test(expected)) return
+  const actual = createHash('sha256').update(bytes).digest('hex')
+  if (actual !== expected) {
+    throw new Error(`schema-5 digest mismatch for ${label}: expected ${expected}, got ${actual}`)
+  }
 }
 
 /**
@@ -88,7 +136,6 @@ export function resolveV5PackageRoot(manifestUrl: string, feedVersion: unknown):
     throw new Error('schema-5 manifest URL must end with /data/catalog-v5/manifest.json')
   }
   parsed.pathname = parsed.pathname.slice(0, -V5_MANIFEST_SUFFIX.length)
-  parsed.search = ''
   parsed.hash = ''
   return parsed.href
 }
@@ -98,6 +145,7 @@ export function v4FallbackUrlOf(base: string): string | null {
     const parsed = new URL(base.trim())
     if (!parsed.pathname.endsWith(`/${V5_MANIFEST_SUFFIX}`)) return null
     parsed.pathname = `${parsed.pathname.slice(0, -V5_MANIFEST_SUFFIX.length)}data/market-catalog-v4.json`
+    parsed.hash = ''
     return parsed.href
   } catch {
     return null
@@ -165,7 +213,7 @@ export function decodeV5Entry(entry: Record<string, unknown>, manifest: RawV5Man
   }
   if (entry.b) out.b = entry.b
   if (mode !== 'none') out.is = mode
-  if (entry.pkg !== undefined) out.pkg = decodeV5Packages(entry.pkg, mode, repoFullName)
+  if (entry.pkg !== undefined) out.pkg = decodeV5Packages(entry.pkg, mode === 'none' ? '' : mode, repoFullName)
   if (entry.tz) out.tz = entry.tz
   if (entry.te) out.te = entry.te
   if (entry.de) out.de = entry.de
@@ -184,11 +232,9 @@ export function assembleV5AsV4Envelope(
   if (subscription === undefined || subscription === null || typeof subscription !== 'object') {
     throw new Error(`schema-5 subscription payload missing at ${manifest.subscription_path}`)
   }
+  const descriptors = validateV5ChunkDescriptors(manifest)
   const entries: Record<string, unknown>[] = []
-  for (const meta of manifest.chunks) {
-    if (meta === null || typeof meta !== 'object' || !isSafeRelativeFeedPath(meta.path)) {
-      throw new Error('schema-5 manifest contains an invalid chunk descriptor')
-    }
+  for (const meta of descriptors) {
     const rawChunk = chunksByPath.get(meta.path)
     if (rawChunk === null || typeof rawChunk !== 'object' || Array.isArray(rawChunk)) {
       throw new Error(`schema-5 chunk missing or malformed: ${meta.path}`)
@@ -231,14 +277,29 @@ export async function fetchV5Bundle(
   manifest: RawV5Manifest,
   abortSignal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const rootUrl = resolveV5PackageRoot(manifestUrl, manifest.feed_version)
-  const paths: string[] = [manifest.subscription_path]
-  for (const meta of manifest.chunks) {
-    if (meta === null || typeof meta !== 'object' || !isSafeRelativeFeedPath(meta.path)) {
-      throw new Error('schema-5 manifest contains an invalid chunk path')
-    }
-    paths.push(meta.path)
+  const rootParsed = new URL(resolveV5PackageRoot(manifestUrl, manifest.feed_version))
+  const inheritedSearch = rootParsed.search
+  rootParsed.search = ''
+  const rootBase = rootParsed.href
+
+  const descriptors = validateV5ChunkDescriptors(manifest)
+  interface AssetTask {
+    readonly relPath: string
+    readonly expectedSha256: unknown
+    readonly maxBytes: number
   }
+  const tasks: AssetTask[] = [
+    {
+      relPath: manifest.subscription_path,
+      expectedSha256: manifest.subscription_sha256,
+      maxBytes: MAX_V5_CHUNK_BYTES,
+    },
+    ...descriptors.map(meta => ({
+      relPath: meta.path,
+      expectedSha256: meta.sha256,
+      maxBytes: MAX_V5_CHUNK_BYTES,
+    })),
+  ]
 
   const bundleController = new AbortController()
   const signal = abortSignal === undefined
@@ -246,6 +307,7 @@ export async function fetchV5Bundle(
     : AbortSignal.any([bundleController.signal, abortSignal])
 
   const fetched = new Map<string, unknown>()
+  let totalBytes = 0
   let cursor = 0
   let firstError: unknown
 
@@ -254,17 +316,28 @@ export async function fetchV5Bundle(
       if (firstError !== undefined || signal.aborted) return
       const index = cursor
       cursor += 1
-      if (index >= paths.length) return
-      const relPath = paths[index]!
+      if (index >= tasks.length) return
+      const task = tasks[index]!
       try {
-        const targetUrl = new URL(relPath, rootUrl).href
-        const response = await fetchFollowing(targetUrl, '', signal)
+        const target = new URL(task.relPath, rootBase)
+        if (inheritedSearch !== '') target.search = inheritedSearch
+        const response = await fetchFollowing(target.href, '', signal)
         if (!response.ok) {
           void response.body?.cancel().catch(() => undefined)
-          throw new Error(`schema-5 asset HTTP ${String(response.status)} (${relPath})`)
+          throw new Error(`schema-5 asset HTTP ${String(response.status)} (${task.relPath})`)
         }
-        const json = await readJson(response, MAX_CATALOG_BYTES, signal)
-        fetched.set(relPath, json)
+        const remainingBudget = MAX_V5_TOTAL_BYTES - totalBytes
+        if (remainingBudget <= 0) {
+          void response.body?.cancel().catch(() => undefined)
+          throw new Error('schema-5 catalog exceeds total 64 MiB size limit')
+        }
+        const bytes = await readBytes(response, Math.min(task.maxBytes, remainingBudget), signal)
+        totalBytes += bytes.byteLength
+        if (totalBytes > MAX_V5_TOTAL_BYTES) {
+          throw new Error('schema-5 catalog exceeds total 64 MiB size limit')
+        }
+        verifyV5BytesSha256(bytes, task.expectedSha256, task.relPath)
+        fetched.set(task.relPath, JSON.parse(new TextDecoder().decode(bytes)) as unknown)
       } catch (error) {
         if (firstError === undefined) {
           firstError = error
@@ -275,7 +348,7 @@ export async function fetchV5Bundle(
     }
   }
 
-  const workerCount = Math.min(V5_FETCH_CONCURRENCY, paths.length)
+  const workerCount = Math.min(V5_FETCH_CONCURRENCY, tasks.length)
   await Promise.all(Array.from({ length: workerCount }, () => worker()))
   if (firstError !== undefined) throw firstError
   if (abortSignal?.aborted) throw abortSignal.reason ?? new Error('This operation was aborted')

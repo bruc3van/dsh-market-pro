@@ -91,6 +91,7 @@ export function selectionMetaUrlOf(base: string, feedVersion?: string): string |
     } else {
       return null
     }
+    parsed.hash = ''
     return feedVersion ? pinFeedPackageUrl(parsed.href, feedVersion) : parsed.href
   } catch {
     return null

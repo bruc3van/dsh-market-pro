@@ -7,6 +7,7 @@
  * target file finishes — skipping the remaining ~60% of the archive.
  */
 import { createGunzip } from 'node:zlib'
+import { MAX_CATALOG_BYTES, STREAM_IDLE_TIMEOUT_MS, STREAM_TOTAL_TIMEOUT_MS } from './catalogTransport.ts'
 
 const TAR_BLOCK = 512
 
@@ -55,6 +56,8 @@ function parsePaxPath(data: Buffer): string | undefined {
 
 export interface ExtractedTgzFiles {
   readonly primary: Buffer
+  readonly primaryPath?: string
+  readonly fallback?: { readonly path: string; readonly bytes: Buffer }
   readonly optional: ReadonlyMap<string, Buffer>
   readonly optionalInterrupted: boolean
 }
@@ -74,6 +77,13 @@ export interface ExtractedTgzFiles {
  */
 export interface ExtractTgzOptions {
   readonly optionalPrefixes?: readonly string[]
+  readonly maxOptionalFiles?: number
+  readonly maxOptionalBytes?: number
+  /**
+   * Invoked when a primary target finishes extraction; may register additional
+   * exact optional paths discovered dynamically (e.g. manifest.subscription_path).
+   */
+  readonly onPrimaryCaptured?: (primaryPath: string, primaryBytes: Buffer, addOptionalPath: (path: string) => void) => void
   /**
    * Whether the currently captured primary file is already self-sufficient so
    * post-primary stream errors may degrade gracefully instead of failing extraction.
@@ -115,12 +125,19 @@ export async function extractFilesFromTgzResponse(
   const normalizedPrefixes = (options.optionalPrefixes ?? [])
     .map(normalizeTarPath)
     .filter(prefix => prefix !== '')
+  const maxOptionalFiles = options.maxOptionalFiles ?? 256
+  const maxOptionalBytes = options.maxOptionalBytes ?? MAX_CATALOG_BYTES
+  let optionalBytes = 0
   const matchesOptional = (path: string): boolean => {
     if (optionalSet.has(path)) return true
     for (const prefix of normalizedPrefixes) {
       if (path.startsWith(prefix)) return true
     }
     return false
+  }
+  const addDynamicOptional = (rawPath: string): void => {
+    const normalized = normalizeTarPath(rawPath)
+    if (normalized !== '' && !targetRank.has(normalized)) optionalSet.add(normalized)
   }
   const reader = response.body.getReader()
   const gunzip = createGunzip()
@@ -141,6 +158,8 @@ export async function extractFilesFromTgzResponse(
   let found: Buffer | undefined
   let foundPath = ''
   let foundRank = Number.POSITIVE_INFINITY
+  let fallback: { readonly path: string; readonly bytes: Buffer } | undefined
+  let fallbackRank = Number.POSITIVE_INFINITY
   const optionalFound = new Map<string, Buffer>()
   let optionalInterrupted = false
   let doneParsing = false
@@ -154,12 +173,17 @@ export async function extractFilesFromTgzResponse(
     capturedChunks = []
   }
 
-  const hasFinalPrimary = (): boolean => {
-    if (found === undefined) return false
+  const isTargetReady = (path: string, bytes: Buffer, rank: number): boolean => {
     if (options.isPrimaryReady !== undefined) {
-      return options.isPrimaryReady(foundPath, found, optionalFound)
+      return options.isPrimaryReady(path, bytes, optionalFound)
     }
-    return foundRank === 0
+    return rank === 0
+  }
+
+  const hasFinalPrimary = (): boolean => {
+    if (found !== undefined && isTargetReady(foundPath, found, foundRank)) return true
+    if (fallback !== undefined && isTargetReady(fallback.path, fallback.bytes, fallbackRank)) return true
+    return false
   }
   const canSwallowPostPrimaryError = (): boolean => hasFinalPrimary() && !abortSignal?.aborted
   const interruptOptional = (): void => {
@@ -182,15 +206,28 @@ export async function extractFilesFromTgzResponse(
 
   const commitTarget = (bytes: Buffer): void => {
     if (captureRank < foundRank) {
+      if (found !== undefined && foundRank < fallbackRank) {
+        fallback = { path: foundPath, bytes: found }
+        fallbackRank = foundRank
+      }
       found = bytes
       foundPath = captureTargetPath
       foundRank = captureRank
+      options.onPrimaryCaptured?.(foundPath, found, addDynamicOptional)
+    } else if (captureRank < fallbackRank) {
+      fallback = { path: captureTargetPath, bytes }
+      fallbackRank = captureRank
     }
     checkDone()
   }
 
   const commitOptional = (bytes: Buffer): void => {
     if (captureOptionalPath !== '' && !optionalFound.has(captureOptionalPath)) {
+      if (optionalFound.size >= maxOptionalFiles || optionalBytes + bytes.byteLength > maxOptionalBytes) {
+        optionalInterrupted = true
+        return
+      }
+      optionalBytes += bytes.byteLength
       optionalFound.set(captureOptionalPath, bytes)
     }
     checkDone()
@@ -228,13 +265,17 @@ export async function extractFilesFromTgzResponse(
         const isPax = typeFlag === 0x78 /* 'x' */
         resetCapture()
         const rank = isRegularFile ? targetRank.get(resolvedPath) : undefined
-        if (rank !== undefined && rank < foundRank) {
+        if (rank !== undefined && (rank < foundRank || rank < fallbackRank)) {
           captureKind = 'target'
           captureRank = rank
           captureTargetPath = resolvedPath
         } else if (isRegularFile && matchesOptional(resolvedPath) && !optionalFound.has(resolvedPath)) {
-          captureKind = 'optional'
-          captureOptionalPath = resolvedPath
+          if (optionalFound.size >= maxOptionalFiles || optionalBytes + size > maxOptionalBytes) {
+            optionalInterrupted = true
+          } else {
+            captureKind = 'optional'
+            captureOptionalPath = resolvedPath
+          }
         } else if (isLongName) {
           if (size > MAX_TAR_METADATA_BYTES) throw new Error('tar longname entry is too large')
           captureKind = 'longname'
@@ -357,7 +398,43 @@ export async function extractFilesFromTgzResponse(
     }
   })
 
+  const onAbort = (): void => {
+    const reason = abortSignal?.reason ?? new DOMException('The operation was aborted', 'AbortError')
+    if (streamError === undefined) streamError = reason
+    void reader.cancel(reason).catch(() => undefined)
+  }
+  if (abortSignal?.aborted) {
+    onAbort()
+  } else {
+    abortSignal?.addEventListener('abort', onAbort, { once: true })
+  }
+  const totalTimer = setTimeout(() => {
+    const err = new Error('catalog tarball stream timed out')
+    if (canSwallowPostPrimaryError()) {
+      interruptOptional()
+    } else if (streamError === undefined) {
+      streamError = err
+    }
+    void reader.cancel(err).catch(() => undefined)
+  }, STREAM_TOTAL_TIMEOUT_MS)
+  totalTimer.unref?.()
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
+  const resetIdleTimer = (): void => {
+    if (idleTimer !== undefined) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => {
+      const err = new Error('catalog tarball stream stalled')
+      if (canSwallowPostPrimaryError()) {
+        interruptOptional()
+      } else if (streamError === undefined) {
+        streamError = err
+      }
+      void reader.cancel(err).catch(() => undefined)
+    }, STREAM_IDLE_TIMEOUT_MS)
+    idleTimer.unref?.()
+  }
+
   try {
+    resetIdleTimer()
     for (;;) {
       if (doneParsing || streamError !== undefined) break
       let readResult: ReadableStreamReadResult<Uint8Array>
@@ -372,6 +449,7 @@ export async function extractFilesFromTgzResponse(
       }
       const { done, value } = readResult
       if (done) break
+      resetIdleTimer()
       compressedBytes += value.byteLength
       if (compressedBytes > maxBytes) {
         if (canSwallowPostPrimaryError()) {
@@ -425,6 +503,9 @@ export async function extractFilesFromTgzResponse(
     }
     if (streamError !== undefined && !canSwallowPostPrimaryError()) throw streamError
   } finally {
+    abortSignal?.removeEventListener('abort', onAbort)
+    clearTimeout(totalTimer)
+    if (idleTimer !== undefined) clearTimeout(idleTimer)
     gunzip.destroy()
     await reader.cancel().catch(() => undefined)
     reader.releaseLock()
@@ -433,7 +514,13 @@ export async function extractFilesFromTgzResponse(
   if (found === undefined) {
     throw new Error(`catalog tarball did not contain ${targetPaths.join(' or ')}`)
   }
-  return { primary: found, optional: optionalFound, optionalInterrupted }
+  return {
+    primary: found,
+    primaryPath: foundPath,
+    ...(fallback !== undefined ? { fallback } : {}),
+    optional: optionalFound,
+    optionalInterrupted,
+  }
 }
 
 /**

@@ -31,7 +31,7 @@ import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 // Type-only: brings the `ctx.loader` Context merge in.
 import type {} from '@deepseek-ai/cordis-plugin-loader'
-import { CATALOG_FORMAT, MIN_COMPATIBLE_CATALOG_FORMAT, createCatalogSource, isOfficialCatalogBase, type CatalogCache } from './catalog.ts'
+import { CATALOG_FORMAT, MIN_COMPATIBLE_CATALOG_FORMAT, createCatalogSource, isOfficialCatalogBase, normalizeBuiltInCatalogBase, type CatalogCache } from './catalog.ts'
 import { createInstalledManager } from './installed.ts'
 import { createPluginReleaseNotesReader } from './githubReleaseNotes.ts'
 import { SafeMarketRuntime } from './runtime.ts'
@@ -381,13 +381,15 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     favoritesSeat = { status: 'disposed', data: favoritesSeat.data }
   }
 
+  const normalizedCatalogBase = normalizeBuiltInCatalogBase(resolved.catalogBase)
   // Formats MIN_COMPATIBLE_CATALOG_FORMAT through CATALOG_FORMAT share compatible catalog rows with optional fields;
   // keep them available as fallback until a fresh feed is rebuilt.
   const usable = (candidate: SafeMarketDomainState): boolean =>
     candidate.catalog !== null
     && candidate.catalogFormat >= MIN_COMPATIBLE_CATALOG_FORMAT
     && candidate.catalogFormat <= CATALOG_FORMAT
-    && candidate.marketSize === resolved.marketSize && candidate.catalogBase === resolved.catalogBase
+    && candidate.marketSize === resolved.marketSize
+    && normalizeBuiltInCatalogBase(candidate.catalogBase) === normalizedCatalogBase
     && candidate.dshVersion === dshVersion
   const cache: CatalogCache = {
     ready: domainReady,
@@ -409,7 +411,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
         activeBase: next.activeBase,
         catalogFormat: CATALOG_FORMAT,
         marketSize: resolved.marketSize,
-        catalogBase: resolved.catalogBase,
+        catalogBase: normalizedCatalogBase,
         dshVersion,
       })
     },

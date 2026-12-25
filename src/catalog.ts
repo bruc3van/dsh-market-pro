@@ -18,7 +18,10 @@ import {
   assembleV5AsV4Envelope,
   fetchV5Bundle,
   isV5Manifest,
+  isValidFeedVersion,
   v4FallbackUrlOf,
+  validateV5ChunkDescriptors,
+  verifyV5BytesSha256,
 } from './catalogV5.ts'
 import { parseInstallInfo } from './installInfo.ts'
 import type {
@@ -68,6 +71,24 @@ export function isOfficialCatalogBase(base: string): boolean {
 }
 
 const LEGACY_CN_MIRROR_FILES_PREFIX = 'https://registry.npmmirror.com/awesome-dsh-plugin-feed/latest/files/data/'
+
+/** Normalize persisted built-in catalog URLs (v2/v3/v4/legacy npmmirror files) to current defaults. */
+export function normalizeBuiltInCatalogBase(base: string): string {
+  const trimmed = base.trim()
+  for (const current of [DEFAULT_CATALOG_BASE, MIRROR_CATALOG_BASE]) {
+    if (
+      trimmed === current.replace('catalog-v5/manifest.json', 'market-v2.json') ||
+      trimmed === current.replace('catalog-v5/manifest.json', 'market-catalog.json') ||
+      trimmed === current.replace('catalog-v5/manifest.json', 'market-catalog-v4.json')
+    ) return current
+  }
+  if (
+    trimmed === `${LEGACY_CN_MIRROR_FILES_PREFIX}market-v2.json` ||
+    trimmed === `${LEGACY_CN_MIRROR_FILES_PREFIX}market-catalog.json` ||
+    trimmed === `${LEGACY_CN_MIRROR_FILES_PREFIX}market-catalog-v4.json`
+  ) return CN_MIRROR_CATALOG_BASE
+  return trimmed
+}
 export const TARBALL_SELECTION_META_PATH = 'package/data/plugin-selection-meta.json'
 const TARBALL_V5_SUBSCRIPTION_PATH = 'package/data/dsh-market-index.json'
 const TARBALL_V5_CHUNKS_PREFIX = 'package/data/catalog-v5/chunks/'
@@ -703,22 +724,8 @@ class SidecarHttpError extends Error {
  * @returns the reader.
  */
 export function createCatalogSource(options: CatalogOptions): CatalogSource {
-  const migrateBuiltIn = (base: string): string => {
-    for (const current of [DEFAULT_CATALOG_BASE, MIRROR_CATALOG_BASE]) {
-      if (
-        base === current.replace('catalog-v5/manifest.json', 'market-v2.json') ||
-        base === current.replace('catalog-v5/manifest.json', 'market-catalog.json') ||
-        base === current.replace('catalog-v5/manifest.json', 'market-catalog-v4.json')
-      ) return current
-    }
-    if (
-      base === `${LEGACY_CN_MIRROR_FILES_PREFIX}market-v2.json` ||
-      base === `${LEGACY_CN_MIRROR_FILES_PREFIX}market-catalog.json` ||
-      base === `${LEGACY_CN_MIRROR_FILES_PREFIX}market-catalog-v4.json`
-    ) return CN_MIRROR_CATALOG_BASE
-    return base
-  }
-  const primary = migrateBuiltIn(options.base)
+  const primary = normalizeBuiltInCatalogBase(options.base)
+  const migratedPrimary = primary !== options.base.trim()
   const chain = primary === DEFAULT_CATALOG_BASE
     ? [primary, CN_MIRROR_CATALOG_BASE, MIRROR_CATALOG_BASE]
     : [primary]
@@ -755,12 +762,15 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
     if (snapshot.status === 'loaded') return
     const cached = options.cache?.read()
     if (cached === undefined || cached.catalog === null || cached.catalog.items.length === 0) return
-    const migratedBase = cached.activeBase ? migrateBuiltIn(cached.activeBase) : ''
+    const migratedBase = cached.activeBase ? normalizeBuiltInCatalogBase(cached.activeBase) : ''
     if (migratedBase && !chain.includes(migratedBase)) return
+    const keepEtag = !cached.requiresRebuild
+      && migratedBase === cached.activeBase
+      && !(migratedPrimary && cached.activeBase === '')
     snapshot = {
       status: 'loaded',
       catalog: stripUnusedSubscription(cached.catalog),
-      marketEtag: !cached.requiresRebuild && migratedBase === cached.activeBase ? cached.marketEtag : '',
+      marketEtag: keepEtag ? cached.marketEtag : '',
       activeBase: migratedBase,
       requiresRebuild: cached.requiresRebuild,
     }
@@ -833,6 +843,14 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
       void response.body?.cancel().catch(() => undefined)
       throw new Error(`catalog HTTP ${String(response.status)}`)
     }
+    if (
+      !fellBackToV4
+      && typeof response.url === 'string'
+      && response.url !== ''
+      && response.url.includes('/data/catalog-v5/manifest.json')
+    ) {
+      effectiveUrl = response.url
+    }
     if (base !== CN_MIRROR_CATALOG_BASE) onHeaders?.()
     const body = await readJson(response, MAX_CATALOG_BYTES, abortSignal)
     const manifest = body !== null && typeof body === 'object' ? body as PackageManifest : null
@@ -854,21 +872,36 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
         throw new Error(`catalog tarball HTTP ${String(tarResponse.status)}`)
       }
       onHeaders?.()
-      let cachedV5Paths: readonly string[] | null = null
-      const hasAllV5Dependencies = (primaryBytes: Buffer, optional: ReadonlyMap<string, Buffer>): boolean => {
-        if (cachedV5Paths === null) {
-          try {
-            const parsedManifest = JSON.parse(primaryBytes.toString('utf8')) as unknown
-            if (!isV5Manifest(parsedManifest)) return false
-            cachedV5Paths = [
-              `package/${parsedManifest.subscription_path}`,
-              ...parsedManifest.chunks.map(meta => `package/${meta.path}`),
-            ]
-          } catch {
+      // Tri-state cache: undefined = unparsed, false = malformed manifest, string[] = required v5 paths.
+      let cachedV5Paths: readonly string[] | false | undefined
+      const parseTarV5Paths = (primaryBytes: Buffer): readonly string[] | false => {
+        if (cachedV5Paths !== undefined) return cachedV5Paths
+        try {
+          const parsedManifest = JSON.parse(primaryBytes.toString('utf8')) as unknown
+          if (!isV5Manifest(parsedManifest)) {
+            cachedV5Paths = false
             return false
           }
+          const descriptors = validateV5ChunkDescriptors(parsedManifest)
+          cachedV5Paths = [
+            `package/${parsedManifest.subscription_path}`,
+            ...descriptors.map(meta => `package/${meta.path}`),
+          ]
+          return cachedV5Paths
+        } catch {
+          cachedV5Paths = false
+          return false
         }
-        return cachedV5Paths.every(path => optional.has(path))
+      }
+      const hasAllV5Dependencies = (primaryBytes: Buffer, optional: ReadonlyMap<string, Buffer>): boolean => {
+        const required = parseTarV5Paths(primaryBytes)
+        return required !== false && required.every(path => optional.has(path))
+      }
+      const sawAnyV5Chunk = (optional: ReadonlyMap<string, Buffer>): boolean => {
+        for (const path of optional.keys()) {
+          if (path.startsWith(TARBALL_V5_CHUNKS_PREFIX)) return true
+        }
+        return false
       }
       const extracted = await extractFilesFromTgzResponse(
         tarResponse,
@@ -878,6 +911,15 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
         abortSignal,
         {
           optionalPrefixes: [TARBALL_V5_CHUNKS_PREFIX],
+          maxOptionalFiles: 256,
+          maxOptionalBytes: MAX_CATALOG_BYTES,
+          onPrimaryCaptured: (primaryPath, primaryBytes, addOptionalPath) => {
+            if (primaryPath !== 'package/data/catalog-v5/manifest.json') return
+            const required = parseTarV5Paths(primaryBytes)
+            if (required !== false) {
+              for (const reqPath of required) addOptionalPath(reqPath)
+            }
+          },
           isPrimaryReady: (primaryPath, primaryBytes, optional) => {
             if (primaryPath === 'package/data/catalog-v5/manifest.json') {
               return hasAllV5Dependencies(primaryBytes, optional)
@@ -889,27 +931,41 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
             if (primaryPath === 'package/data/catalog-v5/manifest.json') {
               return hasAllV5Dependencies(primaryBytes, optional)
             }
-            return primaryPath === 'package/data/market-catalog-v4.json'
+            // Only early-stop on v4 when this tarball contains no v5 chunks.
+            return primaryPath === 'package/data/market-catalog-v4.json' && !sawAnyV5Chunk(optional)
           },
         },
       )
-      const rawPrimary = JSON.parse(extracted.primary.toString('utf8')) as unknown
-      let parsed: unknown = rawPrimary
-      if (isV5Manifest(rawPrimary)) {
+      const assembleTarPrimary = (bytes: Buffer): unknown => {
+        const rawPrimary = JSON.parse(bytes.toString('utf8')) as unknown
+        if (!isV5Manifest(rawPrimary)) return rawPrimary
+        const descriptors = validateV5ChunkDescriptors(rawPrimary)
         const subBytes = extracted.optional.get(`package/${rawPrimary.subscription_path}`)
         if (subBytes === undefined) {
           throw new Error(`catalog tarball missing ${rawPrimary.subscription_path}`)
         }
+        verifyV5BytesSha256(subBytes, rawPrimary.subscription_sha256, rawPrimary.subscription_path)
         const subscription = JSON.parse(subBytes.toString('utf8')) as unknown
         const chunksByPath = new Map<string, unknown>()
-        for (const meta of rawPrimary.chunks) {
+        for (const meta of descriptors) {
           const chunkBytes = extracted.optional.get(`package/${meta.path}`)
           if (chunkBytes === undefined) {
             throw new Error(`catalog tarball missing ${meta.path}`)
           }
+          verifyV5BytesSha256(chunkBytes, meta.sha256, meta.path)
           chunksByPath.set(meta.path, JSON.parse(chunkBytes.toString('utf8')) as unknown)
         }
-        parsed = assembleV5AsV4Envelope(rawPrimary, chunksByPath, subscription)
+        return assembleV5AsV4Envelope(rawPrimary, chunksByPath, subscription)
+      }
+      let parsed: unknown
+      try {
+        parsed = assembleTarPrimary(extracted.primary)
+      } catch (primaryError) {
+        if (extracted.fallback !== undefined && extracted.fallback.path === 'package/data/market-catalog-v4.json') {
+          parsed = JSON.parse(extracted.fallback.bytes.toString('utf8')) as unknown
+        } else {
+          throw primaryError
+        }
       }
       const envelopeMeta = readFeedEnvelopeMeta(parsed)
       let parsedSidecar: ParsedSelectionMeta | undefined
@@ -1062,6 +1118,7 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
     }
     if (sidecarTargets.length === 0) return { kind: 'not-found' }
 
+    const isPinnedFetch = pinVersion && isValidFeedVersion(catalogEnvelope.feedVersion)
     const baselineStamp = sidecarSnapshot.status === 'loaded' ? sidecarFreshnessStampOf(sidecarSnapshot.meta) : ''
     const baselineActiveBase = sidecarSnapshot.status === 'loaded' ? sidecarSnapshot.activeBase : ''
     const failureKinds = new Map<string, '404' | 'other'>()
@@ -1081,6 +1138,16 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
           }
         },
         evaluate: (candidate) => {
+          if (isPinnedFetch) {
+            if (
+              candidate.meta.feedVersion !== ''
+              && candidate.meta.feedVersion !== catalogEnvelope.feedVersion
+            ) {
+              failureKinds.set(candidate.activeBase, 'other')
+              return { accept: false }
+            }
+            return { accept: true, value: candidate }
+          }
           if (
             baselineStamp !== ''
             && baselineActiveBase !== ''
