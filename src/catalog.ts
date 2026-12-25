@@ -10,9 +10,16 @@ import {
   isAllowedTarballUrl,
   isStaleMirrorSnapshot,
   MAX_CATALOG_BYTES,
+  MAX_TARBALL_SCAN_BYTES,
   readJson,
   runMirrorRace,
 } from './catalogTransport.ts'
+import {
+  assembleV5AsV4Envelope,
+  fetchV5Bundle,
+  isV5Manifest,
+  v4FallbackUrlOf,
+} from './catalogV5.ts'
 import { parseInstallInfo } from './installInfo.ts'
 import type {
   MarketCatalog,
@@ -40,14 +47,19 @@ import { categoriesOf } from './subscription.ts'
 import { extractFilesFromTgzResponse } from './tarball.ts'
 
 /** Default feed and mirrors (including China-reachable npmmirror tarball) serve the same npm package dataset. */
-export const DEFAULT_CATALOG_BASE = 'https://cdn.jsdelivr.net/npm/awesome-dsh-plugin-feed@latest/data/market-catalog-v4.json'
+export const DEFAULT_CATALOG_BASE = 'https://cdn.jsdelivr.net/npm/awesome-dsh-plugin-feed@latest/data/catalog-v5/manifest.json'
 export const CN_MIRROR_CATALOG_BASE = 'https://registry.npmmirror.com/awesome-dsh-plugin-feed/latest'
-export const MIRROR_CATALOG_BASE = 'https://unpkg.com/awesome-dsh-plugin-feed@latest/data/market-catalog-v4.json'
+export const MIRROR_CATALOG_BASE = 'https://unpkg.com/awesome-dsh-plugin-feed@latest/data/catalog-v5/manifest.json'
+
+const LEGACY_DEFAULT_CATALOG_V4_BASE = 'https://cdn.jsdelivr.net/npm/awesome-dsh-plugin-feed@latest/data/market-catalog-v4.json'
+const LEGACY_MIRROR_CATALOG_V4_BASE = 'https://unpkg.com/awesome-dsh-plugin-feed@latest/data/market-catalog-v4.json'
 
 const OFFICIAL_CATALOG_BASES = new Set([
   DEFAULT_CATALOG_BASE,
   CN_MIRROR_CATALOG_BASE,
   MIRROR_CATALOG_BASE,
+  LEGACY_DEFAULT_CATALOG_V4_BASE,
+  LEGACY_MIRROR_CATALOG_V4_BASE,
 ])
 
 /** Whether `base` points to an official public catalog source (never a custom/private feed). */
@@ -57,7 +69,13 @@ export function isOfficialCatalogBase(base: string): boolean {
 
 const LEGACY_CN_MIRROR_FILES_PREFIX = 'https://registry.npmmirror.com/awesome-dsh-plugin-feed/latest/files/data/'
 export const TARBALL_SELECTION_META_PATH = 'package/data/plugin-selection-meta.json'
-const TARBALL_PRIMARY_CATALOG_PATHS = ['package/data/market-catalog-v4.json', 'package/data/market-catalog.json'] as const
+const TARBALL_V5_SUBSCRIPTION_PATH = 'package/data/dsh-market-index.json'
+const TARBALL_V5_CHUNKS_PREFIX = 'package/data/catalog-v5/chunks/'
+const TARBALL_PRIMARY_CATALOG_PATHS = [
+  'package/data/catalog-v5/manifest.json',
+  'package/data/market-catalog-v4.json',
+  'package/data/market-catalog.json',
+] as const
 const NPMMIRROR_ETAG_PREFIX = 'npmmirror:'
 
 /** Start the next mirror concurrently if the leading source has not returned headers within this window. */
@@ -659,6 +677,7 @@ type AttemptOutcome =
     readonly marketEtag: string
     readonly activeBase: string
     readonly needsSidecar: boolean
+    readonly pinSidecarVersion?: boolean
     readonly feedVersion: string
     readonly publishedAt: string
     readonly protectedRepos: ReadonlySet<string>
@@ -687,8 +706,9 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
   const migrateBuiltIn = (base: string): string => {
     for (const current of [DEFAULT_CATALOG_BASE, MIRROR_CATALOG_BASE]) {
       if (
-        base === current.replace('market-catalog-v4.json', 'market-v2.json') ||
-        base === current.replace('market-catalog-v4.json', 'market-catalog.json')
+        base === current.replace('catalog-v5/manifest.json', 'market-v2.json') ||
+        base === current.replace('catalog-v5/manifest.json', 'market-catalog.json') ||
+        base === current.replace('catalog-v5/manifest.json', 'market-catalog-v4.json')
       ) return current
     }
     if (
@@ -792,11 +812,22 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
     // immutable per-version URL and is unaffected), so bypass the edge with
     // cnpmcore's own cache-bypass directive, the same one its sync worker uses.
     const probeUrl = base === CN_MIRROR_CATALOG_BASE ? `${base}?cache=0` : base
-    const response = await fetchFollowing(probeUrl, wireEtag, abortSignal)
+    let response = await fetchFollowing(probeUrl, wireEtag, abortSignal)
     if (response.status === 304) {
       if (current === null || current.requiresRebuild) throw new Error('catalog HTTP 304')
       onHeaders?.()
       return { kind: 'not-modified', activeBase: current.activeBase }
+    }
+    let effectiveUrl = base
+    let fellBackToV4 = false
+    if (response.status === 404) {
+      const v4Fallback = v4FallbackUrlOf(base)
+      if (v4Fallback !== null) {
+        void response.body?.cancel().catch(() => undefined)
+        response = await fetchFollowing(v4Fallback, '', abortSignal)
+        effectiveUrl = v4Fallback
+        fellBackToV4 = true
+      }
     }
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined)
@@ -823,14 +854,63 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
         throw new Error(`catalog tarball HTTP ${String(tarResponse.status)}`)
       }
       onHeaders?.()
+      let cachedV5Paths: readonly string[] | null = null
+      const hasAllV5Dependencies = (primaryBytes: Buffer, optional: ReadonlyMap<string, Buffer>): boolean => {
+        if (cachedV5Paths === null) {
+          try {
+            const parsedManifest = JSON.parse(primaryBytes.toString('utf8')) as unknown
+            if (!isV5Manifest(parsedManifest)) return false
+            cachedV5Paths = [
+              `package/${parsedManifest.subscription_path}`,
+              ...parsedManifest.chunks.map(meta => `package/${meta.path}`),
+            ]
+          } catch {
+            return false
+          }
+        }
+        return cachedV5Paths.every(path => optional.has(path))
+      }
       const extracted = await extractFilesFromTgzResponse(
         tarResponse,
         TARBALL_PRIMARY_CATALOG_PATHS,
-        [TARBALL_SELECTION_META_PATH],
-        MAX_CATALOG_BYTES,
+        [TARBALL_V5_SUBSCRIPTION_PATH, TARBALL_SELECTION_META_PATH],
+        MAX_TARBALL_SCAN_BYTES,
         abortSignal,
+        {
+          optionalPrefixes: [TARBALL_V5_CHUNKS_PREFIX],
+          isPrimaryReady: (primaryPath, primaryBytes, optional) => {
+            if (primaryPath === 'package/data/catalog-v5/manifest.json') {
+              return hasAllV5Dependencies(primaryBytes, optional)
+            }
+            return primaryPath === 'package/data/market-catalog-v4.json'
+          },
+          isComplete: (primaryPath, primaryBytes, optional) => {
+            if (!optional.has(TARBALL_SELECTION_META_PATH)) return false
+            if (primaryPath === 'package/data/catalog-v5/manifest.json') {
+              return hasAllV5Dependencies(primaryBytes, optional)
+            }
+            return primaryPath === 'package/data/market-catalog-v4.json'
+          },
+        },
       )
-      const parsed = JSON.parse(extracted.primary.toString('utf8')) as unknown
+      const rawPrimary = JSON.parse(extracted.primary.toString('utf8')) as unknown
+      let parsed: unknown = rawPrimary
+      if (isV5Manifest(rawPrimary)) {
+        const subBytes = extracted.optional.get(`package/${rawPrimary.subscription_path}`)
+        if (subBytes === undefined) {
+          throw new Error(`catalog tarball missing ${rawPrimary.subscription_path}`)
+        }
+        const subscription = JSON.parse(subBytes.toString('utf8')) as unknown
+        const chunksByPath = new Map<string, unknown>()
+        for (const meta of rawPrimary.chunks) {
+          const chunkBytes = extracted.optional.get(`package/${meta.path}`)
+          if (chunkBytes === undefined) {
+            throw new Error(`catalog tarball missing ${meta.path}`)
+          }
+          chunksByPath.set(meta.path, JSON.parse(chunkBytes.toString('utf8')) as unknown)
+        }
+        parsed = assembleV5AsV4Envelope(rawPrimary, chunksByPath, subscription)
+      }
       const envelopeMeta = readFeedEnvelopeMeta(parsed)
       let parsedSidecar: ParsedSelectionMeta | undefined
       const sidecarBytes = extracted.optional.get(TARBALL_SELECTION_META_PATH)
@@ -846,7 +926,7 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
       }
       const derived = deriveMarketInternal(parsed, options.marketSize, options.dshVersion, parsedSidecar)
       // If optional sidecar scanning was interrupted mid-tarball (e.g. stream blip or
-      // 64 MiB limit), omit marketEtag so subsequent /latest checks can self-heal.
+      // byte limit), omit marketEtag so subsequent /latest checks can self-heal.
       const effectiveTag = extracted.optionalInterrupted && parsedSidecar === undefined ? '' : versionTag
       return {
         kind: 'fresh',
@@ -860,13 +940,21 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
         ...(parsedSidecar !== undefined ? { sidecar: { meta: parsedSidecar, etag: versionTag, activeBase: base } } : {}),
       }
     }
-    const derived = deriveMarketInternal(body, options.marketSize, options.dshVersion)
+    let resolvedBody: unknown = body
+    let isShardedV5 = false
+    if (isV5Manifest(body)) {
+      resolvedBody = await fetchV5Bundle(effectiveUrl, body, abortSignal)
+      isShardedV5 = true
+    }
+    const derived = deriveMarketInternal(resolvedBody, options.marketSize, options.dshVersion)
     return {
       kind: 'fresh',
       catalog: derived.catalog,
-      marketEtag: response.headers.get('etag') ?? '',
+      // Do not store a v4 fallback ETag under the v5 base URL so the next refresh upgrades cleanly.
+      marketEtag: fellBackToV4 ? '' : (response.headers.get('etag') ?? ''),
       activeBase: base,
-      needsSidecar: derived.schemaVersion === 4 && selectionMetaUrlOf(base) !== null,
+      needsSidecar: derived.schemaVersion === 4 && selectionMetaUrlOf(effectiveUrl) !== null,
+      pinSidecarVersion: isShardedV5,
       feedVersion: derived.feedVersion,
       publishedAt: derived.publishedAt,
       protectedRepos: derived.protectedRepos,
@@ -959,16 +1047,18 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
   const fetchSelectionMeta = async (
     preferredCatalogBase: string,
     catalogEnvelope: { readonly feedVersion: string; readonly publishedAt: string },
+    pinVersion = false,
   ): Promise<SidecarFetchResult> => {
     // Direct JSON sidecar race only targets lightweight JSON mirrors (never
     // falling back to downloading a 30+ MiB npmmirror tarball just for optional metadata).
     const sidecarTargets: string[] = []
+    const versionPin = pinVersion ? catalogEnvelope.feedVersion : undefined
     const pushTarget = (url: string | null): void => {
       if (url !== null && !sidecarTargets.includes(url)) sidecarTargets.push(url)
     }
-    pushTarget(selectionMetaUrlOf(preferredCatalogBase))
+    pushTarget(selectionMetaUrlOf(preferredCatalogBase, versionPin))
     for (const candidate of chain) {
-      pushTarget(selectionMetaUrlOf(candidate))
+      pushTarget(selectionMetaUrlOf(candidate, versionPin))
     }
     if (sidecarTargets.length === 0) return { kind: 'not-found' }
 
@@ -1067,10 +1157,14 @@ export function createCatalogSource(options: CatalogOptions): CatalogSource {
       throw options.disposeSignal.reason ?? new Error('This operation was aborted')
     }
     if (outcome.kind === 'fresh' && outcome.needsSidecar) {
-      const sidecarResult = await fetchSelectionMeta(outcome.activeBase, {
-        feedVersion: outcome.feedVersion,
-        publishedAt: outcome.publishedAt,
-      })
+      const sidecarResult = await fetchSelectionMeta(
+        outcome.activeBase,
+        {
+          feedVersion: outcome.feedVersion,
+          publishedAt: outcome.publishedAt,
+        },
+        outcome.pinSidecarVersion === true,
+      )
       if (options.disposeSignal?.aborted) {
         throw options.disposeSignal.reason ?? new Error('This operation was aborted')
       }

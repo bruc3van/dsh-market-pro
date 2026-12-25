@@ -18,8 +18,14 @@ export const STREAM_IDLE_TIMEOUT_MS = 15_000
 /** Hard ceiling for a single streaming body download on slow links. */
 export const STREAM_TOTAL_TIMEOUT_MS = 60_000
 
-/** Bound both the response stream and decompression. The compact v4 feed is ~11.6 MiB. */
+/** Bound both the response stream and decompression. The compact v4 feed is ~19.4 MiB. */
 export const MAX_CATALOG_BYTES = 64 * 1024 * 1024
+
+/**
+ * Bound total decompressed bytes while streaming through a multi-file npm feed
+ * tarball (during dual-track v4 + v5 coexistence the full archive exceeds 55 MiB).
+ */
+export const MAX_TARBALL_SCAN_BYTES = 128 * 1024 * 1024
 
 /** unpkg and npmmirror answer every `@latest` path with a 302; a few more hops is already a loop. */
 export const MAX_REDIRECTS = 5

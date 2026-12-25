@@ -72,12 +72,27 @@ export interface ExtractedTgzFiles {
  * @param abortSignal - Caller abort signal; post-primary errors never swallow an external abort.
  * @returns The extracted primary bytes, matched optional files, and whether optional scanning aborted early.
  */
+export interface ExtractTgzOptions {
+  readonly optionalPrefixes?: readonly string[]
+  /**
+   * Whether the currently captured primary file is already self-sufficient so
+   * post-primary stream errors may degrade gracefully instead of failing extraction.
+   */
+  readonly isPrimaryReady?: (primaryPath: string, primaryBytes: Buffer, optional: ReadonlyMap<string, Buffer>) => boolean
+  /**
+   * Whether all desired primary and optional files have been captured so the
+   * underlying HTTP stream can be cancelled immediately.
+   */
+  readonly isComplete?: (primaryPath: string, primaryBytes: Buffer, optional: ReadonlyMap<string, Buffer>) => boolean
+}
+
 export async function extractFilesFromTgzResponse(
   response: Response,
   targetPaths: readonly string[],
   optionalPaths: readonly string[],
   maxBytes: number,
   abortSignal?: AbortSignal,
+  options: ExtractTgzOptions = {},
 ): Promise<ExtractedTgzFiles> {
   const tooLarge = `catalog exceeds the ${String(Math.round(maxBytes / (1024 * 1024)))} MiB size limit`
   if (Number(response.headers.get('content-length')) > maxBytes) {
@@ -97,6 +112,16 @@ export async function extractFilesFromTgzResponse(
     const normalized = normalizeTarPath(rawPath)
     if (normalized !== '' && !targetRank.has(normalized)) optionalSet.add(normalized)
   }
+  const normalizedPrefixes = (options.optionalPrefixes ?? [])
+    .map(normalizeTarPath)
+    .filter(prefix => prefix !== '')
+  const matchesOptional = (path: string): boolean => {
+    if (optionalSet.has(path)) return true
+    for (const prefix of normalizedPrefixes) {
+      if (path.startsWith(prefix)) return true
+    }
+    return false
+  }
   const reader = response.body.getReader()
   const gunzip = createGunzip()
 
@@ -108,11 +133,13 @@ export async function extractFilesFromTgzResponse(
   let remainingPad = 0
   let captureKind: 'none' | 'target' | 'optional' | 'longname' | 'pax' = 'none'
   let captureRank = Number.POSITIVE_INFINITY
+  let captureTargetPath = ''
   let captureOptionalPath = ''
   let capturedChunks: Buffer[] = []
   let nextLongName: string | undefined
   let nextPaxPath: string | undefined
   let found: Buffer | undefined
+  let foundPath = ''
   let foundRank = Number.POSITIVE_INFINITY
   const optionalFound = new Map<string, Buffer>()
   let optionalInterrupted = false
@@ -122,11 +149,18 @@ export async function extractFilesFromTgzResponse(
   const resetCapture = (): void => {
     captureKind = 'none'
     captureRank = Number.POSITIVE_INFINITY
+    captureTargetPath = ''
     captureOptionalPath = ''
     capturedChunks = []
   }
 
-  const hasFinalPrimary = (): boolean => found !== undefined && foundRank === 0
+  const hasFinalPrimary = (): boolean => {
+    if (found === undefined) return false
+    if (options.isPrimaryReady !== undefined) {
+      return options.isPrimaryReady(foundPath, found, optionalFound)
+    }
+    return foundRank === 0
+  }
   const canSwallowPostPrimaryError = (): boolean => hasFinalPrimary() && !abortSignal?.aborted
   const interruptOptional = (): void => {
     optionalInterrupted = true
@@ -134,7 +168,14 @@ export async function extractFilesFromTgzResponse(
   }
 
   const checkDone = (): void => {
-    if (hasFinalPrimary() && optionalFound.size === optionalSet.size) {
+    if (found === undefined) return
+    if (options.isComplete !== undefined) {
+      if (options.isComplete(foundPath, found, optionalFound)) {
+        doneParsing = true
+      }
+      return
+    }
+    if (normalizedPrefixes.length === 0 && hasFinalPrimary() && optionalFound.size === optionalSet.size) {
       doneParsing = true
     }
   }
@@ -142,6 +183,7 @@ export async function extractFilesFromTgzResponse(
   const commitTarget = (bytes: Buffer): void => {
     if (captureRank < foundRank) {
       found = bytes
+      foundPath = captureTargetPath
       foundRank = captureRank
     }
     checkDone()
@@ -189,7 +231,8 @@ export async function extractFilesFromTgzResponse(
         if (rank !== undefined && rank < foundRank) {
           captureKind = 'target'
           captureRank = rank
-        } else if (isRegularFile && optionalSet.has(resolvedPath) && !optionalFound.has(resolvedPath)) {
+          captureTargetPath = resolvedPath
+        } else if (isRegularFile && matchesOptional(resolvedPath) && !optionalFound.has(resolvedPath)) {
           captureKind = 'optional'
           captureOptionalPath = resolvedPath
         } else if (isLongName) {

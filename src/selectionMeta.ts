@@ -3,6 +3,7 @@
  * sidecar metadata (bilingual search keywords and fallback Chinese summaries).
  */
 import type { MarketCatalog, MarketFeatured, MarketPlugin } from './contract.ts'
+import { pinFeedPackageUrl } from './catalogV5.ts'
 import { REPOSITORY_SLUG_PATTERN } from './shapes.ts'
 import { parseSnapshotTime, STALE_MIRROR_WINDOW_MS } from './catalogTransport.ts'
 
@@ -79,13 +80,18 @@ export function mergeUniqueKeywords(
   return out
 }
 
-/** Map a direct v4 catalog JSON URL to its sibling `plugin-selection-meta.json` URL. */
-export function selectionMetaUrlOf(base: string): string | null {
+/** Map a direct v4 or v5 catalog URL to its sibling `plugin-selection-meta.json` URL. */
+export function selectionMetaUrlOf(base: string, feedVersion?: string): string | null {
   try {
     const parsed = new URL(base.trim())
-    if (!parsed.pathname.endsWith('/market-catalog-v4.json')) return null
-    parsed.pathname = `${parsed.pathname.slice(0, -'market-catalog-v4.json'.length)}plugin-selection-meta.json`
-    return parsed.href
+    if (parsed.pathname.endsWith('/market-catalog-v4.json')) {
+      parsed.pathname = `${parsed.pathname.slice(0, -'market-catalog-v4.json'.length)}plugin-selection-meta.json`
+    } else if (parsed.pathname.endsWith('/catalog-v5/manifest.json')) {
+      parsed.pathname = `${parsed.pathname.slice(0, -'catalog-v5/manifest.json'.length)}plugin-selection-meta.json`
+    } else {
+      return null
+    }
+    return feedVersion ? pinFeedPackageUrl(parsed.href, feedVersion) : parsed.href
   } catch {
     return null
   }

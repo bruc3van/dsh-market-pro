@@ -437,12 +437,12 @@ function jsonResponse(body: unknown, etag: string): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { etag } })
 }
 
-test('persisted built-in v2 and v3 URLs migrate to the compact v4 catalog', async () => {
+test('persisted built-in v2, v3, and v4 URLs migrate to the sharded v5 catalog', async () => {
   const fetch = stubFetch()
   try {
     for (const base of [DEFAULT_CATALOG_BASE, MIRROR_CATALOG_BASE]) {
-      for (const legacy of ['market-v2.json', 'market-catalog.json']) {
-        const source = createCatalogSource({ base: base.replace('market-catalog-v4.json', legacy), marketSize: 1000 })
+      for (const legacy of ['market-v2.json', 'market-catalog.json', 'market-catalog-v4.json']) {
+        const source = createCatalogSource({ base: base.replace('catalog-v5/manifest.json', legacy), marketSize: 1000 })
         const pending = source.read(false)
         assert.equal(fetch.calls.at(-1)?.url, base)
         fetch.parked.at(-1)!.resolve(jsonResponse({ schema_version: 2, entries: [entry()] }, '"migrated"'))
