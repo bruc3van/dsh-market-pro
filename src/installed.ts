@@ -40,8 +40,8 @@ import type { Entry, Loader } from '@deepseek-ai/cordis-plugin-loader'
 import type { PluginManager } from '@deepseek-ai/dsh-plugin-manager'
 import type { ChangeResult } from '@deepseek-ai/dsh-plugin-manager/types'
 import { execFile, spawn } from 'node:child_process'
-import { mkdir, readFile, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readFile, realpath, rm } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { formatRequirementsText } from './compatibility.ts'
 import { isMarketIcon, PACKAGE_NAME_PATTERN } from './shapes.ts'
 import {
@@ -795,7 +795,11 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
       if (seatDir !== undefined) {
         try {
           if (!await seatHasOtherReferences(profileDir, packageName, seatDir)) {
+            const targetDir = await realpath(seatDir).catch(() => undefined)
             await rm(seatDir, { recursive: true, force: true })
+            if (targetDir !== undefined && resolve(targetDir) !== resolve(seatDir)) {
+              await rm(targetDir, { recursive: true, force: true })
+            }
           }
         } catch (error) {
           faults.push({ kind: 'cleanup', detail: 'seat directory: ' + messageOf(error) })

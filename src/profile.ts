@@ -215,6 +215,11 @@ export const DESKTOP_SEAT_MARKER = '.dsh-desktop-seat.json'
 /** Owner tag inside {@link DESKTOP_SEAT_MARKER}. */
 const DESKTOP_SEAT_OWNER = 'dsh-desktop'
 
+const DESKTOP_SEAT_MARKERS: readonly { readonly file: string; readonly owner: string }[] = [
+  { file: DESKTOP_SEAT_MARKER, owner: DESKTOP_SEAT_OWNER },
+  { file: '.dsmatrix-seat.json', owner: 'dsmatrix' },
+]
+
 /**
  * Whether this bundle is a desktop-client seat: listed, not a dependency, and
  * carrying the client's ownership marker in the directory the profile
@@ -223,12 +228,15 @@ const DESKTOP_SEAT_OWNER = 'dsh-desktop'
 export function isDesktopSeat(profileDir: string, packageName: string): boolean {
   const dir = packageDirFromProfile(profileDir, packageName)
   if (dir === undefined) return false
-  try {
-    const parsed = JSON.parse(readFileSync(join(dir, DESKTOP_SEAT_MARKER), 'utf8')) as { owner?: unknown }
-    return parsed !== null && typeof parsed === 'object' && parsed.owner === DESKTOP_SEAT_OWNER
-  } catch {
-    return false
+  for (const marker of DESKTOP_SEAT_MARKERS) {
+    try {
+      const parsed = JSON.parse(readFileSync(join(dir, marker.file), 'utf8')) as { owner?: unknown }
+      if (parsed !== null && typeof parsed === 'object' && parsed.owner === marker.owner) return true
+    } catch {
+      // Try next known desktop seat marker.
+    }
   }
+  return false
 }
 
 /** The directory an in-box desktop seat occupies, for removal. */
@@ -247,6 +255,7 @@ export async function seatHasOtherReferences(profileDir: string, packageName: st
   const allowed = [
     normalizePathForCompare(join(realProfileDir, 'node_modules', packageName)),
     normalizePathForCompare(join(realProfilesDir, 'node_modules', packageName)),
+    normalizePathForCompare(join(realProfileDir, '.dsmatrix-market')),
   ]
   if (!allowed.includes(target)) return true
   for (const entry of await readdir(profilesDir, { withFileTypes: true })) {
@@ -326,12 +335,15 @@ export function declaresBundle(profileDir: string, packageName: string): boolean
 export async function isDesktopSeatAsync(profileDir: string, packageName: string): Promise<boolean> {
   const dir = await packageDirFromProfileAsync(profileDir, packageName)
   if (dir === undefined) return false
-  try {
-    const parsed = JSON.parse(await readFile(join(dir, DESKTOP_SEAT_MARKER), 'utf8')) as { owner?: unknown }
-    return parsed !== null && typeof parsed === 'object' && parsed.owner === DESKTOP_SEAT_OWNER
-  } catch {
-    return false
+  for (const marker of DESKTOP_SEAT_MARKERS) {
+    try {
+      const parsed = JSON.parse(await readFile(join(dir, marker.file), 'utf8')) as { owner?: unknown }
+      if (parsed !== null && typeof parsed === 'object' && parsed.owner === marker.owner) return true
+    } catch {
+      // Try next known desktop seat marker.
+    }
   }
+  return false
 }
 
 export async function desktopSeatBundlesAsync(manifest: ProfileManifest, profileDir: string): Promise<string[]> {

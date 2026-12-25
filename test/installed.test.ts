@@ -9,7 +9,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1689,6 +1689,49 @@ test('uninstalling the market itself removes its own copy, not just the entry', 
     assert.equal(existsSync(seatDir), false, 'the copy is the install')
     assert.deepEqual(updates, [], 'but the running market is not stopped from inside itself')
     assert.equal(result.notice, undefined, 'and nothing is reported as a fault')
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('DSMatrix bundled seat (.dsmatrix-seat.json via symlink to .dsmatrix-market) is listed and cleanly uninstalled', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    const cacheDir = join(profileDir, '.dsmatrix-market')
+    await mkdir(cacheDir, { recursive: true })
+    await writeFile(join(cacheDir, 'package.json'), JSON.stringify({
+      name: 'dsh-market-pro', version: '1.32.1', description: 'the DSMatrix bundled market',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+    }, undefined, 2))
+    await writeFile(join(cacheDir, 'cordis.patch.yml'), '- insert:\n    - id: safe-market\n      name: dsh-market-pro\n')
+    await writeFile(join(cacheDir, '.dsmatrix-seat.json'),
+      JSON.stringify({ owner: 'dsmatrix', version: '1.32.1' }) + '\n')
+    const linkDir = join(profileDir, 'node_modules', 'dsh-market-pro')
+    await mkdir(join(profileDir, 'node_modules'), { recursive: true })
+    await symlink(
+      process.platform === 'win32' ? cacheDir : '../.dsmatrix-market',
+      linkDir,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    await listBundle(profileDir, 'dsh-market-pro')
+
+    const { loader, updates } = stubLoader([{ id: 'include:safe-market' }])
+    const manager = makeManager(home, loader)
+    const listed = await manager.list()
+    const seat = listed.packages.find(row => row.packageName === 'dsh-market-pro')
+    assert.ok(seat !== undefined, 'DSMatrix bundled seat must appear in Installed list')
+    assert.equal(seat.inBox, true)
+    assert.equal(seat.self, true)
+    assert.equal(seat.version, '1.32.1')
+
+    const removed = await manager.uninstall('dsh-market-pro')
+    const manifest = await readManifest(profileDir)
+    assert.equal(manifest.dsh?.profile?.bundles?.includes('dsh-market-pro'), false)
+    assert.equal(existsSync(linkDir), false, 'symlink under node_modules must be removed')
+    assert.equal(existsSync(cacheDir), false, '.dsmatrix-market target directory must also be removed')
+    assert.deepEqual(updates, [])
+    assert.equal(removed.notice, undefined)
+    assert.equal(removed.packages.some(row => row.packageName === 'dsh-market-pro'), false)
   } finally {
     await rm(home, { recursive: true, force: true })
   }
