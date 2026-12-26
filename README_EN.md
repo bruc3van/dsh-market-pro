@@ -1,6 +1,6 @@
 # DSH Market Pro
 
-<img src="https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/logo.svg" alt="DSH Market Pro logo" width="96" height="96" />
+<img src="https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/logo.png" alt="DSH Market Pro logo" width="96" height="96" />
 
 [![Website](https://img.shields.io/badge/Website-dsh--market--pro.com-0f172a?style=flat-square)](https://dsh-market-pro.com/en/)
 [![npm version](https://img.shields.io/npm/v/dsh-market-pro?style=flat-square)](https://www.npmjs.com/package/dsh-market-pro)
@@ -13,7 +13,7 @@
 
 Powered by the daily-verified community catalog [awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro) (web directory: [dsh-market-pro.com](https://dsh-market-pro.com/en/)), DSH Market Pro brings plugin, skill, and MCP browsing, installation, updates, and connection diagnostics into one interface. It also equips your DSH Agent to audit your environment, compare options, check compatibility, and install via native approval right inside chat.
 
-![Marketplace main view](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace.png)
+![Marketplace main view](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace.png)
 
 ## Installation
 
@@ -109,7 +109,7 @@ Your agent uses `dsh_market_pro` (and companion skill/MCP tools) to:
 2. **Search & verify compatibility** (`featured` / `search` / `detail`) across curated and full catalogs, checking bidirectional DSH compatibility and fallback releases.
 3. **Compare and install via native approval** (`install_plugin`): presents 2–4 options and triggers DSH native approval with explicit build-script authorization after you confirm (falling back to `plugin_manager` for local paths or when unavailable), followed by an optional read-only security review.
 
-![Chat-native AI plugin discovery](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-ai-chat.png)
+![Chat-native AI plugin discovery](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-ai-chat.png)
 
 ### 2. Check & Batch-Update Installed Plugins (`/market-pro`)
 
@@ -135,7 +135,7 @@ Your agent uses `dsh_mcp_pro` to complete a safe end-to-end flow:
 1. **Read-only audit & search** (`list_configured` / `search_featured` / `detail`): skips covered capabilities and compares transport and credential prerequisites.
 2. **Native approval & zero plaintext secrets** (`install_featured` / `install_custom` / `set_enabled`): triggers native approval showing the exact command/URL, working directory, env vars, and headers (plus risk notes for custom servers); auto-binds `${credential:REF}` templates and directs you to **MCP → Configured → Set** to store API keys securely.
 
-![Chat-native AI MCP discovery and approval-gated installation](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-ai-mcp-chat.png)
+![Chat-native AI MCP discovery and approval-gated installation](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-ai-mcp-chat.png)
 
 ### 4. Discover & Directly Install Agent Skills (`/market-pro`)
 
@@ -158,20 +158,20 @@ Your agent uses `dsh_skills_pro` to complete a safe end-to-end flow:
 
 Switch between **Featured**, **Official**, **All**, **Favorites**, and **Installed** under **Plugins**, open the **`Filter`** popover for multi-select categories, **Compatible only**, **npm packages only**, and **Last month**, and sort by **Editorial / Active & popular / Most stars / Weekly downloads / Recently updated**.
 
-![Full catalog multi-select Filter popover with Compatible only, npm packages only, Last month, and category checkboxes](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-filter.png)
+![Full catalog multi-select Filter popover with Compatible only, npm packages only, Last month, and category checkboxes](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-filter.png)
 
-![Full catalog and weekly download badges](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-all.png)
+![Full catalog and weekly download badges](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-all.png)
 
 <details>
 <summary>Expand to view Favorites tab, Official tab & Add Plugin modal</summary>
 
 Star any plugin card to organize and revisit picks under **Favorites**; manage optional/experimental Host bundles and connectors under **Official**, or click **Add plugin** on the tab toolbar to manually install from npm, Git URLs, or local paths with registry selection.
 
-![Plugin Favorites tab](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-favorites.png)
+![Plugin Favorites tab](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-favorites.png)
 
-![Official plugins tab](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-official.png)
+![Official plugins tab](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-official.png)
 
-![Manual plugin install dialog](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-manual-install.png)
+![Manual plugin install dialog](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-manual-install.png)
 
 </details>
 
@@ -179,20 +179,20 @@ Star any plugin card to organize and revisit picks under **Favorites**; manage o
 
 Under **Installed**, filter by **All installed / Updates available / Ignored updates**, toggle plugins live, pick versions with **GitHub release notes**, open **History / Downgrade**, ignore updates, batch-uninstall, or click **Update all (N)** in the top-right header.
 
-![Installed panel](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-installed.png)
+![Installed panel](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-installed.png)
 
 <details>
 <summary>Expand to view Batch Update confirmation, Release Notes, Version Downgrade & AI Review draft</summary>
 
 Batch update confirms every target and upgrades sequentially (`dsh-market-pro` last); single-plugin updates surface GitHub release notes inline, the card `...` menu offers **History / Downgrade**, and **AI review** stages a read-only security review prompt in your chat input box.
 
-![Batch update confirmation](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-batch-update.png)
+![Batch update confirmation](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-batch-update.png)
 
-![Single-plugin update dialog with expanded GitHub release notes](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-update-notes.png)
+![Single-plugin update dialog with expanded GitHub release notes](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-update-notes.png)
 
-![Plugin version history and safe downgrade dialog](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-downgrade.png)
+![Plugin version history and safe downgrade dialog](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-downgrade.png)
 
-![AI review draft](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-sec-check.png)
+![AI review draft](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-sec-check.png)
 
 </details>
 
@@ -202,20 +202,20 @@ Batch update confirms every target and upgrades sequentially (`dsh-market-pro` l
 2. Pick **Chibi Whale**, **Whale Portrait**, or **DSH Light** and inspect the live 2× preview; the optional signature uses your saved value or signed-in display name.
 3. Click **Copy image** to paste into DSH chat, or **Copy text prompt**; structured metadata inside the PNG includes exact install targets (including `dsh-market-pro`) for one-paste replication.
 
-![Share card dialog with the default Chibi Whale style selected](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-dialog.png)
+![Share card dialog with the default Chibi Whale style selected](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-dialog.png)
 
-![Chibi Whale share card with three plugins](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-card.png)
+![Chibi Whale share card with three plugins](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-card.png)
 
 <details>
 <summary>Expand to view Single-Plugin Spotlight Card & other card themes (Whale Portrait / DSH Light)</summary>
 
-![Single-plugin spotlight share card dialog](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-single-dialog.png)
+![Single-plugin spotlight share card dialog](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-single-dialog.png)
 
-![Exported single-plugin spotlight share card](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-single-card.png)
+![Exported single-plugin spotlight share card](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-single-card.png)
 
-![Whale Portrait share card with the same three plugins](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-portrait.png)
+![Whale Portrait share card with the same three plugins](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-portrait.png)
 
-![DSH Light share card with the same three plugins](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-light.png)
+![DSH Light share card with the same three plugins](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-light.png)
 
 </details>
 
@@ -223,28 +223,28 @@ Batch update confirms every target and upgrades sequentially (`dsh-market-pro` l
 
 Browse, install, enable, and manage official DSH connectors (Feishu/Lark, WeCom, DingTalk, Tencent Meeting, Notion, Tencent Docs, Linear, etc.) from the top-level **Connectors** tab with live install status and quick jumps to bundled skills or managed MCPs.
 
-![Official connectors management view](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-connectors.png)
+![Official connectors management view](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-connectors.png)
 
 ### Curated MCP Catalog & Managed Servers
 
 Browse 500 curated servers under **MCP → Featured** (category & transport/no-key filters, one-click add, live startup progress), then switch to **Configured** to manage servers, import from local AI tools, open the settings file, add local notes, and inspect status and tools.
 
-![Curated MCP catalog](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-featured.png)
+![Curated MCP catalog](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-featured.png)
 
-![MCP configured servers management view](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp.png)
+![MCP configured servers management view](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp.png)
 
 <details>
 <summary>Expand to view Local Tool MCP Import, Add MCP (JSON paste import), Test Connection & Tools dialogs</summary>
 
 Click **Import from local tools** to scan Codex, Claude Code, Kimi Code, ZCode, and Antigravity configs (zero secret reading, explicit local command trust confirmation); paste `mcpServers` JSON snippets to auto-fill fields and convert secrets into credentials; click **Test connection** to diagnose handshake latency and errors, or click the **Connected · N tools** pill to search exposed tools.
 
-![Import MCP servers from 5 local AI tools modal](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-import.png)
+![Import MCP servers from 5 local AI tools modal](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-import.png)
 
-![Add MCP modal with JSON paste import](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-add.png)
+![Add MCP modal with JSON paste import](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-add.png)
 
-![MCP connection test diagnostic modal](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-probe.png)
+![MCP connection test diagnostic modal](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-probe.png)
 
-![MCP tools dialog](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-tools.png)
+![MCP tools dialog](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-tools.png)
 
 </details>
 
@@ -252,18 +252,18 @@ Click **Import from local tools** to scan Codex, Claude Code, Kimi Code, ZCode, 
 
 Browse 500 curated All Time skills from skills.sh under **Skills → Featured** with category/source filters and zero-CLI direct installation, or switch to **Installed** to manage skills grouped by source.
 
-![Global Skills Featured page](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-skills.png)
+![Global Skills Featured page](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-skills.png)
 
 <details>
 <summary>Expand to view Direct Install modal, Installed Skills & Conversation Skills tab</summary>
 
 Choose global DSH, shared `.agents`, or project-level `.dsh/skills` in the install modal; view **User / Project / Bundled** groups and delete local skills safely via modal confirmation.
 
-![Curated Skill direct install modal](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-skills-install.png)
+![Curated Skill direct install modal](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-skills-install.png)
 
-![Installed Skills grouped management](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-skills-installed.png)
+![Installed Skills grouped management](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-skills-installed.png)
 
-![Conversation Skills tab](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/conversation-skills.png)
+![Conversation Skills tab](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/conversation-skills.png)
 
 </details>
 
@@ -271,18 +271,18 @@ Choose global DSH, shared `.agents`, or project-level `.dsh/skills` in the insta
 
 Browse curated standalone applications, mobile, desktop, terminal, and IDE extensions across the DSH ecosystem under the **Ecosystem** tab, with direct links to each repository or homepage.
 
-![DSH Ecosystem directory view](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-ecosystem.png)
+![DSH Ecosystem directory view](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-ecosystem.png)
 
 ### Marketplace Settings & Sidebar Shortcut
 
 Toggle the AI discovery assistant, community catalog, randomized featured home page, prerelease update tracking, and anonymous telemetry in **Settings**, or open the marketplace anytime from the right sidebar inside a conversation.
 
-![Marketplace settings view](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-settings.png)
+![Marketplace settings view](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-settings.png)
 
 <details>
 <summary>Expand to view the Right Sidebar shortcut</summary>
 
-![Right sidebar entry](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-sidebar.png)
+![Right sidebar entry](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-sidebar.png)
 
 </details>
 

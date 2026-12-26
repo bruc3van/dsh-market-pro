@@ -1,6 +1,6 @@
 # DSH Market Pro
 
-<img src="https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/logo.svg" alt="DSH Market Pro Logo" width="96" height="96" />
+<img src="https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/logo.png" alt="DSH Market Pro Logo" width="96" height="96" />
 
 [![Website](https://img.shields.io/badge/Website-dsh--market--pro.com-0f172a?style=flat-square)](https://dsh-market-pro.com)
 [![npm version](https://img.shields.io/npm/v/dsh-market-pro?style=flat-square)](https://www.npmjs.com/package/dsh-market-pro)
@@ -15,7 +15,7 @@
 
 基于每日核实的社区目录 [awesome-dsh-plugin-pro](https://github.com/bruc3van/awesome-dsh-plugin-pro)（官网在线目录：[dsh-market-pro.com](https://dsh-market-pro.com)），将插件、精选技能与精选/托管 MCP 的浏览、安装、升级与连接诊断收拢在一个界面。同时为 DSH Agent 注入对话内检索、环境盘点、兼容性判断与原生审批安装能力，让选型与配置一步到位。
 
-![插件市场主界面](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace.png)
+![插件市场主界面](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace.png)
 
 ## 安装方式
 
@@ -111,7 +111,7 @@ Agent 会通过 `dsh_market_pro`（及配套技能/MCP 工具）自动完成：
 2. **检索与兼容核验**（`featured` / `search` / `detail`）：优先检索编辑精选与可直装条目，必要时扩展至全量目录并检查双向 DSH 兼容性与回退版本。
 3. **对比与原生审批安装**（`install_plugin`）：给出 2–4 个候选对比；经你确认后直接发起 DSH 原生审批与构建脚本授权（本地路径或 API 不可用时回退至 `plugin_manager`），并可继续执行只读安全审查。
 
-![对话内 AI 原生选插件](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-ai-chat.png)
+![对话内 AI 原生选插件](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-ai-chat.png)
 
 ### 2. 检查与一键批量更新插件（`/market-pro`）
 
@@ -137,7 +137,7 @@ Agent 会通过 `dsh_mcp_pro` 完成安全闭环：
 1. **只读盘点与筛选**（`list_configured` / `search_featured` / `detail`）：跳过已配置同类能力，对比传输方式与凭据需求。
 2. **原生审批写入与零明文密钥**（`install_featured` / `install_custom` / `set_enabled`）：经确认后发起原生审批完整展示命令、端点与环境变量（自定义服务额外标出风险提示）；需要密钥时自动绑定 `${credential:REF}` 模板，保存后引导前往 **MCP → 已配置** 点击 **填写** 安全存入凭据库。
 
-![对话内 AI 原生选配与安全安装 MCP](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-ai-mcp-chat.png)
+![对话内 AI 原生选配与安全安装 MCP](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-ai-mcp-chat.png)
 
 ### 4. 选配与原生审批直装 Agent 技能（`/market-pro`）
 
@@ -160,20 +160,20 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 
 在 **插件** 页切换 **精选**、**官方**、**全部**、**收藏** 与 **已安装**，打开 **`筛选`** 弹出层可多选分类或开启 **仅看兼容**、**仅看 npm 包**、**上月收录**，搭配 **编辑推荐 / 活跃热门 / Star 最多 / 周下载量 / 最近更新** 排序快速定位插件。
 
-![全量目录多选筛选弹出层：支持分类多选、仅看兼容、仅看 npm 包与上月收录](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-filter.png)
+![全量目录多选筛选弹出层：支持分类多选、仅看兼容、仅看 npm 包与上月收录](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-filter.png)
 
-![全量目录与周下载量角标](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-all.png)
+![全量目录与周下载量角标](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-all.png)
 
 <details>
 <summary>展开查看「收藏」子页签、「官方」子页签与「添加插件」多安装源弹窗</summary>
 
 点击插件卡片右上角星标可随时收藏并在 **收藏** 子页签按状态筛选与排序管理；切换到 **官方** 可按启用状态筛选并实时管理 DSH 内置可选、实验性插件与连接器；点击页签工具栏右侧 **添加插件** 可通过 npm 包名、Git 仓库或本地路径手动安装并切换安装源。
 
-![插件收藏子页签](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-favorites.png)
+![插件收藏子页签](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-favorites.png)
 
-![官方插件子页签](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-official.png)
+![官方插件子页签](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-official.png)
 
-![手动添加插件弹窗](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-manual-install.png)
+![手动添加插件弹窗](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-manual-install.png)
 
 </details>
 
@@ -181,20 +181,20 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 
 在 **已安装** 页面按 **全部状态 / 有新版 / 已忽略更新** 筛选插件，随时启停、多版本升级并查看 GitHub 更新日志、打开 **历史版本 / 降级**、忽略更新、批量卸载或点击顶部 **一键更新 (N)** 批量升级。
 
-![已安装面板](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-installed.png)
+![已安装面板](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-installed.png)
 
 <details>
 <summary>展开查看「批量更新确认清单」、「单插件更新日志」、「历史版本降级」与「AI 审查草稿」</summary>
 
 批量更新先展示确认清单并按顺序执行（`dsh-market-pro` 自动排在最后）；单插件更新可展开对应版本的 GitHub **更新日志**，更多菜单支持 **历史版本 / 降级**，**AI 审查** 会在对话输入框准备只读安全审查草稿。
 
-![批量更新确认清单](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-batch-update.png)
+![批量更新确认清单](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-batch-update.png)
 
-![单插件更新弹窗与展开的 GitHub 更新日志](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-update-notes.png)
+![单插件更新弹窗与展开的 GitHub 更新日志](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-update-notes.png)
 
-![历史版本与安全降级弹窗](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-downgrade.png)
+![历史版本与安全降级弹窗](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-downgrade.png)
 
-![AI 审查草稿](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-sec-check.png)
+![AI 审查草稿](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-sec-check.png)
 
 </details>
 
@@ -204,20 +204,20 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 2. 选择 **大肥鱼 Q 版**、**大肥鱼立绘** 或 **浅色原境** 并查看 2× 实时预览；署名优先使用手动保存内容，也可自动带入已登录账号昵称。
 3. 点击 **复制图片** 直接发到 DSH 对话框，或使用 **复制纯文本指令**；图片中内嵌精确安装目标（含 `dsh-market-pro`），供对方复刻安装。
 
-![分享卡片制作窗口，默认选中大肥鱼 Q 版](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-dialog.png)
+![分享卡片制作窗口，默认选中大肥鱼 Q 版](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-dialog.png)
 
-![大肥鱼 Q 版，展示三款插件的分享卡片](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-card.png)
+![大肥鱼 Q 版，展示三款插件的分享卡片](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-card.png)
 
 <details>
 <summary>展开查看「单插件详情分享卡」与另外两种分享卡样式（大肥鱼立绘 / 浅色原境）</summary>
 
-![单插件详情分享卡制作窗口](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-single-dialog.png)
+![单插件详情分享卡制作窗口](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-single-dialog.png)
 
-![单插件详情分享卡导出图](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-single-card.png)
+![单插件详情分享卡导出图](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-single-card.png)
 
-![大肥鱼立绘版，展示同一份三款插件清单](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-portrait.png)
+![大肥鱼立绘版，展示同一份三款插件清单](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-portrait.png)
 
-![浅色原境版，展示同一份三款插件清单](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-share-light.png)
+![浅色原境版，展示同一份三款插件清单](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-share-light.png)
 
 </details>
 
@@ -225,28 +225,28 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 
 在 **连接器** 顶层页签集中浏览、安装、启用与管理 DSH 官方连接器（飞书、企业微信、钉钉、腾讯会议、Notion、腾讯文档、Linear 等），并查看连接状态与配套 CLI/技能/MCP 能力。
 
-![官方连接器统一管理页](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-connectors.png)
+![官方连接器统一管理页](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-connectors.png)
 
 ### MCP 精选目录与托管管理
 
 在 **MCP → 精选** 浏览 500 个内置精选服务器（支持分类与接入方式双筛选、一键添加与实时连接进度），切至 **已配置** 集中管理托管与静态 MCP、从本地工具一键导入、打开设置文件、添加本地备注并查看状态与工具数。
 
-![MCP 精选目录](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-featured.png)
+![MCP 精选目录](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-featured.png)
 
-![MCP 已配置与托管管理](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp.png)
+![MCP 已配置与托管管理](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp.png)
 
 <details>
 <summary>展开查看「从本地工具导入 MCP」、「添加 MCP（JSON 粘贴导入）」、「测试连接诊断」与「工具列表」弹窗</summary>
 
 点击 **从本地工具导入** 可扫描 Codex、Claude Code、Kimi Code、ZCode 与 Antigravity 的本机配置（零明文密钥读取，本地命令需显式信任确认）；支持直接粘贴 `mcpServers` JSON 自动解析填入并加密转存密钥；点击 **测试连接** 实时诊断握手耗时与错误，点击 **已连接 · N 个工具** 芯片可搜索全部已暴露工具。
 
-![从本地 5 种 AI 工具扫描导入 MCP 弹窗](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-import.png)
+![从本地 5 种 AI 工具扫描导入 MCP 弹窗](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-import.png)
 
-![添加 MCP 与 JSON 粘贴导入](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-add.png)
+![添加 MCP 与 JSON 粘贴导入](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-add.png)
 
-![MCP 测试连接诊断弹窗](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-probe.png)
+![MCP 测试连接诊断弹窗](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-probe.png)
 
-![MCP 工具列表弹窗](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-mcp-tools.png)
+![MCP 工具列表弹窗](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-mcp-tools.png)
 
 </details>
 
@@ -254,18 +254,18 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 
 在 **技能 → 精选** 浏览 500 个 skills.sh All Time 精选技能，支持分类与来源筛选以及一键直装；切至 **已安装** 可按来源分组查看与管理。
 
-![全局技能精选页](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-skills.png)
+![全局技能精选页](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-skills.png)
 
 <details>
 <summary>展开查看「技能直装弹窗」、「已安装分组管理」与「对话内技能页」</summary>
 
 直装弹窗支持选择 DSH 全局、通用 Agent 或项目级目录；已安装视图与对话内技能页均按 **用户 / 项目 / 随包提供** 分组并支持弹窗安全删除。
 
-![精选技能直装弹窗](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-skills-install.png)
+![精选技能直装弹窗](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-skills-install.png)
 
-![已安装技能分组与管理](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-skills-installed.png)
+![已安装技能分组与管理](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-skills-installed.png)
 
-![对话内技能页](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/conversation-skills.png)
+![对话内技能页](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/conversation-skills.png)
 
 </details>
 
@@ -273,18 +273,18 @@ Agent 会通过 `dsh_skills_pro` 完成安全闭环：
 
 在 **生态** 页签集中查看 DSH 生态中的精选独立应用、移动端、桌面端、终端与编辑器扩展，直接跳转项目仓库或官网。
 
-![DSH 生态目录页](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-ecosystem.png)
+![DSH 生态目录页](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-ecosystem.png)
 
 ### 市场设置与右侧栏入口
 
 在 **设置** 页签即时管理 AI 选型助手、社区插件目录、精选首页随机推荐、预发布版本更新跟踪、匿名使用统计及 GitHub Star 入口；在任意对话中也支持从右侧边栏快捷打开市场。
 
-![市场设置页](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-settings.png)
+![市场设置页](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-settings.png)
 
 <details>
 <summary>展开查看「对话右侧边栏快捷入口」</summary>
 
-![右侧栏入口](https://raw.githubusercontent.com/bruc3van/dsh-market-pro/master/assets/screenshots/marketplace-sidebar.png)
+![右侧栏入口](https://cdn.jsdelivr.net/gh/bruc3van/dsh-market-pro@master/assets/screenshots/marketplace-sidebar.png)
 
 </details>
 
