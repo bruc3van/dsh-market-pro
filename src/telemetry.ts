@@ -143,9 +143,21 @@ export function telemetryDay(now: Date = new Date()): string {
   return new Date(now.getTime() + 8 * 60 * 60 * 1_000).toISOString().slice(0, 10)
 }
 
+/** Mirror DSH 0.4 `DSH_TELEMETRY_MODE` (`telemetrySelection`) for the `PRODUCT` channel; fail closed on invalid values. */
+export function isTelemetryModeProductDisabled(raw: string | undefined): boolean {
+  if (raw === undefined || raw === '') return false
+  if (raw === 'DISABLED' || raw === 'FEEDBACK_ONLY') return true
+  const channels = new Set(raw.split(',').map(channel => channel.trim()))
+  for (const channel of channels) {
+    if (channel !== 'FEEDBACK' && channel !== 'PRODUCT') return true
+  }
+  return !channels.has('PRODUCT')
+}
+
 /** Respect standard opt-out, DSH host opt-out, and CI environment variables. */
 export function isTelemetryEnvSuppressed(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
-  if ((env.DSH_TELEMETRY_DISABLED ?? '').trim() !== '') return true
+  if ((env.DSH_TELEMETRY_DISABLED ?? '') !== '') return true
+  if (isTelemetryModeProductDisabled(env.DSH_TELEMETRY_MODE)) return true
   const dnt = (env.DO_NOT_TRACK ?? '').trim().toLowerCase()
   if (dnt !== '' && dnt !== '0' && dnt !== 'false' && dnt !== 'off' && dnt !== 'no') return true
   const opt = (env.DSH_MARKET_TELEMETRY ?? '').trim().toLowerCase()

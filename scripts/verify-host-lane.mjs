@@ -5,7 +5,7 @@
  * suite there. Tests read their expected baseline from package.json, so no test
  * content is patched.
  *
- * Usage: node scripts/verify-host-lane.mjs [dsh03|next|rc5]
+ * Usage: node scripts/verify-host-lane.mjs [dsh04|dsh03|next|rc5]
  */
 import { mkdtemp, cp, readFile, writeFile, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
@@ -14,6 +14,14 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const LANES = {
+  dsh04: {
+    dsh: '0.4.0-rc.1',
+    cordis: '4.3.0',
+    loader: '1.3.0',
+    schemastery: '3.21.0',
+    react: '19.3.1',
+    typesReact: '19.3.3',
+  },
   dsh03: {
     dsh: '0.3.0-rc.2',
     cordis: '4.2.0',
@@ -78,7 +86,7 @@ try {
   for (const name of Object.keys(manifest.devDependencies)) {
     if (name.startsWith('@deepseek-ai/dsh-')) manifest.devDependencies[name] = lane.dsh
   }
-  if (laneName === 'dsh03') {
+  if (laneName === 'dsh03' || laneName === 'dsh04') {
     for (const name of ['tools', 'tool-registry-ptc', 'scope', 'system-prompt', 'session-data-persisted', 'session-projection', 'official-bundles']) {
       manifest.devDependencies['@deepseek-ai/dsh-' + name] = lane.dsh
     }

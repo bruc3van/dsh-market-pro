@@ -70,12 +70,19 @@ test('official Plugins tab waits for declaration and keeps review separate from 
   assert.equal(injected.install, undefined, 'do not collide with the owner install prop')
   const page = MarketPluginTab({ ...injected,
     install: () => { throw new Error('not a review') },
-    update: () => { throw new Error('not a market action') }, openPackage: () => {},
+    update: () => { throw new Error('not a market action') },
+    openPackage: () => {},
+    page: 'sub-page',
+    openPage: () => { throw new Error('not a market action') },
+    closePage: () => { throw new Error('not a market action') },
   })
   assert.equal(page.props.className, 'dsh_market_pluginTab')
   const tabMarket = page.props.children.props.children
   assert.equal(tabMarket.props.install, review)
   assert.equal(tabMarket.props.update, undefined)
+  assert.equal(tabMarket.props.page, undefined)
+  assert.equal(tabMarket.props.openPage, undefined)
+  assert.equal(tabMarket.props.closePage, undefined)
   assert.equal(tabMarket.props.directInstaller, face.directInstaller)
   tabMarket.props.close()
   assert.equal(selected, null)

@@ -14,13 +14,20 @@ import {
 // Node strip-only mode, so `applyMarket` lifecycle tests run against `lib/plugin.js` built by `pnpm run check`.
 import { applyMarket } from '../lib/plugin.js'
 import { Config } from '../src/index.ts'
-import { initialDomainState, type SafeMarketDomainState } from '../src/store.ts'
+import { detectDshVersion } from '../src/hostRuntime.ts'
+import {
+  initialDomainState,
+  initialTelemetryDomainState,
+  type SafeMarketDomainState,
+  type SafeMarketTelemetryState,
+} from '../src/store.ts'
 import {
   classifyInstallError,
   createTelemetryReporter,
   detectHostKind,
   extractInstallErrorDetail,
   isTelemetryEnvSuppressed,
+  isTelemetryModeProductDisabled,
   sanitizeEcosystemTarget,
   sanitizeMcpTarget,
   sanitizePluginTarget,
@@ -33,6 +40,7 @@ test('isTelemetryEnvSuppressed honors DSH_TELEMETRY_DISABLED, DO_NOT_TRACK, DSH_
   assert.equal(isTelemetryEnvSuppressed({}), false)
   assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_DISABLED: '1' }), true)
   assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_DISABLED: '0' }), true)
+  assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_DISABLED: '   ' }), true)
   assert.equal(isTelemetryEnvSuppressed({ DO_NOT_TRACK: '1' }), true)
   assert.equal(isTelemetryEnvSuppressed({ DO_NOT_TRACK: 'yes' }), true)
   assert.equal(isTelemetryEnvSuppressed({ DO_NOT_TRACK: 'on' }), true)
@@ -44,6 +52,25 @@ test('isTelemetryEnvSuppressed honors DSH_TELEMETRY_DISABLED, DO_NOT_TRACK, DSH_
   assert.equal(isTelemetryEnvSuppressed({ DSH_MARKET_TELEMETRY: '0' }), true)
   assert.equal(isTelemetryEnvSuppressed({ DSH_MARKET_TELEMETRY: 'false' }), true)
   assert.equal(isTelemetryEnvSuppressed({ CI: 'true' }), true)
+  assert.equal(isTelemetryModeProductDisabled(undefined), false)
+  assert.equal(isTelemetryModeProductDisabled(''), false)
+  assert.equal(isTelemetryModeProductDisabled('PRODUCT'), false)
+  assert.equal(isTelemetryModeProductDisabled('FEEDBACK,PRODUCT'), false)
+  assert.equal(isTelemetryModeProductDisabled('FEEDBACK, PRODUCT'), false)
+  assert.equal(isTelemetryModeProductDisabled('DISABLED'), true)
+  assert.equal(isTelemetryModeProductDisabled(' DISABLED '), true)
+  assert.equal(isTelemetryModeProductDisabled('   '), true)
+  assert.equal(isTelemetryModeProductDisabled(' PRODUCT '), false)
+  assert.equal(isTelemetryModeProductDisabled('FEEDBACK_ONLY'), true)
+  assert.equal(isTelemetryModeProductDisabled('FEEDBACK'), true)
+  assert.equal(isTelemetryModeProductDisabled('INVALID'), true)
+  assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_MODE: 'DISABLED' }), true)
+  assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_MODE: '   ' }), true)
+  assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_MODE: 'FEEDBACK_ONLY' }), true)
+  assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_MODE: 'FEEDBACK' }), true)
+  assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_MODE: 'BOGUS' }), true)
+  assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_MODE: 'PRODUCT' }), false)
+  assert.equal(isTelemetryEnvSuppressed({ DSH_TELEMETRY_MODE: 'FEEDBACK,PRODUCT' }), false)
 })
 
 test('isOfficialCatalogBase accepts only official default and mirror catalog URLs', () => {
@@ -867,7 +894,7 @@ test('createTelemetryReporter reports share_card closed enums safely and isolate
   isolatedReporter.dispose()
 })
 
-async function createTempHostContext() {
+async function createTempHostContext(profileOverrides: Readonly<Record<string, unknown>> = {}) {
   const home = await mkdtemp(join(tmpdir(), 'dsh-market-telemetry-'))
   const profileDir = join(home, 'profiles', 'web')
   await mkdir(profileDir, { recursive: true })
@@ -888,6 +915,7 @@ async function createTempHostContext() {
     // Keep both `overlays` (0.2.2-rc.5) and `overlayPaths` (0.2.3-alpha.3+) so both host lanes pass.
     overlays: [], overlayPaths: [],
     telemetryDisabledEnv: undefined,
+    ...profileOverrides,
   })
   ctx.provide('settings', {
     configure: () => () => {},
@@ -1171,4 +1199,115 @@ test('sanitizeEcosystemTarget maps bruc3van/dsh-desktop-pro to bruc3van/dsmatrix
   await new Promise(resolve => setTimeout(resolve, 50))
   assert.equal(batchAttempts, 2)
   retryReporter.dispose()
+})
+
+test('applyMarket honors DSH 0.4 ProfileContext.runtimeVersion and telemetryModeEnv', async () => {
+  const envBackup = {
+    CI: process.env.CI,
+    DO_NOT_TRACK: process.env.DO_NOT_TRACK,
+    DSH_TELEMETRY_DISABLED: process.env.DSH_TELEMETRY_DISABLED,
+    DSH_TELEMETRY_MODE: process.env.DSH_TELEMETRY_MODE,
+    DSH_MARKET_TELEMETRY: process.env.DSH_MARKET_TELEMETRY,
+  }
+  delete process.env.CI
+  delete process.env.DO_NOT_TRACK
+  delete process.env.DSH_TELEMETRY_DISABLED
+  delete process.env.DSH_TELEMETRY_MODE
+  delete process.env.DSH_MARKET_TELEMETRY
+
+  const originalFetch = globalThis.fetch
+  const runCase = async (profileOverrides: Readonly<Record<string, unknown>>) => {
+    const { home, ctx, config } = await createTempHostContext(profileOverrides)
+    let storedGlobal: SafeMarketDomainState = { ...initialDomainState }
+    let storedTelemetry: SafeMarketTelemetryState = { ...initialTelemetryDomainState }
+    const telemetryRequests: Array<Record<string, unknown>> = []
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      telemetryRequests.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+      return new Response(JSON.stringify({ ok: true }), { status: 202 })
+    }) as typeof fetch
+
+    ctx.provide('storageDomain', {
+      open: async (spec: { readonly name?: string }) => {
+        if (spec?.name === 'safe_market_telemetry') {
+          return {
+            name: 'safe_market_telemetry',
+            global: {
+              get: () => storedTelemetry,
+              set: async (next: SafeMarketTelemetryState) => { storedTelemetry = next },
+            },
+            close: async () => {},
+          }
+        }
+        return {
+          name: 'safe_market',
+          global: {
+            get: () => storedGlobal,
+            set: async (next: SafeMarketDomainState) => { storedGlobal = next },
+          },
+          close: async () => {},
+        }
+      },
+    })
+
+    try {
+      const fiber = mountMarketPlugin(ctx, config)
+      await fiber.await()
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      const runtime = ctx.get('dshMarketPro' as never) as {
+        describe(): { profile: string; version: string; dshVersion?: string; telemetrySuppressedByEnv?: boolean }
+        reportTelemetry(event: { kind: 'client_hello'; hostKind: 'desktop'; locale: 'zh' }): { ok: boolean }
+      }
+      const env = runtime.describe()
+      runtime.reportTelemetry({ kind: 'client_hello', hostKind: 'desktop', locale: 'zh' })
+      await new Promise(resolve => setTimeout(resolve, 30))
+      await fiber.dispose()
+      return { env, telemetryRequests, storedGlobal, storedTelemetry }
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  }
+
+  try {
+    // 1. FEEDBACK_ONLY suppresses product telemetry and never mints a telemetryId or sends requests.
+    const feedbackOnly = await runCase({ runtimeVersion: '0.4.0-rc.1', telemetryModeEnv: 'FEEDBACK_ONLY' })
+    assert.equal(feedbackOnly.env.dshVersion, '0.4.0-rc.1')
+    assert.equal(feedbackOnly.env.telemetrySuppressedByEnv, true)
+    assert.deepEqual(feedbackOnly.telemetryRequests, [])
+    assert.equal(feedbackOnly.storedTelemetry.telemetryId, '')
+    assert.equal(feedbackOnly.storedGlobal.telemetryId, '')
+
+    // 2. Whitespace-only telemetryDisabledEnv and telemetryModeEnv both fail closed.
+    const whitespaceDisabled = await runCase({ runtimeVersion: '0.4.0-rc.1', telemetryDisabledEnv: '   ' })
+    assert.equal(whitespaceDisabled.env.telemetrySuppressedByEnv, true)
+    assert.deepEqual(whitespaceDisabled.telemetryRequests, [])
+    assert.equal(whitespaceDisabled.storedTelemetry.telemetryId, '')
+
+    const whitespaceMode = await runCase({ runtimeVersion: '0.4.0-rc.1', telemetryModeEnv: '   ' })
+    assert.equal(whitespaceMode.env.telemetrySuppressedByEnv, true)
+    assert.deepEqual(whitespaceMode.telemetryRequests, [])
+    assert.equal(whitespaceMode.storedTelemetry.telemetryId, '')
+
+    // 3. Positive control: PRODUCT allows ping carrying the launcher runtimeVersion and persists telemetryId.
+    const productEnabled = await runCase({ runtimeVersion: '0.4.0-rc.1', telemetryModeEnv: 'PRODUCT' })
+    assert.equal(productEnabled.env.dshVersion, '0.4.0-rc.1')
+    assert.equal(productEnabled.env.telemetrySuppressedByEnv, false)
+    assert.equal(productEnabled.telemetryRequests.length, 1)
+    assert.equal(productEnabled.telemetryRequests[0]?.event, 'ping')
+    assert.equal(productEnabled.telemetryRequests[0]?.dshVersion, '0.4.0-rc.1')
+    assert.notEqual(productEnabled.storedTelemetry.telemetryId, '')
+
+    // 4. Invalid or overlong runtimeVersion falls back to detectDshVersion().
+    const expectedFallback = detectDshVersion()
+    const invalidVer = await runCase({ runtimeVersion: 'not-a-semver', telemetryModeEnv: 'FEEDBACK_ONLY' })
+    assert.equal(invalidVer.env.dshVersion, expectedFallback)
+    const overlongVer = await runCase({ runtimeVersion: `1.0.0-${'a'.repeat(100)}`, telemetryModeEnv: 'FEEDBACK_ONLY' })
+    assert.equal(overlongVer.env.dshVersion, expectedFallback)
+  } finally {
+    globalThis.fetch = originalFetch
+    for (const [key, value] of Object.entries(envBackup)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
 })

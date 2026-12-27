@@ -63,6 +63,11 @@ test('satisfiesDshRange and classifyRangeDirection handle bidirectional ranges a
   assert.equal(satisfiesDshRange('0.3.0-rc.1', '>=0.2.2-rc.1 <0.3.0-0'), false)
   assert.equal(satisfiesDshRange('0.3.0-rc.2', '>=0.2.2-rc.1 <0.3.0'), true)
   assert.equal(satisfiesDshRange('0.3.0-rc.2', '>=0.2.2-rc.1 <0.3.0-0'), false)
+  assert.equal(satisfiesDshRange('0.4.0-rc.1', '>=0.2.2-rc.1 <0.4.0'), true)
+  assert.equal(satisfiesDshRange('0.4.0-rc.1', '>=0.2.2-rc.1 <0.4.0-0'), false)
+  assert.equal(satisfiesDshRange('0.4.0-rc.1', '>=0.2.2-rc.1 <0.5.0'), true)
+  assert.equal(satisfiesDshRange('0.4.0', '>=0.2.2-rc.1 <0.4.0'), false)
+  assert.equal(satisfiesDshRange('0.4.0', '>=0.2.2-rc.1 <0.5.0'), true)
   assert.equal(satisfiesDshRange('0.2.2-rc.1+exp.sha', '>=0.2.2-rc.1 <0.3.0-0'), true)
 
   // Caret, tilde, hyphen, and OR union ranges.
@@ -145,6 +150,11 @@ test('satisfiesDshRange matches real node-semver from @deepseek-ai/dsh-app-boot 
     ['0.3.0-rc.1', '>=0.2.2-rc.1 <0.3.0-0'],
     ['0.3.0-rc.2', '>=0.2.2-rc.1 <0.3.0'],
     ['0.3.0-rc.2', '>=0.2.2-rc.1 <0.3.0-0'],
+    ['0.4.0-rc.1', '>=0.2.2-rc.1 <0.4.0'],
+    ['0.4.0-rc.1', '>=0.2.2-rc.1 <0.4.0-0'],
+    ['0.4.0-rc.1', '>=0.2.2-rc.1 <0.5.0'],
+    ['0.4.0', '>=0.2.2-rc.1 <0.4.0'],
+    ['0.4.0', '>=0.2.2-rc.1 <0.5.0'],
     ['0.3.0', '>=0.2.2-rc.1 <0.3.0-0'],
     ['0.2.2-rc.1+build.7', '>=0.2.2-rc.1 <0.3.0-0'],
     ['0.1.0-rc.8', '^0.1.0-rc.6'],

@@ -56,3 +56,6 @@ jobs:
       - name: Verify DSH 0.3.0-rc.2
         if: matrix.os == 'ubuntu-latest'
         run: pnpm run verify:lane:dsh03
+      - name: Verify DSH 0.4.0-rc.1
+        if: matrix.os == 'ubuntu-latest'
+        run: pnpm run verify:lane:dsh04

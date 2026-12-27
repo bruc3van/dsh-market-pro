@@ -52,7 +52,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   // dotted `ctx.remote.dshMarketPro` read — that path walks the cordis fiber
   // chain and stops at the Loader's runtime-less internal forks between a
   // plugin entry and the root fiber. The plugin resolves the namespace
-  // service through `ctx.reflect.get('remote.dshMarketPro')` instead
+  // service through `reflectRemote(ctx, 'dshMarketPro')` (`remote:dshMarketPro`,
+  // falling back to `remote.dshMarketPro` on pre-0.4 hosts) instead
   // (see client/index.ts).
   /** The `dshMarketPro` namespace face mounted under `ctx.remote.dshMarketPro`. */
   interface TypertRemoteNamespace$6473684d61726b657450726f {

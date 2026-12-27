@@ -749,7 +749,8 @@ test('registerMarketAiTool dynamically registers and withdraws tool on settings 
         }
       }
     }
-    const def = registered.get(MARKET_TOOL_NAME)!.def as { parameters: unknown; output: { schema: unknown } }
+    const def = registered.get(MARKET_TOOL_NAME)!.def as { host?: string; parameters: unknown; output: { schema: unknown } }
+    assert.equal(def.host, 'independent')
     checkSchema(def.parameters)
     checkSchema(def.output.schema)
 

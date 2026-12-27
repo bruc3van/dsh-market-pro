@@ -61,7 +61,8 @@ import { createBatchUninstaller } from './batchUninstall.ts'
 import { createClientCatalogCache } from './catalogCache.ts'
 import { createFavoritesController } from './favoritesController.ts'
 import { createDirectInstaller, type InstallHost } from './directInstall.ts'
-import { getPluginManager, invalidatePluginManagerCache } from './pluginManager.ts'
+import { getPluginManager, invalidatePluginManagerCache, reflectRemote } from './pluginManager.ts'
+import { createHostFolderOpener } from './folderOpener.ts'
 import { createOfficialBundlesController } from './officialBundles.ts'
 import { createConnectorAccountsController, pickConnectorText, type ConnectorAccountsHost } from './connectorAccounts.ts'
 import { createOfficialConnectorsController } from './officialConnectors.ts'
@@ -178,12 +179,6 @@ interface SafeMarketFace {
   listFavorites?(): Promise<{ ok: true; value: MarketFavoritesResult } | { ok: false; error: { code: string; message: string } }>
   upsertFavorites?(request: UpsertFavoritesRequest): Promise<{ ok: true; value: MarketFavoritesResult } | { ok: false; error: { code: string; message: string } }>
   removeFavorite?(request: RemoveFavoriteRequest): Promise<{ ok: true; value: MarketFavoritesResult } | { ok: false; error: { code: string; message: string } }>
-}
-
-/** The slice of the Host's session namespace the folder action calls. */
-interface SessionPathFace {
-  canOpenWorkspacePath(): Promise<{ ok: true; value: boolean } | { ok: false; error: { code: string; message: string } }>
-  openWorkspacePath(request: { path: string }): Promise<{ ok: true; value: { opened: true } } | { ok: false; error: { code: string; message: string } }>
 }
 
 const defaultSettings = (): SafeMarketSettings => ({
@@ -458,7 +453,7 @@ export function apply(ctx: ClientContext): void {
 
   ctx.effect(async () => {
     const dispose = await ctx.remote.$mount(SAFE_MARKET_REMOTE)
-    const mounted = (ctx.reflect as unknown as { get(name: string): unknown }).get('remote.dshMarketPro') as SafeMarketFace | undefined
+    const mounted = reflectRemote<SafeMarketFace>(ctx, 'dshMarketPro')
     market = mounted
     if (mounted === undefined) {
       throw new Error('dsh-market-pro: the dshMarketPro Remote namespace did not mount')
@@ -754,7 +749,7 @@ export function apply(ctx: ClientContext): void {
   }
 
   const directInstaller = createDirectInstaller(
-    () => ctx.reflect.get('remote.pluginManager') as InstallHost | undefined,
+    () => reflectRemote<InstallHost>(ctx, 'pluginManager'),
     (outcome) => {
       if (outcome.manual && !isInstallSpec(outcome.spec)) return
       const errorCode = outcome.result === 'failed' ? classifyInstallError(outcome.message, outcome) : undefined
@@ -888,9 +883,8 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'dsh-market-pro: official bundles sync')
 
-  const reflect = (name: string): unknown => (ctx.reflect as unknown as { get(name: string): unknown }).get(name)
   const connectorAccounts = createConnectorAccountsController({
-    host: () => reflect('remote.connectorAccounts') as ConnectorAccountsHost | undefined,
+    host: () => reflectRemote<ConnectorAccountsHost>(ctx, 'connectorAccounts'),
     onNotice: (key, notice) => {
       const english = t('lang') === 'en'
       const text = pickConnectorText(notice, english)
@@ -967,7 +961,7 @@ export function apply(ctx: ClientContext): void {
   }, 'dsh-market-pro: official connectors sync')
   const pluginUpdater = createPluginUpdater(
     () => getPluginManager(ctx),
-    () => ctx.reflect.get('remote.pluginMarket') as UpdateMarketHost | undefined,
+    () => reflectRemote<UpdateMarketHost>(ctx, 'pluginMarket'),
     () => scope.getSnapshot().dshVersion,
     undefined,
     () => scope.getSnapshot().value.includePrereleaseUpdates,
@@ -1193,22 +1187,7 @@ export function apply(ctx: ClientContext): void {
     })
   }), 'dsh-market-pro: batch uninstall notifications')
 
-  // The Host's own path opener (the session namespace the conversation UI
-  // uses for opening files). It re-verifies the path on the Host and reports
-  // whether this deployment has a desktop to open it on at all.
-  const sessionRemote = (): SessionPathFace | undefined => ctx.reflect.get('remote.session') as SessionPathFace | undefined
-  const canOpenFolder = async (): Promise<boolean> => {
-    const remote = sessionRemote()
-    if (remote === undefined) return false
-    const result = await remote.canOpenWorkspacePath()
-    return result.ok && result.value
-  }
-  const openFolder = async (path: string): Promise<void> => {
-    const remote = sessionRemote()
-    if (remote === undefined) throw new Error('the session Remote is not mounted')
-    const result = await remote.openWorkspacePath({ path })
-    if (!result.ok) throw new Error(result.error.message)
-  }
+  const { canOpenFolder, openFolder } = createHostFolderOpener(ctx)
 
   const installFeaturedSkill = async (
     request: InstallFeaturedSkillRequest,
@@ -1349,10 +1328,10 @@ export function apply(ctx: ClientContext): void {
   // The MCP page reads the official manager, Settings and credential Remotes
   // directly; only the facts they cannot carry come through this market.
   const mcp = createMcpController({
-    manager: () => reflect('remote.mcpManager') as McpManagerFace | undefined,
-    settings: () => reflect('remote.settings') as McpSettingsFace | undefined,
-    credentials: () => reflect('remote.credentials') as McpCredentialsFace | undefined,
-    plugins: () => reflect('remote.pluginManager') as McpPluginsFace | undefined,
+    manager: () => reflectRemote<McpManagerFace>(ctx, 'mcpManager'),
+    settings: () => reflectRemote<McpSettingsFace>(ctx, 'settings'),
+    credentials: () => reflectRemote<McpCredentialsFace>(ctx, 'credentials'),
+    plugins: () => reflectRemote<McpPluginsFace>(ctx, 'pluginManager'),
     inspect: async () => {
       const remote = market
       if (remote === undefined) throw new Error('the dshMarketPro Remote is not mounted')

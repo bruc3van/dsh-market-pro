@@ -1,5 +1,5 @@
 /**
- * Browser-side live controller over DSH's `remote.connectorAccounts` stream.
+ * Browser-side live controller over DSH's `remote:connectorAccounts` stream.
  *
  * Uses purely structural types so the client bundle never imports
  * `@deepseek-ai/dsh-client-ui-connector-account` at runtime and stays
@@ -80,7 +80,7 @@ export interface ConnectorAccountsFrame {
 
 type RemoteReply<T> = { ok: true; value: T } | { ok: false; error: { code?: string; message: string } }
 
-/** Structural face of `ctx.reflect.get('remote.connectorAccounts')`. */
+/** Structural face of `remote:connectorAccounts` (with `remote.connectorAccounts` fallback on pre-0.4 hosts). */
 export interface ConnectorAccountsHost {
   watch(signal?: AbortSignal): AsyncIterable<ConnectorAccountsFrame> & { dispose?(): void }
   start(key: string, operation: string): Promise<RemoteReply<string>>

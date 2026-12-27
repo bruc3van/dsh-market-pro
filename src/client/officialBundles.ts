@@ -125,6 +125,7 @@ const RC_MORE_BUNDLES: readonly string[] = [
   '@deepseek-ai/dsh-experimental-session-search',
   '@deepseek-ai/dsh-experimental-session-titles-bundle',
   '@deepseek-ai/dsh-experimental-badge-skill-bundle',
+  // Retained for DSH 0.3.0-rc.1/rc.2 hosts; 0.3.0-rc.3 and 0.4.0-rc.1 retired dsh-experimental-ralph-bundle.
   '@deepseek-ai/dsh-experimental-ralph-bundle',
   '@deepseek-ai/dsh-office-frame-forwarding-bundle',
   '@deepseek-ai/dsh-session-auto-resume',
@@ -147,6 +148,7 @@ const RC_EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
   '@deepseek-ai/dsh-experimental-session-search',
   '@deepseek-ai/dsh-experimental-session-titles-bundle',
   '@deepseek-ai/dsh-experimental-badge-skill-bundle',
+  // Retained for DSH 0.3.0-rc.1/rc.2 hosts; 0.3.0-rc.3 and 0.4.0-rc.1 retired dsh-experimental-ralph-bundle.
   '@deepseek-ai/dsh-experimental-ralph-bundle',
   '@deepseek-ai/dsh-experimental-plugin-market-bundle',
   '@deepseek-ai/dsh-experimental-liveshare',

@@ -6,6 +6,8 @@ import type { ChangeResult, PluginUpdateResult, PluginVersion, PluginVersionList
 import { createClientCatalogCache } from '../src/client/catalogCache.ts'
 import { createDirectInstaller, type InstallHost } from '../src/client/directInstall.ts'
 import { createPluginUpdater, type UpdateHost } from '../src/client/pluginUpdates.ts'
+import { getPluginManager, invalidatePluginManagerCache, reflectRemote } from '../src/client/pluginManager.ts'
+import { createHostFolderOpener } from '../src/client/folderOpener.ts'
 import { createPluginDowngrader } from '../src/client/pluginDowngrade.ts'
 import { INITIAL_SEARCH_DOCK_STATE, NARROW_SCROLL_MAX_WIDTH, resolveNarrowScrollState, stepSearchDock } from '../src/client/useSearchDock.ts'
 import { previousCalendarMonth } from '../src/client/rows.ts'
@@ -1914,4 +1916,114 @@ test('MarketSection All filter popover shows npm packages only below compatible 
   assert.deepEqual(downgradeCalls, ['remove:dsh-npm-plugin', 'install:dsh-npm-plugin@1.3.0'])
   assert.ok(doneTree.map(textOf).join('').includes(en['downgrade.applied']))
   assert.ok(installedReads > readsBeforeDowngrade)
+})
+
+test('reflectRemote and getPluginManager resolve Cordis 4.3 colon keys and pre-0.4 dot keys with cache invalidation', async () => {
+  for (const key of ['remote:pluginManager', 'remote.pluginManager'] as const) {
+    const ctx = new Context()
+    let calls = 0
+    ctx.provide('typert' as never, { remotes: new Map() })
+    ctx.provide(key as never, {
+      listBundles: async () => {
+        calls += 1
+        return ok([{ name: key }])
+      },
+    })
+    assert.ok(reflectRemote(ctx, 'pluginManager'))
+    const pm = getPluginManager(ctx)
+    assert.ok(pm)
+    assert.deepEqual(await pm.listBundles(), ok([{ name: key }]))
+    assert.deepEqual(await pm.listBundles(), ok([{ name: key }]))
+    assert.equal(calls, 1)
+    invalidatePluginManagerCache(ctx)
+    assert.deepEqual(await pm.listBundles(), ok([{ name: key }]))
+    assert.equal(calls, 2)
+    await ctx.fiber.dispose()
+  }
+
+  // Without `.` -> `:` normalization, `reflectRemote` must read `remote:<ns>` first.
+  const lookups: string[] = []
+  const colonOnlyService = { marker: 'colon-only' }
+  const strictCtx = {
+    reflect: {
+      get(name: string) {
+        lookups.push(name)
+        return name === 'remote:dshMarketPro' ? colonOnlyService : undefined
+      },
+    },
+  } as unknown as Context
+  assert.equal(reflectRemote(strictCtx, 'dshMarketPro'), colonOnlyService)
+  assert.deepEqual(lookups, ['remote:dshMarketPro'])
+})
+
+test('createHostFolderOpener prefers DSH 0.4 desktopFiles and falls back to pre-0.4 session', async () => {
+  // 1. DSH 0.4 shape: remote:desktopFiles present alongside remote:session without workspace-path methods.
+  {
+    const ctx = new Context()
+    const openedRequests: Array<Record<string, unknown>> = []
+    let failNext = false
+    ctx.provide('remote:session' as never, { events: () => {} })
+    ctx.provide('remote:desktopFiles' as never, {
+      canOpen: async () => ok(true),
+      open: async (request: Record<string, unknown>) => {
+        openedRequests.push(request)
+        if (failNext) return { ok: false, error: { code: 'gateway/internal', message: 'boom' } }
+        return ok({ opened: true })
+      },
+    })
+    const { canOpenFolder, openFolder } = createHostFolderOpener(ctx)
+    assert.equal(await canOpenFolder(), true)
+    await openFolder('/skills/demo')
+    assert.deepEqual(openedRequests, [{ path: '/skills/demo' }])
+    assert.equal('action' in openedRequests[0]!, false)
+    failNext = true
+    await assert.rejects(() => openFolder('/skills/fail'), /boom/)
+    await ctx.fiber.dispose()
+  }
+
+  // 2. Precedence: desktopFiles takes priority over session when both exist.
+  {
+    const ctx = new Context()
+    let sessionCalls = 0
+    ctx.provide('remote:desktopFiles' as never, {
+      canOpen: async () => ok(false),
+      open: async () => ok({ opened: true }),
+    })
+    ctx.provide('remote:session' as never, {
+      canOpenWorkspacePath: async () => { sessionCalls += 1; return ok(true) },
+      openWorkspacePath: async () => { sessionCalls += 1; return ok({ opened: true }) },
+    })
+    const { canOpenFolder } = createHostFolderOpener(ctx)
+    assert.equal(await canOpenFolder(), false)
+    assert.equal(sessionCalls, 0)
+    await ctx.fiber.dispose()
+  }
+
+  // 3. Pre-0.4 fallback: session over both `remote:session` and `remote.session`.
+  for (const key of ['remote:session', 'remote.session'] as const) {
+    const ctx = new Context()
+    const opened: string[] = []
+    ctx.provide(key as never, {
+      canOpenWorkspacePath: async () => ok(true),
+      openWorkspacePath: async (request: { path: string }) => {
+        opened.push(request.path)
+        return ok({ opened: true })
+      },
+    })
+    const { canOpenFolder, openFolder } = createHostFolderOpener(ctx)
+    assert.equal(await canOpenFolder(), true)
+    await openFolder('/skills/legacy')
+    assert.deepEqual(opened, ['/skills/legacy'])
+    await ctx.fiber.dispose()
+  }
+
+  // 4. Unavailable: 0.4-like session without desktopFiles neither throws on probe nor succeeds on open.
+  {
+    const ctx = new Context()
+    ctx.provide('remote:session' as never, { events: () => {} })
+    const { canOpenFolder, openFolder } = createHostFolderOpener(ctx)
+    assert.equal(await canOpenFolder(), false)
+    await assert.rejects(() => openFolder('/x'), /desktopFiles or session/)
+    await ctx.fiber.dispose()
+  }
 })

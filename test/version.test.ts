@@ -32,19 +32,20 @@ const plugin = JSON.parse(await readFile(resolve(root, 'dsh.plugin.json'), 'utf8
   entry: { name: string }
 }
 
-const EXPECTED_DSH_RANGE = '>=0.2.2-rc.1 <0.4.0'
+const EXPECTED_DSH_RANGE = '>=0.2.2-rc.1 <0.5.0'
 
 test('the host compatibility evaluator accepts every supported runtime without exemptions', () => {
   for (const version of [
     '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.2.2', '0.2.3',
     '0.2.3-alpha.1', '0.2.3-alpha.2', '0.2.3-alpha.3', '0.2.3-alpha.4',
-    '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0', '0.3.1',
-    // Under `<0.4.0` with host `includePrerelease: true`, 0.4.0 prereleases remain testable ahead of GA.
-    '0.4.0-alpha.1', '0.4.0-rc.1',
+    '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.3.0', '0.3.1',
+    '0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0', '0.4.1',
+    // Under `<0.5.0` with host `includePrerelease: true`, 0.5.0 prereleases remain testable ahead of GA.
+    '0.5.0-alpha.1', '0.5.0-rc.1',
   ]) {
     assert.equal(evaluatePluginCompatibility(pkg, {}, version), undefined, `runtime ${version} must be accepted`)
   }
-  for (const version of ['0.1.7-rc.2', '0.2.0', '0.2.1-rc.4', '0.2.1-rc.5', '0.4.0']) {
+  for (const version of ['0.1.7-rc.2', '0.2.0', '0.2.1-rc.4', '0.2.1-rc.5', '0.5.0']) {
     assert.ok(evaluatePluginCompatibility(pkg, {}, version), `runtime ${version} must be rejected`)
   }
 })

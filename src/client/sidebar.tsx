@@ -49,9 +49,23 @@ type PluginTabInjected = Omit<MarketSectionInjected, 'install'> & {
   close: () => void
 }
 
+type PluginTabOwnerExtras = {
+  readonly page?: unknown
+  readonly openPage?: unknown
+  readonly closePage?: unknown
+}
+
 /** The owner's install verb is distinct from the market's review-draft verb. */
-export function MarketPluginTab({ install: _install, update: _update, openPackage: _openPackage, stageReview, ...props }:
-  PropsRuntime<'plugins.tab'> & InjectFace<PluginTabInjected> & PropsLocale<typeof NS>) {
+export function MarketPluginTab({
+  install: _install,
+  update: _update,
+  openPackage: _openPackage,
+  page: _page,
+  openPage: _openPage,
+  closePage: _closePage,
+  stageReview,
+  ...props
+}: PropsRuntime<'plugins.tab'> & PluginTabOwnerExtras & InjectFace<PluginTabInjected> & PropsLocale<typeof NS>) {
   return <div className="dsh_market_pluginTab">
     <MarketErrorBoundary t={props.t} surface="plugins.tab"><MarketSection {...props} install={stageReview} /></MarketErrorBoundary>
   </div>

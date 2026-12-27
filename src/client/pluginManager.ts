@@ -12,8 +12,14 @@ interface ListBundlesCache {
 
 const listBundlesByManager = new WeakMap<object, ListBundlesCache>()
 
+// Cordis 4.3 (DSH 0.4) registers associated remotes as `remote:<ns>`; keep `.` fallback for 0.2/0.3 hosts.
+export function reflectRemote<T = unknown>(ctx: Context, namespace: string): T | undefined {
+  const reflect = ctx.reflect as unknown as { get(name: string): unknown }
+  return (reflect.get(`remote:${namespace}`) ?? reflect.get(`remote.${namespace}`)) as T | undefined
+}
+
 export function invalidatePluginManagerCache(ctx: Context): void {
-  const manager = ctx.reflect.get('remote.pluginManager') as object | undefined
+  const manager = reflectRemote<object>(ctx, 'pluginManager')
   if (manager !== undefined) listBundlesByManager.delete(manager)
 }
 
@@ -30,7 +36,7 @@ function wrapMutator<F extends ((...args: never[]) => unknown) | undefined>(mana
 }
 
 export function getPluginManager(ctx: Context) {
-  const manager = ctx.reflect.get('remote.pluginManager') as Context['remote']['pluginManager'] | undefined
+  const manager = reflectRemote<Context['remote']['pluginManager']>(ctx, 'pluginManager')
   if (!manager?.listBundles) return undefined
 
   // The gateway enforces exact arity even for the optional filter added in DSH 0.3.

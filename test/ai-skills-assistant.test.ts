@@ -127,12 +127,14 @@ test('dsh_skills_pro tool lists installed skills, searches bilingual/CJK queries
     readInstalledSkills: async () => installedSnapshot,
   }) as {
     name: string
+    host?: string
     isConcurrencySafe: (args?: unknown) => boolean
     output: { render: (args: unknown, value: unknown) => { type: string; text: string }[] }
     execute: (args: unknown, exec?: unknown) => Promise<string>
   }
 
   assert.equal(def.name, SKILLS_TOOL_NAME)
+  assert.equal(def.host, 'independent')
   assert.equal(def.isConcurrencySafe({ action: 'list_installed' }), true)
   assert.equal(def.isConcurrencySafe({ action: 'install_featured' }), false)
 

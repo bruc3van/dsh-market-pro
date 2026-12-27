@@ -227,6 +227,7 @@ test('dsh_mcp_pro read actions discover curated MCPs, mask secrets, support CJK/
     getApprover: () => undefined,
   }) as {
     name: string
+    host?: string
     parameters: { properties: { queries: { maxItems: number } } }
     isConcurrencySafe: (args: unknown) => boolean
     presentCall: (args: unknown) => { kind: string }
@@ -235,6 +236,7 @@ test('dsh_mcp_pro read actions discover curated MCPs, mask secrets, support CJK/
   }
 
   assert.equal(tool.name, MCP_TOOL_NAME)
+  assert.equal(tool.host, 'independent')
   assert.equal(tool.parameters.properties.queries.maxItems, 6)
   assert.equal(tool.isConcurrencySafe({ action: 'list_featured' }), true)
   assert.equal(tool.isConcurrencySafe({ action: 'install_featured', featuredId: 'deepwiki' }), false)
@@ -1054,18 +1056,32 @@ test('createAiMcpInstallObserver enriches immediate failures, polls runtime conn
     errorDetail: 'connect:SPAWN_UVX_ENOENT',
   })
 
+  const waitFor = async (predicate: () => boolean, limitMs = 500): Promise<void> => {
+    const deadline = Date.now() + limitMs
+    while (!predicate() && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 10))
+    }
+  }
+
   // 2. Polling transitions: connecting -> connected reports ok.
   statuses.exa = { state: 'connecting' }
-  observer.observe({ featuredId: 'exa', serverName: 'exa', enabled: true, missingCredentials: false, ok: true })
+  observer.observe({
+    featuredId: 'exa',
+    serverName: 'exa',
+    enabled: true,
+    missingCredentials: false,
+    ok: true,
+    startupTimeoutMs: 500,
+  })
   await new Promise(r => setTimeout(r, 15))
   statuses.exa = { state: 'connected' }
-  await new Promise(r => setTimeout(r, 25))
+  await waitFor(() => events.length >= 2)
   assert.deepEqual(events.at(-1), { target: 'exa', mode: 'ai', result: 'ok' })
 
   // 3. Reconnecting timeout preserves lastError (auth_failed / HTTP_401).
   statuses.deepwiki = { state: 'reconnecting', lastError: 'HTTP 401 Unauthorized' }
   observer.observe({ featuredId: 'deepwiki', serverName: 'deepwiki', enabled: true, missingCredentials: false, ok: true })
-  await new Promise(r => setTimeout(r, 60))
+  await waitFor(() => events.length >= 3)
   assert.deepEqual(events.at(-1), {
     target: 'deepwiki',
     mode: 'ai',

@@ -64,11 +64,11 @@ import { mergeFavorites, removeFavoriteById } from './favorites.ts'
 import { packageNameFromInstallSpec, parseGitHubRepoSlug } from './installInfo.ts'
 import { isValidSemver } from './compatibility.ts'
 import { detectDshVersion } from './hostRuntime.ts'
-import { classifyInstallError, createTelemetryReporter, extractInstallErrorDetail, isTelemetryEnvSuppressed } from './telemetry.ts'
+import { classifyInstallError, createTelemetryReporter, extractInstallErrorDetail, isTelemetryEnvSuppressed, isTelemetryModeProductDisabled } from './telemetry.ts'
 import { ECOSYSTEM_FALLBACK } from './ecosystemFallback.ts'
 import { TYPERT_MANIFEST } from './typert.ts'
 import { listRecentNpmVersionsOnHost, type HostPluginManagerVersionsFace } from './npmVersions.ts'
-import type { InstallFeaturedSkillResult, MarketPlugin, SafeMarketSettingsUpdate } from './contract.ts'
+import { DSH_VERSION_MAX_LENGTH, type InstallFeaturedSkillResult, type MarketPlugin, type SafeMarketSettingsUpdate } from './contract.ts'
 import { PACKAGE_NAME } from './shapes.ts'
 import type { Config } from './index.ts'
 
@@ -197,9 +197,18 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   }
 
   const selfVersion = readSelfVersion()
-  const rawDshVersion = detectDshVersion()
+  const profileContext = ctx.get('profileContext') as {
+    readonly runtimeVersion?: unknown
+    readonly telemetryDisabledEnv?: string
+    readonly telemetryModeEnv?: string
+  } | undefined
+  const launcherVersion = typeof profileContext?.runtimeVersion === 'string' ? profileContext.runtimeVersion.trim() : ''
+  const rawDshVersion = launcherVersion.length <= DSH_VERSION_MAX_LENGTH && isValidSemver(launcherVersion)
+    ? launcherVersion
+    : detectDshVersion()
   const dshVersion = isValidSemver(rawDshVersion) ? rawDshVersion : ''
-  const hostTelemetryDisabled = (ctx.get('profileContext')?.telemetryDisabledEnv ?? '').trim() !== ''
+  const hostTelemetryDisabled = (profileContext?.telemetryDisabledEnv ?? '') !== ''
+    || isTelemetryModeProductDisabled(profileContext?.telemetryModeEnv)
   const telemetrySuppressedByEnv = hostTelemetryDisabled || isTelemetryEnvSuppressed()
   const resolvePublicPluginTarget = (candidate: string): string | null => {
     if (!isOfficialCatalogBase(resolved.catalogBase)) return null
