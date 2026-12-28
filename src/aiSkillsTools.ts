@@ -17,7 +17,7 @@
  * All model-facing output is wrapped in `<untrusted_skill_data>` with invisible
  * Unicode stripping and angle-bracket neutralization.
  */
-import { skillLocation } from './skills.ts'
+import { isSkillUsableOnSession, skillLocation } from './skills.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { registerDynamicAiTool } from './aiRegistry.ts'
@@ -113,6 +113,7 @@ export interface LiveSkillsSnapshot {
   readonly available: boolean
   readonly complete: boolean
   readonly host?: string
+  readonly hostIsOnlyMachine?: boolean
   readonly cwd?: string
   readonly error?: string
   readonly skills: readonly ObservedInstalledSkill[]
@@ -346,9 +347,8 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
         },
         queries: {
           type: 'array',
-          maxItems: MAX_AI_SKILL_QUERIES,
-          items: { type: 'string', maxLength: 120 },
-          description: `Up to ${MAX_AI_SKILL_QUERIES} bilingual/synonym queries merged for search_featured (e.g. ["playwright","browser","浏览器"]).`,
+          items: { type: 'string' },
+          description: `Up to ${MAX_AI_SKILL_QUERIES} bilingual/synonym queries (each <= 120 chars) merged for search_featured (e.g. ["playwright","browser","浏览器"]).`,
         },
         category: {
           type: 'string',
@@ -392,9 +392,7 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
         },
         offset: {
           type: 'integer',
-          minimum: 0,
-          maximum: MAX_AI_SKILL_LIMIT,
-          description: 'Zero-based pagination offset for list_featured and search_featured (default 0).',
+          description: `Zero-based pagination offset 0..${MAX_AI_SKILL_LIMIT} for list_featured and search_featured (default 0).`,
         },
         limit: {
           type: 'integer',
@@ -448,6 +446,7 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             available: snapshot.available,
             complete: snapshot.complete,
             ...(snapshot.host && { host: sanitizeUntrustedText(snapshot.host, 120) }),
+            ...(snapshot.hostIsOnlyMachine ? { hostIsOnlyMachine: true } : {}),
             ...(snapshot.cwd ? { cwd: sanitizeUntrustedText(snapshot.cwd, 240) } : {}),
             ...(snapshot.error ? { error: sanitizeUntrustedText(snapshot.error, 240) } : {}),
             total: snapshot.skills.length,
@@ -572,6 +571,11 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
             throw new Error(`Curated skill "${args.id}" was not found in the built-in 500 skills catalog.`)
           }
           const scope: FeaturedSkillInstallScope = args.scope ?? 'user-dsh'
+          if (snapshot.host && snapshot.hostIsOnlyMachine) {
+            throw new Error(
+              'This session is restricted to a remote execution host and cannot load skills installed into local directories. Switch to a local session or one that permits switching to the local host before installing.',
+            )
+          }
           if (scope === 'project-dsh' && snapshot.host) {
             throw new Error('Remote project installation is unavailable. User-level installation writes to the local host only.')
           }
@@ -653,7 +657,7 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
 }
 
 interface SkillRegistrySnapshotFace {
-  snapshot(options: { host?: string; cwd?: string; signal?: AbortSignal; scope?: unknown }): Promise<{
+  snapshot(options: { host?: string; hostIsOnlyMachine?: boolean; cwd?: string; signal?: AbortSignal; scope?: unknown }): Promise<{
     skills: readonly {
       name: string
       description?: string
@@ -694,15 +698,22 @@ export async function readLiveSessionSkills(ctx: Context, agent: unknown, signal
     return { available: false, complete: false, error: 'the skill registry is not mounted', skills: [] }
   }
   const session = (agent as { session?: { header?: { cwd?: string } } }).session
-  const { host, cwd } = skillLocation(ctx, session)
+  const { host, hostIsOnlyMachine = false, cwd } = skillLocation(ctx, session)
   try {
-    const observation = await registry.snapshot({ ...(host && { host }), cwd, signal, scope: agent })
+    const observation = await registry.snapshot({
+      ...(host && { host }),
+      ...(host && hostIsOnlyMachine ? { hostIsOnlyMachine: true } : {}),
+      cwd,
+      signal,
+      scope: agent,
+    })
     let agentsLockPromise: Promise<ReadonlyMap<string, AgentsSkillLockEntry>> | undefined
     const getAgentsLock = (): Promise<ReadonlyMap<string, AgentsSkillLockEntry>> => {
       agentsLockPromise ??= readAgentsSkillLock()
       return agentsLockPromise
     }
-    const skills = await Promise.all(observation.skills.map(async (entry) => {
+    const visibleSkills = observation.skills.filter(entry => isSkillUsableOnSession(entry.resourceBase, host, hostIsOnlyMachine))
+    const skills = await Promise.all(visibleSkills.map(async (entry) => {
       const directory = entry.resourceBase?.kind === 'directory' ? entry.resourceBase : undefined
       const dirPath = directory?.host ? undefined : directory?.path
       const featuredId = dirPath === undefined
@@ -729,6 +740,7 @@ export async function readLiveSessionSkills(ctx: Context, agent: unknown, signal
       available: true,
       complete: observation.complete,
       ...(host && { host }),
+      ...(host && hostIsOnlyMachine ? { hostIsOnlyMachine: true } : {}),
       ...(cwd ? { cwd } : {}),
       skills,
     }
@@ -737,6 +749,7 @@ export async function readLiveSessionSkills(ctx: Context, agent: unknown, signal
     return {
       available: false,
       ...(host && { host }),
+      ...(host && hostIsOnlyMachine ? { hostIsOnlyMachine: true } : {}),
       complete: false,
       error: message === '' ? 'unknown error' : message,
       skills: [],

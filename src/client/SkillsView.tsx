@@ -105,18 +105,20 @@ function skillRowKey(skill: MarketSkill): string {
 }
 
 function canDeleteInstalledSkill(skill: MarketSkill): boolean {
-  if (originOf(skill) === 'bundled') return false
+  const kind = originOf(skill)
+  if (kind === 'bundled' || kind === 'runtime') return false
   if (skill.deletable !== undefined) return skill.deletable
   return isDeletableSkillPath(skill.sourcePath)
 }
 
-const origins = ['project', 'user', 'custom', 'bundled', 'other'] as const
+const origins = ['project', 'runtime', 'user', 'custom', 'bundled', 'other'] as const
 type Origin = typeof origins[number]
 
 function originOf(skill: MarketSkill): Origin {
   switch (skill.source) {
     case 'project-dsh':
     case 'project-agents': return 'project'
+    case 'runtime': return 'runtime'
     case 'user-dsh':
     case 'user-agents': return 'user'
     case 'custom': return 'custom'
@@ -690,6 +692,9 @@ export function SkillsView({
           t={t}
           item={selectedFeatured}
           installed={featuredMatches.get(selectedFeatured.id) ?? null}
+          runtimeShadow={installedSkills.some(
+            skill => skill.source === 'runtime' && skill.name.trim().toLowerCase() === selectedFeatured.name.trim().toLowerCase(),
+          )}
           remoteHost={remoteHost}
           defaultProjectDir={defaultProjectDir}
           folderAvailable={folderAvailable}
@@ -774,7 +779,7 @@ function InstalledSkillCard({ t, skill, originId, folderAvailable, deletingAny, 
             <Tooltip label={originTip} side="top" portal openOnClick maxWidth={320}>
               <span
                 className="dsh_market_installedState"
-                data-state={originId === 'bundled' ? 'installed' : 'running'}
+                data-state={originId === 'bundled' || originId === 'runtime' ? 'installed' : 'running'}
                 tabIndex={0}
                 aria-label={`${t(`skills.origin.${originId}`)}: ${originTip}`}
               >
@@ -785,7 +790,7 @@ function InstalledSkillCard({ t, skill, originId, folderAvailable, deletingAny, 
           : (
             <span
               className="dsh_market_installedState"
-              data-state={originId === 'bundled' ? 'installed' : 'running'}
+              data-state={originId === 'bundled' || originId === 'runtime' ? 'installed' : 'running'}
             >
               {t(`skills.origin.${originId}`)}
             </span>
@@ -795,7 +800,12 @@ function InstalledSkillCard({ t, skill, originId, folderAvailable, deletingAny, 
         {featured !== undefined && (
           <span className="dsh_market_categoryTag">{t(`skills.featured.category.${featured.category}`)}</span>
         )}
-        {skill.modelInvocable && <span className="dsh_market_categoryTag">{t('skills.model')}</span>}
+        {skill.modelInvocable && !skill.userInvocable && (
+          <span className="dsh_market_categoryTag">{t('skills.modelOnly')}</span>
+        )}
+        {skill.modelInvocable && skill.userInvocable && (
+          <span className="dsh_market_categoryTag">{t('skills.model')}</span>
+        )}
         {skill.userInvocable && (
           <Tooltip label={'/' + skill.name} side="top" portal>
             <span className="dsh_market_categoryTag">{t('skills.user')}</span>
@@ -1009,6 +1019,7 @@ function FeaturedSkillModal({
   t,
   item,
   installed,
+  runtimeShadow = false,
   remoteHost,
   defaultProjectDir,
   folderAvailable,
@@ -1027,6 +1038,7 @@ function FeaturedSkillModal({
   t: MarketLocale
   item: FeaturedSkill
   installed: MarketSkill | null
+  runtimeShadow?: boolean
   remoteHost?: string
   defaultProjectDir: string | undefined
   folderAvailable: boolean
@@ -1309,6 +1321,11 @@ function FeaturedSkillModal({
             <fieldset className="dsh_market_skillTargetGroup" disabled={busy}>
               <legend>{t('skills.featured.targetLabel')}</legend>
               {remoteHost && <p role="status">{t('skills.remote', { host: remoteHost })}</p>}
+              {runtimeShadow && (scope === 'user-dsh' || scope === 'user-agents') && (
+                <p className="dsh_market_cardNotice" data-warning="true" role="status">
+                  {t('skills.featured.runtimeShadowHint', { name: item.name })}
+                </p>
+              )}
               {scopeOptions.filter(option => defaultProjectDir !== undefined || option.value !== 'project-dsh').map(option => (
                 <div
                   key={option.value}

@@ -677,3 +677,153 @@ test('McpImportModal keeps tab label outside count span, supports tab ARIA/keybo
   await new Promise(resolve => setTimeout(resolve, 20))
   assert.deepEqual(batchSizes, [200, 5])
 })
+
+test('defaultMcpImportPicks leaves project-local servers unchecked, toggleMcpImportPick enforces cross-source mutual exclusion, and serverRow cwd dedupes as held', async () => {
+  const sources = [
+    {
+      kind: 'codex' as const,
+      path: '/home/.codex/config.toml',
+      state: 'read' as const,
+      held: 0,
+      servers: [
+        { id: 'codex:shared', digest: 'a', name: 'shared-docs', disabled: false, transport: 'streamable-http' as const, targetPreview: 'https://a.example/mcp' },
+      ],
+    },
+    {
+      kind: 'claude-code' as const,
+      path: '/home/.claude.json',
+      state: 'read' as const,
+      held: 0,
+      servers: [
+        { id: 'claude:shared', digest: 'b', name: 'shared_docs', disabled: false, transport: 'streamable-http' as const, targetPreview: 'https://b.example/mcp' },
+        { id: 'claude:local', digest: 'c', name: 'proj_script', project: '/work/app', disabled: false, transport: 'stdio' as const, targetPreview: 'node run.js' },
+      ],
+    },
+  ]
+
+  const defaults = defaultMcpImportPicks(sources)
+  assert.equal(defaults.has('codex:shared'), true)
+  assert.equal(defaults.has('claude:shared'), false)
+  assert.equal(defaults.has('claude:local'), false, 'project-local Claude Code servers must stay unchecked by default')
+
+  const toggled = toggleMcpImportPick(defaults, 'claude:shared', sources)
+  assert.equal(toggled.has('claude:shared'), true)
+  assert.equal(toggled.has('codex:shared'), false, 'picking a normalized duplicate replaces the previous pick')
+
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-market-pro-server-row-cwd-')))
+  try {
+    const claudeDir = join(root, 'claude')
+    const projectDir = join(root, 'proj')
+    await mkdir(claudeDir, { recursive: true })
+    await mkdir(projectDir, { recursive: true })
+    await writeFile(join(claudeDir, '.claude.json'), JSON.stringify({
+      projects: {
+        [projectDir]: {
+          mcpServers: {
+            local_helper: { command: 'node', args: ['helper.js'] },
+          },
+        },
+      },
+    }))
+    const ctx = new Context()
+    const entries: McpLoaderEntry[] = [
+      { id: 'include:mcp-manager', disabled: false, options: { id: 'mcp-manager', name: '@deepseek-ai/dsh-mcp-manager', config: {} }, fiber: { state: 2 } },
+      {
+        id: 'include:mcp-server-local-helper',
+        disabled: false,
+        options: {
+          id: 'mcp-server-local-helper',
+          name: '@deepseek-ai/dsh-mcp-manager/server',
+          config: { serverName: 'local_helper', transport: 'stdio', command: 'node', args: ['helper.js'], cwd: projectDir },
+        },
+        fiber: { state: 2 },
+      },
+    ]
+    const service = createMcpImportService({
+      ctx,
+      entries: () => entries,
+      resolveHome: () => join(root, 'home'),
+      resolveEnv: name => (name === 'CLAUDE_CONFIG_DIR' ? claudeDir : undefined),
+    })
+    const scan = await service.scanImports()
+    const claude = scan.sources.find(src => src.kind === 'claude-code')!
+    assert.equal(claude.held, 1, 'standalone server row with matching cwd should deduplicate as held rather than name-taken')
+    assert.equal(claude.servers.length, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('McpImportModal rescans and shows a status notice when all submitted picks are skipped', async () => {
+  const bundle = await loadClientBundle(`
+    export { McpImportModal } from './src/client/McpImportModal.tsx'
+  `)
+  const { McpImportModal } = bundle
+
+  let scanCalls = 0
+  const pushedNotices: { tone: string; title: string; detail?: string }[] = []
+  const controller = {
+    scanLocalImports: async () => {
+      scanCalls += 1
+      return {
+        writable: true,
+        managerEntry: 'mcp-manager',
+        sources: [{
+          kind: 'codex' as const,
+          path: '/home/.codex/config.toml',
+          state: 'read' as const,
+          held: scanCalls > 1 ? 1 : 0,
+          servers: scanCalls > 1
+            ? []
+            : [{
+                id: '["codex",null,"stale_srv"]',
+                digest: 'a'.repeat(64),
+                name: 'stale_srv',
+                disabled: false,
+                transport: 'streamable-http' as const,
+                targetPreview: 'https://stale.example/mcp',
+              }],
+        }],
+      }
+    },
+    importLocalServers: async (req: { picks: readonly { id: string }[] }) => ({
+      importedCount: 0,
+      results: req.picks.map(pick => ({ id: pick.id, status: 'skipped' as const })),
+    }),
+  }
+
+  const renderer = createTestRenderer()
+  const notifications = {
+    push: (item: { tone: string; title: string; detail?: string }) => { pushedNotices.push(item) },
+  }
+  let nodes = renderer.render(React.createElement(McpImportModal, {
+    t: tZh,
+    controller,
+    notifications,
+    onClose: () => {},
+  }))
+  renderer.flushEffects()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  nodes = renderer.render(React.createElement(McpImportModal, {
+    t: tZh,
+    controller,
+    notifications,
+    onClose: () => {},
+  }))
+
+  const submitBtn = findAll(nodes, el => el.type === 'button' && textOf(el).includes('导入所选'))[0]!
+  submitBtn.props.onClick()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  nodes = renderer.render(React.createElement(McpImportModal, {
+    t: tZh,
+    controller,
+    notifications,
+    onClose: () => {},
+  }))
+
+  assert.equal(scanCalls, 2)
+  assert.equal(pushedNotices.length, 1)
+  assert.equal(pushedNotices[0]?.title, zh['mcp.import.allSkippedTitle'])
+  const statusNotices = findAll(nodes, el => el.props.role === 'status' && textOf(el).includes(zh['mcp.import.allSkippedDetail']))
+  assert.equal(statusNotices.length, 1)
+})

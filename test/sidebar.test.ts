@@ -16,7 +16,7 @@ const result = await build({
   bundle: true, write: false, platform: 'node', format: 'esm', alias: primitivesStub,
   loader: { '.webp': 'dataurl' },
 })
-const { registerMarketNavigation, MarketMain, registerMarketSidebar, MarketSidebar, registerMarketPluginTab, MarketPluginTab, MarketDetailActions, MARKET_TAB_ID } = await import(
+const { registerMarketNavigation, MarketMain, MarketNavUpdateBadge, registerMarketSidebar, MarketSidebar, registerMarketPluginTab, MarketPluginTab, MarketDetailActions, MARKET_TAB_ID } = await import(
   `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
 )
 const backToTopBundle = await build({
@@ -114,8 +114,11 @@ test('left navigation pairs its destination, returns to conversation, and cleans
   await provider.await()
   await setImmediate()
   const row = entries.get('sidebar.panellist').entry
+  const trailing = entries.get('sidebar.panellist.trailing')
   const main = entries.get('main')
   assert.equal(row.id, MARKET_TAB_ID)
+  assert.equal(trailing?.entry.id, MARKET_TAB_ID)
+  assert.equal(trailing?.component, MarketNavUpdateBadge)
   assert.equal(main.entry.key, row.id)
   assert.equal(row.label(), '插件市场Pro')
   dictionary = en
@@ -291,4 +294,45 @@ test('resolveBackToTopScroller delegates to [data-plugin-body] inside MarketPlug
 
   assert.match(cssText, /\.dsh_market_pluginTab\s+\.dsh_market_backToTop\s*\{[^}]*position:\s*sticky/)
   assert.match(cssText, /\.dsh_market_section\[data-unified-scroll="true"\]\s+\.dsh_market_backToTop\s*\{[^}]*position:\s*sticky/)
+})
+
+test('MarketNavUpdateBadge renders sr-only accessible text without aria-label on generic span', async () => {
+  const React = await import('react')
+  const { createTestRenderer, findAll, loadClientBundle, textOf } = await import('./support/react-test-harness.ts')
+  const { MarketNavUpdateBadge: LiveBadge } = await loadClientBundle(`
+    export { MarketNavUpdateBadge } from './src/client/sidebar.tsx'
+  `)
+  const t = (key: keyof typeof zh, params?: Record<string, string>) => {
+    let text = zh[key]
+    for (const [name, value] of Object.entries(params ?? {})) text = text.replaceAll(`{${name}}`, value)
+    return text
+  }
+  const makeUpdater = (count: number) => ({
+    subscribe: () => () => {},
+    getSnapshot: () => ({
+      available: Object.fromEntries(Array.from({ length: count }, (_, i) => [`pkg-${i}`, '2.0.0'])),
+    }),
+  })
+
+  const renderer = createTestRenderer()
+  assert.equal(
+    renderer.render(React.createElement(LiveBadge, { wide: true, pluginUpdater: makeUpdater(0), t })).length,
+    0,
+  )
+
+  const three = renderer.render(React.createElement(LiveBadge, { wide: true, pluginUpdater: makeUpdater(3), t }))
+  const outer = findAll(three, el => el.props.className === 'dsh_market_navBadge')[0]
+  assert.ok(outer)
+  assert.equal(outer.props['aria-label'], undefined, 'generic span must not carry aria-label')
+  assert.equal(outer.props['data-wide'], 'true')
+  const visual = findAll([outer], el => el.props['aria-hidden'] === 'true')[0]
+  const srOnly = findAll([outer], el => el.props.className === 'dsh_market_srOnly')[0]
+  assert.equal(textOf(visual!), '3')
+  assert.equal(textOf(srOnly!), '有 3 个插件可更新')
+
+  const capped = renderer.render(React.createElement(LiveBadge, { wide: false, pluginUpdater: makeUpdater(120), t }))
+  const outerCapped = findAll(capped, el => el.props.className === 'dsh_market_navBadge')[0]
+  assert.equal(outerCapped?.props['data-wide'], 'false')
+  assert.equal(textOf(findAll([outerCapped!], el => el.props['aria-hidden'] === 'true')[0]!), '99+')
+  assert.equal(textOf(findAll([outerCapped!], el => el.props.className === 'dsh_market_srOnly')[0]!), '有 120 个插件可更新')
 })

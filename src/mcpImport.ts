@@ -522,7 +522,7 @@ function readExistingServers(ctx: Context, entries: readonly McpLoaderEntry[]): 
       transport,
       command: row.command.trim(),
       args: row.args,
-      cwd: '',
+      cwd: (row.cwd ?? '').trim(),
       url: row.url.trim(),
       editableShape: transport === 'stdio' || transport === 'streamable-http',
     })

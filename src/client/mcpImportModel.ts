@@ -44,7 +44,9 @@ export function defaultMcpImportPicks(sources: readonly McpImportSource[]): Read
   for (const source of sources) {
     if (source.state !== 'read') continue
     for (const item of source.servers) {
-      if (item.blocked !== undefined || item.disabled) continue
+      // Leave disabled and project-local (e.g. Claude Code local-scope) servers unchecked by default:
+      // importing promotes them to profile-wide scope across all sessions.
+      if (item.blocked !== undefined || item.disabled || item.project !== undefined) continue
       const key = normalizeImportName(item.name)
       if (claimedNames.has(key)) continue
       claimedNames.add(key)
@@ -54,10 +56,36 @@ export function defaultMcpImportPicks(sources: readonly McpImportSource[]): Read
   return selected
 }
 
-export function toggleMcpImportPick(selected: ReadonlySet<string>, id: string): ReadonlySet<string> {
+export function toggleMcpImportPick(
+  selected: ReadonlySet<string>,
+  id: string,
+  sources?: readonly McpImportSource[],
+): ReadonlySet<string> {
   const next = new Set(selected)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
+  if (next.has(id)) {
+    next.delete(id)
+    return next
+  }
+  if (sources !== undefined) {
+    let targetKey: string | undefined
+    for (const source of sources) {
+      const found = source.servers.find(item => item.id === id)
+      if (found !== undefined) {
+        targetKey = normalizeImportName(found.name)
+        break
+      }
+    }
+    if (targetKey !== undefined) {
+      for (const source of sources) {
+        for (const item of source.servers) {
+          if (item.id !== id && next.has(item.id) && normalizeImportName(item.name) === targetKey) {
+            next.delete(item.id)
+          }
+        }
+      }
+    }
+  }
+  next.add(id)
   return next
 }
 

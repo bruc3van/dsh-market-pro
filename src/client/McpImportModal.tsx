@@ -66,6 +66,7 @@ export function McpImportModal({
   const [activeKind, setActiveKind] = useState<McpImportSourceKind>('codex')
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
   const [trustChecked, setTrustChecked] = useState(false)
+  const [rescanNotice, setRescanNotice] = useState('')
   const tabsId = useId()
   const tabRefs = useRef<Partial<Record<McpImportSourceKind, HTMLButtonElement | null>>>({})
   const mounted = useRef(true)
@@ -76,10 +77,11 @@ export function McpImportModal({
     return () => { mounted.current = false }
   }, [])
 
-  const runScan = async (): Promise<void> => {
+  const runScan = async (options?: { readonly notice?: string }): Promise<void> => {
     const gen = ++scanGenRef.current
     setPhase({ status: 'scanning' })
     setTrustChecked(false)
+    setRescanNotice(options?.notice ?? '')
     try {
       const scan = await controller.scanLocalImports()
       if (!mounted.current || gen !== scanGenRef.current) return
@@ -162,6 +164,22 @@ export function McpImportModal({
       }
     }
     if (!mounted.current) return
+    if (
+      importedCount === 0
+      && batchError === undefined
+      && allResults.length > 0
+      && allResults.every(item => item.status === 'skipped')
+    ) {
+      const notice = t('mcp.import.allSkippedDetail')
+      notifications?.push({
+        tone: 'info',
+        title: t('mcp.import.allSkippedTitle'),
+        detail: notice,
+        dedupeKey: 'mcp-import-skipped',
+      })
+      void runScan({ notice })
+      return
+    }
     const finalResult: McpImportResult = {
       importedCount,
       results: allResults,
@@ -236,6 +254,9 @@ export function McpImportModal({
 
         {(phase.status === 'ready' || phase.status === 'importing') && (
           <>
+            {rescanNotice !== '' && (
+              <p className="dsh_market_cardNotice" role="status">{rescanNotice}</p>
+            )}
             {!phase.scan.writable && (
               <p className="dsh_market_cardError" role="alert">{t('mcp.readonly')}</p>
             )}
@@ -321,7 +342,7 @@ export function McpImportModal({
                                         checked={checked}
                                         disabled={blocked || busy || !phase.scan.writable}
                                         onChange={() => {
-                                          setSelected(current => toggleMcpImportPick(current, item.id))
+                                          setSelected(current => toggleMcpImportPick(current, item.id, phase.scan.sources))
                                           setTrustChecked(false)
                                         }}
                                       />

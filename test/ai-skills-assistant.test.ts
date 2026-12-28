@@ -534,3 +534,72 @@ test('dsh_skills_pro marks installed as unknown (null) and surfaces errors when 
   assert.equal(detailOut.installedInventoryError, 'calling agent context is unavailable')
   assert.equal(detailOut.items[0]?.installed, null)
 })
+
+test('readLiveSessionSkills passes hostIsOnlyMachine and filters local directories on single-machine remote sessions', async () => {
+  const seenOptions: unknown[] = []
+  const remoteAgent = { session: { header: { cwd: '/local/fallback' } } }
+  const fakeCtx = {
+    reflect: {
+      get(name: string) {
+        if (name === 'workingDirectory') {
+          return { host: () => ({ id: 'ssh-prod', cwd: '/srv/app' }) }
+        }
+        return undefined
+      },
+    },
+    get(name: string) {
+      if (name === 'execHostPolicy') {
+        return { canSwitchHosts: () => false }
+      }
+      return undefined
+    },
+    skills: {
+      async snapshot(opts: unknown) {
+        seenOptions.push(opts)
+        return {
+          skills: [
+            {
+              name: 'market-pro',
+              provider: 'dsh-market-pro',
+              source: 'bundled',
+              invocation: { modelInvocable: true, userInvocable: true },
+            },
+            {
+              name: 'local-only-skill',
+              provider: 'filesystem',
+              source: 'user-dsh',
+              resourceBase: { kind: 'directory' as const, path: '/Users/me/.dsh/skills/local-only-skill' },
+              invocation: { modelInvocable: true, userInvocable: true },
+            },
+            {
+              name: 'remote-project-skill',
+              provider: 'filesystem',
+              source: 'project-dsh',
+              resourceBase: { kind: 'directory' as const, host: 'ssh-prod', path: '/srv/app/.dsh/skills/remote-project-skill' },
+              invocation: { modelInvocable: true, userInvocable: true },
+            },
+          ],
+          complete: true,
+        }
+      },
+    },
+  } as unknown as Context
+
+  const snapshot = await readLiveSessionSkills(fakeCtx, remoteAgent)
+  assert.equal(snapshot.available, true)
+  assert.equal(snapshot.host, 'ssh-prod')
+  assert.equal(snapshot.hostIsOnlyMachine, true)
+  assert.equal((seenOptions[0] as { hostIsOnlyMachine?: boolean }).hostIsOnlyMachine, true)
+  assert.deepEqual(snapshot.skills.map(item => item.name), ['market-pro', 'remote-project-skill'])
+
+  const tool = createMarketAiSkillsToolDefinition({
+    profile: 'web',
+    readSettings: () => ({ enabled: true, aiAssistantEnabled: true }),
+    readInstalledSkills: async () => snapshot,
+  }) as { execute: (args: unknown, exec?: unknown) => Promise<string> }
+
+  await assert.rejects(
+    tool.execute({ action: 'install_featured', id: 'vercel-labs/skills/find-skills', scope: 'user-dsh' }, { agent: remoteAgent }),
+    /restricted to a remote execution host/i,
+  )
+})

@@ -137,6 +137,9 @@ test('the stylesheet takes every hue from the shared design platform', () => {
   for (const token of cssText.match(/var\(--[a-z0-9-]+/g) ?? []) {
     assert.match(token, shared, `${token} is not a shared design token`)
   }
+  assert.equal(cssText.includes('--dsw-radius-pill'), false, 'DSH ui-theme does not define --dsw-radius-pill')
+  assert.equal(cssText.includes('--ds-ease-out'), false, 'DSH ui-theme does not define --ds-ease-out')
+  assert.equal(/font-weight:\s*600\b/.test(cssText), false, 'functional UI font-weight must not exceed 500')
 })
 
 test('every class the stylesheet defines is namespaced to this plugin', () => {

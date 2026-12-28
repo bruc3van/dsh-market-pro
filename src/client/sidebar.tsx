@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import { MarketButton } from './MarketButton.tsx'
 import { FavoriteStarIcon } from './FavoritesCards.tsx'
 import { notifyFavoriteOutcome } from './favoritesController.ts'
@@ -250,6 +250,42 @@ export function registerMarketPluginTab(ctx: Context, injectMarket: () => Market
   })
 }
 
+const NOOP_UPDATER_SUBSCRIBE = () => () => {}
+const NULL_UPDATER_SNAPSHOT = () => null
+
+interface TrailingSlotFace {
+  inject(name: string, factory: () => () => void): () => void
+  register(
+    meta: { readonly name: string; readonly id: string; readonly order?: number; readonly locale?: typeof NS; readonly inject?: () => { readonly pluginUpdater?: MarketSectionInjected['pluginUpdater'] } },
+    component: (props: { readonly wide?: boolean; readonly active?: boolean; readonly pluginUpdater?: MarketSectionInjected['pluginUpdater']; readonly t: PropsLocale<typeof NS>['t'] }) => ReactElement | null,
+  ): () => void
+}
+
+/** Non-interactive update count rendered in DSH 0.4 `sidebar.panellist.trailing`. */
+export function MarketNavUpdateBadge({ wide, pluginUpdater, t }: {
+  readonly wide?: boolean
+  readonly active?: boolean
+  readonly pluginUpdater?: MarketSectionInjected['pluginUpdater']
+  readonly t: PropsLocale<typeof NS>['t']
+}) {
+  const updateState = useSyncExternalStore(
+    pluginUpdater?.subscribe ?? NOOP_UPDATER_SUBSCRIBE,
+    pluginUpdater?.getSnapshot ?? NULL_UPDATER_SNAPSHOT,
+  )
+  const count = Object.keys(updateState?.available ?? {}).length
+  if (count <= 0) return null
+  const display = count > 99 ? '99+' : String(count)
+  return (
+    <span
+      className="dsh_market_navBadge"
+      data-wide={wide ? 'true' : 'false'}
+    >
+      <span aria-hidden="true">{display}</span>
+      <span className="dsh_market_srOnly">{t('nav.updatesBadge', { count: String(count) })}</span>
+    </span>
+  )
+}
+
 /** Publish the navigation row only while its destination slot is available. */
 export function registerMarketNavigation(
   ctx: Context,
@@ -267,8 +303,17 @@ export function registerMarketNavigation(
       const disposeRow = panelCtx.slots.inject('sidebar.panellist', () => panelCtx.slots.register({
         name: 'sidebar.panellist', id: MARKET_TAB_ID, order: 60, label: () => t('nav'),
       }, MarketIcon))
+      const trailingSlots = panelCtx.slots as unknown as TrailingSlotFace
+      const disposeTrailing = trailingSlots.inject('sidebar.panellist.trailing', () => trailingSlots.register({
+        name: 'sidebar.panellist.trailing',
+        id: MARKET_TAB_ID,
+        order: 60,
+        locale: NS,
+        inject: () => ({ pluginUpdater: injectMarket().pluginUpdater }),
+      }, MarketNavUpdateBadge))
       return () => {
         onOpenPanelReady?.(null)
+        disposeTrailing()
         disposeRow()
         disposeMain()
       }

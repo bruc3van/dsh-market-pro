@@ -118,12 +118,21 @@ export function ManualInstallPanel({
   const [customRegistryError, setCustomRegistryError] = useState(false)
 
   const inputRef = useRef<HTMLInputElement>(null)
+  const prevShowFormRef = useRef(showForm)
   const composingRef = useRef(false)
   const registryTouchedRef = useRef(false)
   const lastRefreshedStateRef = useRef<typeof state | null>(null)
   const guideId = useId()
   const errorId = useId()
   const registryErrorId = useId()
+
+  useEffect(() => {
+    const wasForm = prevShowFormRef.current
+    prevShowFormRef.current = showForm
+    if (open && showForm && !wasForm) {
+      inputRef.current?.focus()
+    }
+  }, [open, showForm])
 
   useEffect(() => {
     if (requestedOpen) setDismissed(false)
@@ -334,7 +343,7 @@ export function ManualInstallPanel({
             <input
               ref={inputRef}
               type="text"
-              autoFocus
+              data-modal-autofocus
               disabled={checking}
               className="dsh_market_manualInput"
               value={spec}

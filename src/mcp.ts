@@ -456,8 +456,28 @@ export function inspectMcpContext(ctx: Context, entries: Iterable<McpLoaderEntry
       managerEntry = entry.options.id
       managerActive = !entry.disabled && entry.fiber !== undefined && FIBER_PHASE[entry.fiber.state] === 'active'
     } else if (entry.options.name === `${MCP_MANAGER_PACKAGE}/server`) {
-      const { loaderId, serverName, enabled, transport, command, args, url } = unmanagedOf(entry)
-      if (serverName) serverRows.push({ id: loaderId, name: serverName, enabled, transport, command, args, url })
+      const { loaderId, serverName, enabled, transport, command, args, url, plaintextSecrets } = unmanagedOf(entry)
+      const rawConfig = (entry.options.config ?? {}) as Record<string, unknown>
+      const cwd = str(rawConfig.cwd).trim()
+      const credentialRefs = refsOfServerEntry(rawConfig)
+      const toolLoading = rawConfig.toolLoading === 'eager' || rawConfig.toolLoading === 'on-demand'
+        ? rawConfig.toolLoading
+        : undefined
+      if (serverName) {
+        serverRows.push({
+          id: loaderId,
+          name: serverName,
+          enabled,
+          transport,
+          command,
+          args,
+          ...(cwd !== '' ? { cwd } : {}),
+          url,
+          ...(credentialRefs.length > 0 ? { credentialRefs } : {}),
+          ...(plaintextSecrets.length > 0 ? { plaintextSecrets } : {}),
+          ...(toolLoading !== undefined ? { toolLoading } : {}),
+        })
+      }
     } else if (entry.options.name === MCP_CLIENT_PACKAGE) {
       unmanaged.push(unmanagedOf(entry))
     }
@@ -510,7 +530,10 @@ export interface ManagedMcpSummary extends ManagedMcpConnection {
   readonly transport: 'stdio' | 'streamable-http' | 'unknown'
   readonly target: string
   readonly enabled: boolean
+  readonly managedBy: 'settings' | 'server-row' | 'plugin'
+  readonly toolLoading?: 'eager' | 'on-demand'
   readonly credentialRefs: readonly string[]
+  readonly plaintextSecrets?: readonly string[]
   readonly identityKey: string
   readonly serverRowId?: string
   readonly registeredOnly?: boolean
@@ -539,6 +562,7 @@ export interface FeaturedMcpInstallInput {
   /** Optional explicit credential reference names for secret inputs. */
   readonly credentialRefs?: Readonly<Record<string, string>>
   readonly enabled?: boolean
+  readonly toolLoading?: 'eager' | 'on-demand'
 }
 
 /** Input for installing a custom MCP server into the official DSH manager. */
@@ -553,6 +577,7 @@ export interface CustomMcpInstallInput {
   readonly url?: string
   readonly headers?: Readonly<Record<string, string>>
   readonly enabled?: boolean
+  readonly toolLoading?: 'eager' | 'on-demand'
 }
 
 export type ManagedMcpInstallInput = FeaturedMcpInstallInput | CustomMcpInstallInput
@@ -661,12 +686,15 @@ export function inspectManagedMcp(ctx: Context, entries: Iterable<McpLoaderEntry
     const command = str(entry.command)
     const args = strings(entry.args)
     const url = str(entry.url)
+    const toolLoading = entry.toolLoading === 'eager' || entry.toolLoading === 'on-demand' ? entry.toolLoading : undefined
     const view = viewByName.get(name)
     managed.push({
       name,
       transport,
       target: transport === 'stdio' ? formatMaskedCommand(command, args) : maskUrl(url),
       enabled: entry.enabled !== false,
+      managedBy: 'settings',
+      ...(toolLoading !== undefined ? { toolLoading } : {}),
       ...summarizeMcpConnection(view?.status, entry.enabled === false ? 'disabled' : 'unknown', toolsByServer.get(name)),
       credentialRefs: refsOfServerEntry(entry),
       identityKey: mcpIdentityKey({ transport, command, args, url }),
@@ -680,10 +708,18 @@ export function inspectManagedMcp(ctx: Context, entries: Iterable<McpLoaderEntry
     owned.add(row.name)
     const transport = row.transport === 'stdio' || row.transport === 'streamable-http' ? row.transport : 'unknown'
     managed.push({
-      name: row.name, transport, serverRowId: row.id, registeredOnly: true, enabled: row.enabled,
+      name: row.name,
+      transport,
+      serverRowId: row.id,
+      registeredOnly: true,
+      managedBy: 'server-row',
+      ...(row.toolLoading !== undefined ? { toolLoading: row.toolLoading } : {}),
+      enabled: row.enabled,
       target: transport === 'stdio' ? formatMaskedCommand(row.command, row.args) : row.url,
       ...summarizeMcpConnection(row.enabled ? view?.status : undefined, row.enabled ? 'unknown' : 'disabled', toolsByServer.get(row.name)),
-      credentialRefs: [], identityKey: mcpIdentityKey({ ...row, transport }),
+      credentialRefs: row.credentialRefs ?? [],
+      ...(row.plaintextSecrets && row.plaintextSecrets.length > 0 ? { plaintextSecrets: row.plaintextSecrets } : {}),
+      identityKey: mcpIdentityKey({ ...row, transport }),
     })
   }
   for (const view of runtimeViews) {
@@ -695,6 +731,7 @@ export function inspectManagedMcp(ctx: Context, entries: Iterable<McpLoaderEntry
       transport: 'unknown',
       target: '',
       enabled: !retained && connection.state !== 'disabled',
+      managedBy: 'plugin',
       ...connection,
       credentialRefs: [],
       identityKey: '',
@@ -892,6 +929,7 @@ export function buildManagedMcpInstallPlan(
     }
 
     const enabled = input.enabled !== false
+    const toolLoadingEntry = input.toolLoading === 'on-demand' ? { toolLoading: 'on-demand' as const } : {}
     const entry: Record<string, unknown> = featured.transport === 'stdio'
       ? {
           transport: 'stdio',
@@ -899,12 +937,14 @@ export function buildManagedMcpInstallPlan(
           ...(args.length > 0 ? { args } : {}),
           ...(Object.keys(env).length > 0 ? { env } : {}),
           ...(featured.startupTimeoutMs !== undefined ? { startupTimeoutMs: featured.startupTimeoutMs } : {}),
+          ...toolLoadingEntry,
           enabled,
         }
       : {
           transport: 'streamable-http',
           url: featured.url ?? '',
           ...(Object.keys(headers).length > 0 ? { headers } : {}),
+          ...toolLoadingEntry,
           enabled,
         }
     return {
@@ -976,6 +1016,7 @@ export function buildManagedMcpInstallPlan(
       ...(args.length > 0 ? { args } : {}),
       ...(envEntries.length > 0 ? { env } : {}),
       ...(cwd !== '' ? { cwd } : {}),
+      ...(input.toolLoading === 'on-demand' ? { toolLoading: 'on-demand' } : {}),
       enabled,
     }
     return {
@@ -1031,6 +1072,7 @@ export function buildManagedMcpInstallPlan(
     transport: 'streamable-http',
     url,
     ...(headerEntries.length > 0 ? { headers } : {}),
+    ...(input.toolLoading === 'on-demand' ? { toolLoading: 'on-demand' } : {}),
     enabled,
   }
   return {
@@ -1181,6 +1223,15 @@ export async function setManagedMcpEnabled(
     throw new Error('stale-approval: MCP settings changed while awaiting approval; inspect the server and request fresh approval.')
   }
   if (!Object.hasOwn(settingsInfo.servers, target)) {
+    const serverRow = list.find(
+      row => row.options.name === `${MCP_MANAGER_PACKAGE}/server`
+        && str((row.options.config as { serverName?: unknown } | undefined)?.serverName) === target,
+    )
+    if (serverRow !== undefined) {
+      throw new Error(
+        `server-row: MCP server "${target}" is managed as a standalone @deepseek-ai/dsh-mcp-manager/server row (loaderId: "${serverRow.id}"), not in Settings. Toggle it in the official Connectors workspace or via pluginManager.setPluginEnabled("${serverRow.id}", ${enabled}).`,
+      )
+    }
     throw new Error(`not-found: managed MCP server "${target}" does not exist`)
   }
   await settingsInfo.settings.mutate(

@@ -17,7 +17,7 @@ import { PluginLogo } from './PluginLogo.tsx'
 import { MarketCardText, MarketDescription } from './MarketDescription.tsx'
 import { pageOf } from './rows.ts'
 import { scrollResultsContainerToTop } from './BackToTop.tsx'
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactElement } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
 import type { McpToolGroup, McpUnmanagedServer } from '../contract.ts'
 import { findOfficialConnectorByMcpServer } from '../connectorsCatalog.ts'
 import { isMcpStarting } from '../mcpShapes.ts'
@@ -174,7 +174,7 @@ type McpInstallPhase =
 function useMcpInstallTracker(
   snapshot: McpSnapshot,
   controller: McpController,
-  mounted: MutableRefObject<boolean>,
+  mounted: { readonly current: boolean },
 ) {
   const [phase, setPhase] = useState<McpInstallPhase>({ status: 'none' })
   const [elapsedSec, setElapsedSec] = useState(0)
@@ -1721,11 +1721,16 @@ function Credentials({ t, row, snapshot, controller, notifications, onBusyChange
 }): ReactElement | null {
   const [flow, setFlow] = useState<CredentialFlowState>({ status: 'idle' })
   const mounted = useRef(true)
+  const passwordInputRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
   const credBusy = flow.status === 'saving' || flow.status === 'clearing'
+  const editingRef = flow.status === 'editing' || flow.status === 'saving' ? flow.ref : null
+  useEffect(() => {
+    if (editingRef !== null) passwordInputRef.current?.focus()
+  }, [editingRef])
   useEffect(() => {
     onBusyChange?.(credBusy)
     return () => { onBusyChange?.(false) }
@@ -1733,7 +1738,6 @@ function Credentials({ t, row, snapshot, controller, notifications, onBusyChange
   if (row.refs.length === 0) return null
   const canClear = controller.supports('unsetCredential')
   const busy = credBusy
-  const editingRef = flow.status === 'editing' || flow.status === 'saving' ? flow.ref : null
   const clearingRef = flow.status === 'confirming-clear' || flow.status === 'clearing' ? flow.ref : null
   const error = 'error' in flow && flow.error !== undefined ? flow.error : ''
 
@@ -1810,7 +1814,7 @@ function Credentials({ t, row, snapshot, controller, notifications, onBusyChange
               {info?.writable === false && <span className="dsh_market_meta">{t('mcp.cred.readonly')}</span>}
               {editingThis && (
                 <form className="dsh_market_mcpCredForm" onSubmit={(event) => { event.preventDefault(); void save(ref, currentValue) }}>
-                  <input type="password" autoComplete="off" spellCheck={false} value={currentValue} autoFocus
+                  <input ref={passwordInputRef} type="password" autoComplete="off" spellCheck={false} value={currentValue}
                     aria-label={t('mcp.cred.placeholder', { ref })} placeholder={t('mcp.cred.placeholder', { ref })}
                     onChange={event => setFlow({ status: 'editing', ref, value: event.target.value })} />
                   <MarketButton type="submit" intent="primary" disabled={currentValue === '' || busy}>
@@ -1986,6 +1990,9 @@ function McpCard({
           ? <BadgeHint label={t(`mcp.source.${row.source}`)} tip={sourceHint} />
           : <span className="dsh_market_categoryTag" title={sourceHint || undefined}>{t(`mcp.source.${row.source}`)}</span>}
         {featured !== undefined && <span className="dsh_market_categoryTag">{t(`mcp.featured.category.${featured.category}`)}</span>}
+        {row.entry?.toolLoading === 'on-demand' && (
+          <BadgeHint label={t('mcp.badge.onDemand')} tip={t('mcp.field.toolLoadingOnDemandHint')} />
+        )}
         {adoptInfo !== null && !adoptInfo.failed && <BadgeHint label={adoptInfo.badge} tip={adoptInfo.tip} />}
         {plaintextTip !== '' && <BadgeHint label={t('mcp.badge.plaintext')} tip={plaintextTip} tone="warn" />}
       </div>
@@ -2479,12 +2486,14 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, notif
       url: entry.transport === 'streamable-http' ? entry.url : '',
       headers: entry.transport === 'streamable-http' ? [...entry.headers] : [],
       enabled: entry.enabled ?? true,
+      toolLoading: entry.toolLoading ?? 'eager',
+      toolLoadingExplicit: entry.toolLoading !== undefined,
       ...entry.timing,
       extra: {},
       pending: [],
     }))
     setArgsText(entry.transport === 'stdio' ? entry.args.join('\n') : '')
-    if (hasCustomMcpTiming(entry.timing)) setAdvanced(true)
+    if (hasCustomMcpTiming({ ...entry.timing, toolLoading: entry.toolLoading })) setAdvanced(true)
     setJsonNotice(t('mcp.field.jsonImportApplied', { name: entry.name || entry.rawName || t('mcp.field.jsonImportUnnamed') }))
     setJsonIgnored(entry.ignored)
   }
@@ -2819,6 +2828,15 @@ function McpEditor({ t, row, revision, initialDraft, snapshot, controller, notif
         <details className="dsh_market_installDetails" open={advanced} onToggle={event => setAdvanced((event.target as HTMLDetailsElement).open)}>
           <summary>{t('mcp.field.advanced')}</summary>
           <div className="dsh_market_installDetailsBody dsh_market_mcpForm">
+            <label className="dsh_market_mcpCheck">
+              <input
+                type="checkbox"
+                checked={draft.toolLoading === 'on-demand'}
+                onChange={event => set({ toolLoading: event.target.checked ? 'on-demand' : 'eager' })}
+              />
+              <span>{t('mcp.field.toolLoadingOnDemand')}</span>
+            </label>
+            <small className="dsh_market_meta">{t('mcp.field.toolLoadingOnDemandHint')}</small>
             <label className="dsh_market_mcpField">
               <span>{t('mcp.field.startup')}</span>
               <input inputMode="numeric" value={draft.startupTimeoutMs} onChange={event => set({ startupTimeoutMs: event.target.value })} />

@@ -1194,26 +1194,65 @@ test('HTTP edits preserve endpoint-bound OAuth and lazy loading without transfer
   assert.equal(entryFromDraft({ ...draft, url: 'https://other.example/mcp' }).oauth, undefined)
   assert.equal(entryFromDraft({ ...draft, transport: 'stdio' }).oauth, undefined)
   assert.equal(entryFromDraft(draftFromEntry('test', { transport: 'stdio', toolLoading: 'eager' })).toolLoading, 'eager')
+  assert.equal(entryFromDraft(draftFromEntry('test', { transport: 'stdio' })).toolLoading, undefined)
+  assert.equal(entryFromDraft({ ...draftFromEntry('test', { transport: 'stdio' }), toolLoading: 'on-demand' }).toolLoading, 'on-demand')
 })
 
-test('standalone MCP rows stay read-only and survive missing live views without exposing credentials', async () => {
+test('standalone MCP rows stay read-only, preserve cwd/credentialRefs/plaintext, and allow probing/restarting when enabled', async () => {
   const { Context } = await import('@deepseek-ai/cordis')
   const { inspectManagedMcp } = await import('../src/mcp.ts')
   const ctx = new Context()
   const rows = ['online', 'offline'].map(serverName => entry(serverName, '@deepseek-ai/dsh-mcp-manager/server', {
-    serverName, transport: 'streamable-http', url: 'https://example.org/mcp?token=secret-value',
-    headers: { Authorization: 'secret-value' }, oauth: { credentialKey: 'secret-value' },
+    serverName,
+    transport: 'streamable-http',
+    url: 'https://example.org/mcp?token=secret-value',
+    headers: { Authorization: 'secret-value', 'X-Ref': '${credential:ROW_TOKEN}' },
+    oauth: { credentialKey: 'secret-value' },
+    toolLoading: 'on-demand',
   }, { disabled: serverName === 'offline' }))
   const host = inspectMcpContext(ctx, rows)
   assert.doesNotMatch(JSON.stringify(host), /secret-value/)
+  assert.deepEqual(host.serverRows?.[0]?.credentialRefs, ['ROW_TOKEN'])
+  assert.ok(host.serverRows?.[0]?.plaintextSecrets?.includes('headers.Authorization'))
+  assert.equal(host.serverRows?.[0]?.toolLoading, 'on-demand')
   const cards = buildRows([{ name: 'online', configured: true, status: { state: 'connected', toolCount: 2, connectedAt: 1 } }], null, host.serverRows)
   assert.deepEqual(cards.map(row => [row.name, row.source, row.status?.state, canRestart(row), canProbe(row)]), [
-    ['online', 'connector', 'connected', false, false], ['offline', 'connector', 'disabled', false, false],
+    ['online', 'connector', 'connected', true, true], ['offline', 'connector', 'disabled', false, false],
   ])
+  const missingViewCards = buildRows([], null, host.serverRows)
+  assert.deepEqual(missingViewCards.map(row => [row.name, row.status?.state, canRestart(row), canProbe(row)]), [
+    ['online', undefined, false, false], ['offline', 'disabled', false, false],
+  ])
+  assert.deepEqual(cards[0]?.refs, ['ROW_TOKEN'])
+  assert.ok(cards[0]?.plaintext.includes('headers.Authorization'))
+  assert.equal(cards[0]?.entry?.toolLoading, 'on-demand')
   const inspection = inspectManagedMcp(ctx, rows)
   assert.deepEqual(inspection.takenNames, ['online', 'offline'])
+  assert.equal(inspection.managed[0]?.managedBy, 'server-row')
+  assert.deepEqual(inspection.managed[0]?.credentialRefs, ['ROW_TOKEN'])
   assert.equal(inspection.managed[1]?.serverRowId, 'include:offline')
   assert.equal(inspection.managed[1]?.enabled, false)
+
+  // Controller still loads credentials for standalone serverRows even when Settings is unavailable.
+  const describedRefs: string[][] = []
+  const controller = createMcpController({
+    manager: () => undefined,
+    settings: () => undefined,
+    credentials: () => ({
+      describe: async refs => {
+        describedRefs.push([...refs])
+        return { ok: true, value: Object.fromEntries(refs.map(ref => [ref, { configured: true, source: 'file', masked: '****', writable: true }])) }
+      },
+      set: async () => ({ ok: true, value: { configured: true, source: 'file', masked: '****', writable: true } }),
+    }),
+    inspect: async () => host,
+    probe: async () => ({ ok: true, durationMs: 1, closeConfirmed: true, toolNames: [], truncated: false }),
+    adopt: async () => ({ name: 'x', stored: [], reused: [], dropped: [] }),
+    debounceMs: 0,
+  })
+  await controller.refresh()
+  assert.deepEqual(describedRefs, [['ROW_TOKEN']])
+  assert.equal(controller.getSnapshot().credentials.ROW_TOKEN?.configured, true)
 })
 
 test('OAuth-bound HTTP draft rejects URL credential conversion and preserves oauth', () => {

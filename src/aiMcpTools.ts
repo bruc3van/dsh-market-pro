@@ -93,6 +93,7 @@ const mcpToolArgsSchema = z.object({
   inputs: stringRecordSchema.optional(),
   credentialRefs: stringRecordSchema.optional(),
   enabled: z.boolean().optional(),
+  toolLoading: z.enum(['eager', 'on-demand']).optional(),
 }).superRefine((value, ctx) => {
   if (value.action === 'detail') {
     const combined = new Set<string>()
@@ -590,9 +591,8 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
         },
         queries: {
           type: 'array',
-          maxItems: MAX_AI_MCP_QUERIES,
-          items: { type: 'string', maxLength: 120 },
-          description: `Up to ${MAX_AI_MCP_QUERIES} bilingual/synonym queries merged for search_featured (e.g. ["browser","playwright","浏览器"]).`,
+          items: { type: 'string' },
+          description: `Up to ${MAX_AI_MCP_QUERIES} bilingual/synonym queries (each <= 120 chars) merged for search_featured (e.g. ["browser","playwright","浏览器"]).`,
         },
         category: {
           type: 'string',
@@ -619,9 +619,7 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
         },
         offset: {
           type: 'integer',
-          minimum: 0,
-          maximum: MAX_AI_MCP_LIMIT,
-          description: 'Zero-based pagination offset for list_featured and search_featured (default 0).',
+          description: `Zero-based pagination offset 0..${MAX_AI_MCP_LIMIT} for list_featured and search_featured (default 0).`,
         },
         limit: {
           type: 'integer',
@@ -652,8 +650,7 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
         env: {
           type: 'object',
           additionalProperties: true,
-          maxProperties: MAX_AI_MCP_RECORD_ENTRIES,
-          description: 'For install_custom (stdio): string key/value map; secret values must use ${credential:REF}.',
+          description: `For install_custom (stdio): string key/value map (up to ${MAX_AI_MCP_RECORD_ENTRIES} entries); secret values must use \${credential:REF}.`,
         },
         cwd: {
           type: 'string',
@@ -666,24 +663,26 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
         headers: {
           type: 'object',
           additionalProperties: true,
-          maxProperties: MAX_AI_MCP_RECORD_ENTRIES,
-          description: 'For install_custom (streamable-http): string key/value headers; secret values must use ${credential:REF}.',
+          description: `For install_custom (streamable-http): string key/value headers (up to ${MAX_AI_MCP_RECORD_ENTRIES} entries); secret values must use \${credential:REF}.`,
         },
         inputs: {
           type: 'object',
           additionalProperties: true,
-          maxProperties: MAX_AI_MCP_RECORD_ENTRIES,
-          description: 'For install_featured: non-secret input values keyed by input.key (e.g. {"dir": "/path"}). Never pass plaintext secrets.',
+          description: `For install_featured: non-secret input values keyed by input.key (up to ${MAX_AI_MCP_RECORD_ENTRIES} entries, e.g. {"dir": "/path"}). Never pass plaintext secrets.`,
         },
         credentialRefs: {
           type: 'object',
           additionalProperties: true,
-          maxProperties: MAX_AI_MCP_RECORD_ENTRIES,
-          description: 'For install_featured: optional credential reference names keyed by secret input.key (e.g. {"Authorization": "MY_GH_PAT"}).',
+          description: `For install_featured: optional credential reference names keyed by secret input.key (up to ${MAX_AI_MCP_RECORD_ENTRIES} entries, e.g. {"Authorization": "MY_GH_PAT"}).`,
         },
         enabled: {
           type: 'boolean',
           description: 'Whether the MCP server is enabled (defaults to true on install; required for set_enabled).',
+        },
+        toolLoading: {
+          type: 'string',
+          enum: ['eager', 'on-demand'],
+          description: 'Optional for install_featured and install_custom: "eager" (default, load tools at startup) or "on-demand" (load MCP tools only when requested, saving context window on DSH >= 0.2.3).',
         },
       },
       required: ['action'],
@@ -734,12 +733,19 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
             managerAvailable: inspection.managerEntry !== null,
             managerActive: inspection.managerActive,
             settingsWritable: inspection.settingsWritable,
-            managed: inspection.managed.slice(0, MAX_AI_MCP_CONFIGURED_ROWS).map(({ identityKey: _ignored, ...rest }) => ({
+            managed: inspection.managed.slice(0, MAX_AI_MCP_CONFIGURED_ROWS).map(({
+              identityKey: _ignored,
+              plaintextSecrets,
+              serverRowId,
+              ...rest
+            }) => ({
               ...rest,
               name: sanitizeUntrustedText(rest.name, 80),
               target: sanitizeUntrustedText(rest.target, 300),
               state: sanitizeUntrustedText(rest.state, 40),
               ...(rest.reason !== undefined ? { reason: sanitizeUntrustedText(rest.reason, 240) } : {}),
+              ...(serverRowId !== undefined ? { serverRowId: sanitizeUntrustedText(serverRowId, 80) } : {}),
+              ...(plaintextSecrets !== undefined && plaintextSecrets.length > 0 ? { hasPlaintextSecrets: true } : {}),
               credentialRefs: rest.credentialRefs.slice(0, MAX_AI_MCP_RECORD_ENTRIES).map(ref => sanitizeUntrustedText(ref, 80)),
             })),
             staticRows: inspection.unmanaged.slice(0, MAX_AI_MCP_CONFIGURED_ROWS).map(server => ({
@@ -839,6 +845,7 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
             ...(args.inputs !== undefined ? { inputs: args.inputs } : {}),
             ...(args.credentialRefs !== undefined ? { credentialRefs: args.credentialRefs } : {}),
             ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
+            ...(args.toolLoading !== undefined ? { toolLoading: args.toolLoading } : {}),
           }
           const takenRefs = new Set(inspection.managed.flatMap(item => item.credentialRefs))
           const plan = buildManagedMcpInstallPlan(installInput, new Set(inspection.takenNames), takenRefs)
@@ -935,6 +942,7 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
             ...(args.url !== undefined ? { url: args.url } : {}),
             ...(args.headers !== undefined ? { headers: args.headers } : {}),
             ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
+            ...(args.toolLoading !== undefined ? { toolLoading: args.toolLoading } : {}),
           }
           const plan = buildManagedMcpInstallPlan(installInput, new Set(inspection.takenNames))
           const approval = buildInstallApprovalCopy(plan)
@@ -973,6 +981,12 @@ export function createMarketAiMcpToolDefinition(deps: MarketAiMcpToolDeps): Reco
           }
           const existing = inspection.managed.find(item => item.name === targetName && item.registeredOnly !== true && item.retained !== true)
           if (existing === undefined) {
+            const serverRow = inspection.managed.find(item => item.name === targetName && item.serverRowId !== undefined)
+            if (serverRow !== undefined) {
+              throw new Error(
+                `MCP server "${sanitizeUntrustedText(targetName, 64)}" is managed as a standalone @deepseek-ai/dsh-mcp-manager/server row (${sanitizeUntrustedText(serverRow.serverRowId!, 80)}), not in Settings. Toggle it in the official Connectors workspace or via pluginManager.setPluginEnabled.`,
+              )
+            }
             throw new Error(`Managed MCP server "${sanitizeUntrustedText(targetName, 64)}" was not found in Settings.`)
           }
           const nextEnabled = args.enabled!

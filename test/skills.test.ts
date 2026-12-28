@@ -334,3 +334,86 @@ test('a non-object observation failure is reported instead of crashing the read'
   assert.equal(result.complete, false)
   assert.notEqual(result.error, '')
 })
+
+test('readSkills passes hostIsOnlyMachine and filters local directory skills on single-machine remote sessions', async () => {
+  const seen: { options?: unknown } = {}
+  const ctx = {
+    get: (name: string) => name === 'sessionQuery'
+      ? {
+          observeSession: async () => ({
+            header: { cwd: '/local' },
+            projections: {
+              values: {
+                workingDirectoryHost: { id: 'remote-box', cwd: '/srv/work' },
+                execHostPolicy: { allowed: [{ kind: 'exec-host', id: 'remote-box', cwd: '/srv/work' }] },
+              },
+            },
+            [Symbol.dispose]() {},
+          }),
+        }
+      : undefined,
+    skills: {
+      snapshot: async (options: unknown) => {
+        seen.options = options
+        return {
+          skills: [
+            {
+              name: 'computer-use',
+              provider: 'dsh-cua',
+              source: 'runtime',
+              invocation: { modelInvocable: true, userInvocable: false },
+            },
+            {
+              name: 'local-skill',
+              provider: 'filesystem',
+              source: 'user-dsh',
+              resourceBase: { kind: 'directory' as const, path: '/Users/me/.dsh/skills/local-skill' },
+              invocation: { modelInvocable: true, userInvocable: true },
+            },
+            {
+              name: 'remote-skill',
+              provider: 'filesystem',
+              source: 'project-dsh',
+              resourceBase: { kind: 'directory' as const, host: 'remote-box', path: '/srv/work/.dsh/skills/remote-skill' },
+              invocation: { modelInvocable: true, userInvocable: true },
+            },
+          ],
+          complete: true,
+        }
+      },
+    },
+  } as unknown as Context
+
+  const result = await readSkills(ctx, 'remote-session', AbortSignal.abort())
+  assert.equal(result.error, '')
+  assert.equal((seen.options as { hostIsOnlyMachine?: boolean }).hostIsOnlyMachine, true)
+  assert.deepEqual(result.skills.map(skill => skill.name), ['computer-use', 'remote-skill'])
+  assert.equal(result.skills.find(skill => skill.name === 'computer-use')?.deletable, undefined)
+
+  // When execHostPolicy projection exists with allowed: null, upstream defaults to single-machine LOCAL_ONLY.
+  const seenNullAllowed: { options?: unknown } = {}
+  const ctxNullAllowed = {
+    get: (name: string) => name === 'sessionQuery'
+      ? {
+          observeSession: async () => ({
+            header: { cwd: '/local' },
+            projections: {
+              values: {
+                workingDirectoryHost: { id: 'remote-box', cwd: '/srv/work' },
+                execHostPolicy: { allowed: null },
+              },
+            },
+            [Symbol.dispose]() {},
+          }),
+        }
+      : undefined,
+    skills: {
+      snapshot: async (options: unknown) => {
+        seenNullAllowed.options = options
+        return { skills: [], complete: true }
+      },
+    },
+  } as unknown as Context
+  await readSkills(ctxNullAllowed, 'remote-null-allowed', AbortSignal.abort())
+  assert.equal((seenNullAllowed.options as { hostIsOnlyMachine?: boolean }).hostIsOnlyMachine, true)
+})

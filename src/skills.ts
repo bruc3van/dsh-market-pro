@@ -26,7 +26,7 @@ import { isDeletableSkillPath } from './skillsFeatured.ts'
 
 /** The registry face this module needs — structural, so the plugin body owns the import. */
 interface SkillRegistryFace {
-  snapshot(options: { host?: string; cwd?: string; signal?: AbortSignal; scope?: unknown }): Promise<{
+  snapshot(options: { host?: string; hostIsOnlyMachine?: boolean; cwd?: string; signal?: AbortSignal; scope?: unknown }): Promise<{
     skills: readonly {
       name: string
       description?: string
@@ -95,7 +95,14 @@ export interface SkillReadAgent {
 /** The Host services a cold read needs — structural, all optional across host versions. */
 interface SessionObservationFace extends Disposable {
   readonly header: { readonly cwd?: string }
-  readonly projections?: { readonly values: { readonly workingDirectoryHost?: { id: string; cwd: string } | null; readonly workingDirectory?: string | null; readonly agentPreset?: string | null } }
+  readonly projections?: {
+    readonly values: {
+      readonly workingDirectoryHost?: { id: string; cwd: string } | null
+      readonly workingDirectory?: string | null
+      readonly agentPreset?: string | null
+      readonly execHostPolicy?: { readonly allowed?: readonly unknown[] | null } | null
+    }
+  }
 }
 interface SkillReadHost {
   agents?: { get(sessionId: string): SkillReadAgent | undefined }
@@ -107,13 +114,33 @@ interface SkillReadHost {
   workingDirectory?: { defaultDirectory?: string }
 }
 
-export function skillLocation(ctx: Context, session: { header?: { cwd?: string } } | undefined) {
+interface ExecHostPolicyFace {
+  canSwitchHosts?(session: unknown): boolean
+}
+
+/** Match DSH `tool-skill`'s single-machine filter: drop local directory skills when a remote host is the only machine. */
+export function isSkillUsableOnSession(
+  resourceBase: { kind: 'directory'; host?: string; path: string } | { kind: 'url'; url: string } | { kind: 'opaque'; description: string } | undefined,
+  host: string | undefined,
+  hostIsOnlyMachine: boolean,
+): boolean {
+  if (host === undefined || !hostIsOnlyMachine) return true
+  return resourceBase === undefined || resourceBase.kind === 'url' || (resourceBase.kind === 'directory' && resourceBase.host === host)
+}
+
+export function skillLocation(
+  ctx: Context,
+  session: { header?: { cwd?: string } } | undefined,
+): { readonly host?: string; readonly hostIsOnlyMachine?: true; readonly cwd: string | undefined } {
   const service = ctx.reflect?.get('workingDirectory') as {
     host?(session: unknown): { id: string; cwd: string } | undefined
     get?(session: unknown): string
   } | undefined
   const remote = session && service?.host?.(session)
-  if (remote) return { host: remote.id, cwd: remote.cwd }
+  if (remote) {
+    const canSwitch = optional<ExecHostPolicyFace>(ctx, 'execHostPolicy')?.canSwitchHosts?.(session)
+    return { host: remote.id, cwd: remote.cwd, ...(canSwitch === false ? { hostIsOnlyMachine: true as const } : {}) }
+  }
   return { cwd: (session && service?.get?.(session)) ?? session?.header?.cwd ?? optional<SkillReadHost['workingDirectory']>(ctx, 'workingDirectory')?.defaultDirectory }
 }
 
@@ -121,6 +148,7 @@ export function skillLocation(ctx: Context, session: { header?: { cwd?: string }
 interface SessionView {
   readonly agent?: SkillReadAgent
   readonly host?: string
+  readonly hostIsOnlyMachine?: boolean
   readonly cwd: string | undefined
   readonly scope: unknown
   readonly release?: () => Promise<void>
@@ -155,6 +183,7 @@ export async function resolveSessionView(ctx: Context, sessionId: string): Promi
     return { ok: false, error: 'this host cannot read an inactive session; open the session first' }
   }
   let executionHost: string | undefined
+  let hostIsOnlyMachine = false
   let cwd: string | undefined
   let agentPreset: string | undefined
   let observation: SessionObservationFace
@@ -169,6 +198,15 @@ export async function resolveSessionView(ctx: Context, sessionId: string): Promi
   try {
     const remote = observation.projections?.values.workingDirectoryHost
     executionHost = remote?.id
+    const policy = observation.projections?.values.execHostPolicy
+    if (
+      executionHost !== undefined
+      && policy !== undefined
+      && policy !== null
+      && (policy.allowed === null || (Array.isArray(policy.allowed) && policy.allowed.length <= 1))
+    ) {
+      hostIsOnlyMachine = true
+    }
     cwd = remote?.cwd ?? observation.projections?.values.workingDirectory ?? observation.header.cwd ?? host.workingDirectory?.defaultDirectory
     agentPreset = observation.projections?.values.agentPreset ?? undefined
   } finally {
@@ -185,7 +223,9 @@ export async function resolveSessionView(ctx: Context, sessionId: string): Promi
   return {
     ok: true,
     view: {
-      host: executionHost, cwd, scope: held?.key,
+      host: executionHost,
+      ...(hostIsOnlyMachine ? { hostIsOnlyMachine: true } : {}),
+      cwd, scope: held?.key,
       ...(held === undefined ? {} : { release: async () => { await held[Symbol.asyncDispose]() } }),
     },
   }
@@ -213,12 +253,18 @@ export async function readSkills(
   }
   if (!resolved.ok) return { skills: [], complete: false, error: resolved.error }
   const { view } = resolved
-  const { agent, host, cwd, scope } = view
+  const { agent, host, hostIsOnlyMachine = false, cwd, scope } = view
   try {
     const scoped = agent && optional<SkillReadHost['agentPresets']>(ctx, 'agentPresets')?.serviceFor(agent, 'skills')
     const registry = scoped ?? (ctx as unknown as { skills?: SkillRegistryFace }).skills
     if (!registry) return { skills: [], complete: false, error: 'the skill registry is not mounted' }
-    const observation = await registry.snapshot({ ...(host && { host }), cwd, signal, scope })
+    const observation = await registry.snapshot({
+      ...(host && { host }),
+      ...(host && hostIsOnlyMachine ? { hostIsOnlyMachine: true } : {}),
+      cwd,
+      signal,
+      scope,
+    })
     let agentsLockPromise: Promise<ReadonlyMap<string, AgentsSkillLockEntry>> | undefined
     const getAgentsLock = (): Promise<ReadonlyMap<string, AgentsSkillLockEntry>> => {
       agentsLockPromise ??= readAgentsSkillLock()
@@ -226,7 +272,8 @@ export async function readSkills(
     }
     const cleanDshHome = options.dshHome?.trim() ?? ''
     const extraSkillRoots = customSkillRoots(cleanDshHome)
-    const skills: MarketSkill[] = await Promise.all(observation.skills.map(async (entry): Promise<MarketSkill> => {
+    const visibleSkills = observation.skills.filter(entry => isSkillUsableOnSession(entry.resourceBase, host, hostIsOnlyMachine))
+    const skills: MarketSkill[] = await Promise.all(visibleSkills.map(async (entry): Promise<MarketSkill> => {
       const name = text(entry.name, 120)
       const remote = entry.resourceBase?.kind === 'directory' ? entry.resourceBase.host : undefined
       const dirPath = !remote && entry.resourceBase?.kind === 'directory' && validPath(entry.resourceBase.path)
@@ -242,7 +289,7 @@ export async function readSkills(
           })
       const deletable = dirPath === undefined
         ? undefined
-        : entry.source !== 'bundled' && isDeletableSkillPath(dirPath, extraSkillRoots)
+        : entry.source !== 'bundled' && entry.source !== 'runtime' && isDeletableSkillPath(dirPath, extraSkillRoots)
       return {
         name,
         description: text(entry.description, 400),

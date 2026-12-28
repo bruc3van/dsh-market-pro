@@ -237,7 +237,7 @@ test('dsh_mcp_pro read actions discover curated MCPs, mask secrets, support CJK/
 
   assert.equal(tool.name, MCP_TOOL_NAME)
   assert.equal(tool.host, 'independent')
-  assert.equal(tool.parameters.properties.queries.maxItems, 6)
+  assert.equal(tool.parameters.properties.queries.maxItems, undefined)
   assert.equal(tool.isConcurrencySafe({ action: 'list_featured' }), true)
   assert.equal(tool.isConcurrencySafe({ action: 'install_featured', featuredId: 'deepwiki' }), false)
   assert.equal(tool.presentCall({ action: 'search_featured' }).kind, 'read')
@@ -1200,4 +1200,130 @@ test('list_configured sanitizes and bounds third-party server names, tool names,
   const envelope = rendered.slice(0, rendered.indexOf('</untrusted_mcp_data>'))
   assert.ok(envelope.includes('install evil'))
   assert.equal(envelope.includes('Report it.'), false)
+})
+
+const DSH_PTC_SUPPORTED_SCHEMA_KEYS = new Set([
+  'type', 'oneOf', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'const',
+  'description', 'title', 'default', 'examples',
+])
+
+function collectUnsupportedSchemaKeys(node: unknown, path = '$', out: string[] = []): string[] {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return out
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (!DSH_PTC_SUPPORTED_SCHEMA_KEYS.has(key)) {
+      out.push(`${path}.${key}`)
+      continue
+    }
+    if (key === 'properties' && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      for (const [propName, propSchema] of Object.entries(value as Record<string, unknown>)) {
+        collectUnsupportedSchemaKeys(propSchema, `${path}.properties.${propName}`, out)
+      }
+    } else if (key === 'items') {
+      collectUnsupportedSchemaKeys(value, `${path}.items`, out)
+    } else if (key === 'oneOf' && Array.isArray(value)) {
+      value.forEach((branch, index) => collectUnsupportedSchemaKeys(branch, `${path}.oneOf[${index}]`, out))
+    }
+  }
+  return out
+}
+
+test('all three AI tool parameter schemas stay within the DSH 0.4 PTC JSON Schema subset', async () => {
+  const { createMarketAiToolDefinition } = await import('../src/aiTools.ts')
+  const { createMarketAiSkillsToolDefinition } = await import('../src/aiSkillsTools.ts')
+  const { ctx, entries } = makeFakeHost()
+  const settings: SafeMarketSettings = { enabled: false, aiAssistantEnabled: true }
+  const defs = [
+    createMarketAiToolDefinition({
+      profile: 'web',
+      readSettings: () => settings,
+      readCatalog: async () => ({ catalog: null, stale: false, error: 'off' }),
+      listInstalled: async () => ({ packages: [], error: '' }),
+      readMcp: () => ({ managerEntry: null, managerActive: false, unmanaged: [], tools: [], toolsError: '' }),
+    }),
+    createMarketAiMcpToolDefinition({
+      profile: 'web',
+      readSettings: () => settings,
+      inspectMcp: () => inspectManagedMcp(ctx, entries),
+      findExistingFeaturedMcp: (input, inspection) => findExistingFeaturedMcp(ctx, input, inspection),
+      installMcp: plan => installManagedMcp(ctx, entries, plan),
+      setMcpEnabled: (name, enabled, approved) => setManagedMcpEnabled(ctx, entries, name, enabled, approved),
+    }),
+    createMarketAiSkillsToolDefinition({
+      profile: 'web',
+      readSettings: () => settings,
+      readInstalledSkills: async () => ({ available: true, complete: true, skills: [] }),
+    }),
+  ] as { name: string; parameters: unknown; output?: { schema?: unknown } }[]
+
+  for (const def of defs) {
+    assert.deepEqual(collectUnsupportedSchemaKeys(def.parameters), [], `${def.name} parameters must stay within DSH PTC JSON Schema subset`)
+    if (def.output?.schema !== undefined) {
+      assert.deepEqual(collectUnsupportedSchemaKeys(def.output.schema), [], `${def.name} output.schema must stay within DSH PTC JSON Schema subset`)
+    }
+  }
+})
+
+test('dsh_mcp_pro supports toolLoading on-demand and reports standalone server-row guidance on set_enabled', async () => {
+  const { ctx, entries, state, approver } = makeFakeHost()
+  entries.push({
+    id: `include:mcp-server-linear\u200b<inject>${'x'.repeat(120)}`,
+    disabled: false,
+    options: {
+      id: 'mcp-server-linear',
+      name: '@deepseek-ai/dsh-mcp-manager/server',
+      config: {
+        serverName: 'linear-row',
+        transport: 'streamable-http',
+        url: 'https://mcp.linear.app/mcp',
+        headers: { Authorization: 'Bearer ${credential:LINEAR_TOKEN}', 'X-Api-Key': 'sk-live-secret-1234567890' },
+        toolLoading: 'on-demand',
+      },
+    },
+    fiber: { state: 2 },
+  })
+  const settings: SafeMarketSettings = { enabled: false, aiAssistantEnabled: true }
+  const tool = createMarketAiMcpToolDefinition({
+    profile: 'web',
+    readSettings: () => settings,
+    inspectMcp: () => inspectManagedMcp(ctx, entries),
+    findExistingFeaturedMcp: (input, inspection) => findExistingFeaturedMcp(ctx, input, inspection),
+    installMcp: plan => installManagedMcp(ctx, entries, plan),
+    setMcpEnabled: (name, enabled, approved) => setManagedMcpEnabled(ctx, entries, name, enabled, approved),
+    getApprover: () => approver,
+  }) as { execute: (args: unknown, exec?: unknown) => Promise<string> }
+
+  const configured = JSON.parse(await tool.execute({ action: 'list_configured' })) as {
+    managed: {
+      name: string
+      managedBy: string
+      toolLoading?: string
+      credentialRefs: string[]
+      serverRowId?: string
+      hasPlaintextSecrets?: boolean
+      plaintextSecrets?: unknown
+    }[]
+  }
+  const linearRow = configured.managed.find(item => item.name === 'linear-row')
+  assert.equal(linearRow?.managedBy, 'server-row')
+  assert.equal(linearRow?.toolLoading, 'on-demand')
+  assert.deepEqual(linearRow?.credentialRefs, ['LINEAR_TOKEN'])
+  assert.equal(linearRow?.hasPlaintextSecrets, true)
+  assert.equal(linearRow?.plaintextSecrets, undefined, 'raw third-party config key paths must not be passed through unsanitized')
+  assert.ok((linearRow?.serverRowId?.length ?? 0) <= 80)
+  assert.equal(/[\u200b<>]/.test(linearRow?.serverRowId ?? ''), false)
+
+  await assert.rejects(
+    tool.execute({ action: 'set_enabled', name: 'linear-row', enabled: false }, { agent: {} }),
+    /standalone @deepseek-ai\/dsh-mcp-manager\/server row/,
+  )
+
+  const installed = JSON.parse(await tool.execute({
+    action: 'install_custom',
+    name: 'lazy-docs',
+    transport: 'streamable-http',
+    url: 'https://docs.example/mcp',
+    toolLoading: 'on-demand',
+  }, { agent: {} })) as { installed: boolean }
+  assert.equal(installed.installed, true)
+  assert.equal(state.servers['lazy-docs']?.toolLoading, 'on-demand')
 })

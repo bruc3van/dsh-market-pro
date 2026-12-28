@@ -1207,7 +1207,11 @@ export interface McpHostContext {
     readonly transport: string
     readonly command: string
     readonly args: readonly string[]
+    readonly cwd?: string
     readonly url: string
+    readonly credentialRefs?: readonly string[]
+    readonly plaintextSecrets?: readonly string[]
+    readonly toolLoading?: 'eager' | 'on-demand'
   }[]
   readonly unmanaged: readonly McpUnmanagedServer[]
   readonly tools: readonly McpToolGroup[]
@@ -1226,7 +1230,12 @@ export const mcpHostContextSchema = z.object({
   managerActive: z.boolean(),
   serverRows: z.array(z.object({
     id: z.string(), name: z.string(), enabled: z.boolean(), transport: z.string(),
-    command: z.string(), args: z.array(z.string()).readonly(), url: z.string(),
+    command: z.string(), args: z.array(z.string()).readonly(),
+    cwd: z.string().optional(),
+    url: z.string(),
+    credentialRefs: z.array(z.string()).readonly().optional(),
+    plaintextSecrets: z.array(z.string()).readonly().optional(),
+    toolLoading: z.enum(['eager', 'on-demand']).optional(),
   })).readonly().optional(),
   unmanaged: z.array(z.object({
     entryId: z.string(),

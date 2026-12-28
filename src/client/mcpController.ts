@@ -394,7 +394,10 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
   const loadCredentials = async (): Promise<void> => {
     const seq = ++credSeq
     const remote = hosts.credentials()
-    const refs = [...new Set(Object.values(serversOf(state.settings?.value)).flatMap(entryRefs))]
+    const refs = [...new Set([
+      ...Object.values(serversOf(state.settings?.value)).flatMap(entryRefs),
+      ...state.rows.flatMap(row => row.refs),
+    ])]
     if (remote === undefined) return
     if (refs.length === 0) {
       if (seq === credSeq && Object.keys(state.credentials).length > 0) set({ credentials: {} })
@@ -438,6 +441,7 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
     if (remote === undefined) {
       writable = false
       set({ settingsError: 'settings-unavailable', hasSettingsDocument: false })
+      if (state.rows.some(row => row.refs.length > 0)) await loadCredentials()
       return
     }
     const seq = ++settingsSeq
@@ -447,6 +451,7 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
       if (!reply.ok) {
         writable = false
         set({ settingsError: failure(reply), hasSettingsDocument: false })
+        if (state.rows.some(row => row.refs.length > 0)) await loadCredentials()
         return
       }
       writable = reply.value.writable
@@ -454,7 +459,10 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
       set({ settings: view, settingsError: view === null ? 'namespace-missing' : '', hasSettingsDocument: reply.value.hasDocument !== false, updatedAt: new Date().toISOString() })
       await loadCredentials()
     } catch (error) {
-      if (seq === settingsSeq) set({ settingsError: message(error), hasSettingsDocument: false })
+      if (seq === settingsSeq) {
+        set({ settingsError: message(error), hasSettingsDocument: false })
+        if (state.rows.some(row => row.refs.length > 0)) await loadCredentials()
+      }
     }
   }
 
@@ -500,6 +508,9 @@ export function createMcpController(hosts: McpHosts, options: McpControllerOptio
       return false
     }
     if (includeToggles) await loadToggles()
+    if (seq === hostSeq && state.rows.some(row => row.refs.length > 0)) {
+      await loadCredentials()
+    }
     return seq === hostSeq
   }
 

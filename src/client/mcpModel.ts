@@ -160,13 +160,26 @@ export function buildRows(views: readonly McpServerView[] | null, settings: McpS
   }))
   const owned = new Set(Object.keys(value))
   for (const server of serverRows) {
-    const { id, name, enabled, transport, command, args, url } = server
+    const { id, name, enabled, transport, command, args, cwd, url, credentialRefs, plaintextSecrets: rowPlaintext, toolLoading } = server
     const view = statusOf.get(name)
     if (owned.has(name) || view?.configured === false) continue
     owned.add(name)
     rows.push({
-      name, serverRowId: id, source: 'connector', entry: { enabled, transport, command, args, url },
-      status: enabled ? view?.status : { state: 'disabled' }, plaintext: [], refs: [],
+      name,
+      serverRowId: id,
+      source: 'connector',
+      entry: {
+        enabled,
+        transport,
+        command,
+        args,
+        ...(cwd !== undefined && cwd !== '' ? { cwd } : {}),
+        url,
+        ...(toolLoading !== undefined ? { toolLoading } : {}),
+      },
+      status: enabled ? view?.status : { state: 'disabled' },
+      plaintext: [...(rowPlaintext ?? [])],
+      refs: [...(credentialRefs ?? [])],
     })
   }
   for (const view of views ?? []) {
@@ -205,12 +218,16 @@ export function statusError(status: McpStatus | undefined): string {
 /** Whether the manager's restart verb applies (a fresh reconnect budget). */
 export function canRestart(row: McpRow): boolean {
   const kind = statusKind(row.status)
-  return row.source !== 'connector' && row.source !== 'retained' && row.status !== undefined && kind !== 'locked' && kind !== 'disabled'
+  if (row.source === 'retained' || row.status === undefined || kind === 'locked' || kind === 'disabled') return false
+  if (row.source === 'connector') return row.entry?.enabled === true
+  return true
 }
 
 /** Whether a one-off probe applies; a disabled entry may be probed before it is turned on. */
 export function canProbe(row: McpRow): boolean {
-  return row.source !== 'connector' && row.source !== 'retained' && statusKind(row.status) !== 'locked' && !isMcpStarting(row.status?.state)
+  if (row.source === 'retained' || statusKind(row.status) === 'locked' || isMcpStarting(row.status?.state)) return false
+  if (row.source === 'connector') return row.entry?.enabled === true && row.status !== undefined
+  return true
 }
 
 /** Whether Settings may edit this row at all. */
@@ -297,6 +314,9 @@ export interface McpDraft {
   readonly url: string
   readonly headers: readonly McpPair[]
   readonly enabled: boolean
+  readonly toolLoading: 'eager' | 'on-demand'
+  /** Preserve an explicit `toolLoading` key on edit while omitting default `'eager'` on fresh writes for DSH 0.2.2 compatibility. */
+  readonly toolLoadingExplicit?: boolean
   /** Text fields, so a half-typed number is not coerced away. */
   readonly startupTimeoutMs: string
   readonly toolCallTimeoutMs: string
@@ -323,6 +343,7 @@ export function isDraftDirty(draft: McpDraft, baseline: McpDraft): boolean {
     || draft.cwd !== baseline.cwd
     || draft.url !== baseline.url
     || draft.enabled !== baseline.enabled
+    || draft.toolLoading !== baseline.toolLoading
     || draft.startupTimeoutMs !== baseline.startupTimeoutMs
     || draft.toolCallTimeoutMs !== baseline.toolCallTimeoutMs
     || draft.closeTimeoutMs !== baseline.closeTimeoutMs
@@ -353,6 +374,7 @@ export function hasDraftContent(draft: McpDraft): boolean {
     || draft.env.some(pair => pair.key.trim() !== '' || pair.value.trim() !== '')
     || draft.headers.some(pair => pair.key.trim() !== '' || pair.value.trim() !== '')
     || !draft.enabled
+    || draft.toolLoading === 'on-demand'
     || draft.startupTimeoutMs.trim() !== ''
     || draft.toolCallTimeoutMs.trim() !== ''
     || draft.closeTimeoutMs.trim() !== ''
@@ -367,7 +389,7 @@ export function hasDraftContent(draft: McpDraft): boolean {
 export function emptyDraft(): McpDraft {
   return {
     name: '', description: '', transport: 'stdio', command: '', args: [], cwd: '', env: [], url: '', headers: [],
-    enabled: true, startupTimeoutMs: '', toolCallTimeoutMs: '', closeTimeoutMs: '',
+    enabled: true, toolLoading: 'eager', startupTimeoutMs: '', toolCallTimeoutMs: '', closeTimeoutMs: '',
     reconnectEnabled: true, initialDelayMs: '', maxDelayMs: '', maxAttempts: '', extra: {}, pending: [],
   }
 }
@@ -401,7 +423,9 @@ function draftTiming(entry: McpEntry) {
 /** A draft over an existing entry. */
 export function draftFromEntry(name: string, entry: McpEntry, description = ''): McpDraft {
   const extra: Record<string, unknown> = {}
-  if (entry.toolLoading !== undefined) extra.toolLoading = entry.toolLoading
+  const explicitToolLoading = entry.toolLoading === 'eager' || entry.toolLoading === 'on-demand'
+  const toolLoading: 'eager' | 'on-demand' = entry.toolLoading === 'on-demand' ? 'on-demand' : 'eager'
+  if (entry.toolLoading !== undefined && !explicitToolLoading) extra.toolLoading = entry.toolLoading
   const reconnect = entry.reconnect ?? {}
   const unknownReconnect = Object.fromEntries(Object.entries(reconnect)
     .filter(([key]) => key !== 'enabled' && !Object.hasOwn(RECONNECT_DEFAULTS, key)))
@@ -417,6 +441,8 @@ export function draftFromEntry(name: string, entry: McpEntry, description = ''):
     url: entry.url ?? '',
     headers: Object.entries(entry.headers ?? {}).map(([key, value]) => ({ key, value })),
     enabled: entry.enabled !== false,
+    toolLoading,
+    ...(explicitToolLoading ? { toolLoadingExplicit: true } : {}),
     ...draftTiming(entry),
     ...(entry.transport === 'streamable-http' && entry.oauth !== undefined && entry.url
       ? { authorization: { url: entry.url.trim(), oauth: entry.oauth } } : {}),
@@ -458,8 +484,8 @@ function isTimingNumber(value: unknown, max = MAX_TIMER): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= max
 }
 
-export function hasCustomMcpTiming(timing: Pick<McpDraft, McpNumberField | 'reconnectEnabled'>): boolean {
-  return !timing.reconnectEnabled || NUMBER_FIELDS.some(field => timing[field] !== '')
+export function hasCustomMcpTiming(timing: Pick<McpDraft, McpNumberField | 'reconnectEnabled'> & { readonly toolLoading?: 'eager' | 'on-demand' }): boolean {
+  return !timing.reconnectEnabled || timing.toolLoading === 'on-demand' || NUMBER_FIELDS.some(field => timing[field] !== '')
 }
 
 /**
@@ -521,6 +547,7 @@ export function entryFromDraft(draft: McpDraft): Record<string, unknown> {
     if (draft.headers.length > 0) entry.headers = Object.fromEntries(draft.headers.map(pair => [pair.key.trim(), pair.value]))
   }
   entry.enabled = draft.enabled
+  if (draft.toolLoading === 'on-demand' || draft.toolLoadingExplicit) entry.toolLoading = draft.toolLoading
   if (draft.startupTimeoutMs.trim() !== '') entry.startupTimeoutMs = Number(draft.startupTimeoutMs)
   if (draft.toolCallTimeoutMs.trim() !== '') entry.toolCallTimeoutMs = Number(draft.toolCallTimeoutMs)
   if (draft.closeTimeoutMs.trim() !== '') entry.closeTimeoutMs = Number(draft.closeTimeoutMs)
@@ -653,6 +680,7 @@ export interface ParsedMcpSnippet {
   readonly url: string
   readonly headers: readonly McpPair[]
   readonly enabled?: boolean
+  readonly toolLoading?: 'eager' | 'on-demand'
   readonly timing: ReturnType<typeof draftTiming>
   readonly ignored: readonly string[]
 }
@@ -728,6 +756,8 @@ function parseServerObject(
     advanced.reconnect = reconnect
   }
   if (typeof obj.enabled === 'boolean') ignored.delete('enabled')
+  const toolLoading = obj.toolLoading === 'eager' || obj.toolLoading === 'on-demand' ? obj.toolLoading : undefined
+  if (toolLoading !== undefined) ignored.delete('toolLoading')
   if (typeof obj.description === 'string') ignored.delete('description')
   const pairs = (field: 'env' | 'headers') => {
     const raw = obj[field]
@@ -757,6 +787,7 @@ function parseServerObject(
     url: useHttp ? url : '',
     headers,
     ...(typeof obj.enabled === 'boolean' ? { enabled: obj.enabled } : {}),
+    ...(toolLoading !== undefined ? { toolLoading } : {}),
     timing: draftTiming(advanced),
     ignored: [...ignored],
   }
