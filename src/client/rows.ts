@@ -9,8 +9,11 @@
  * it lives here and the section imports it.
  */
 import type { MarketCategory, MarketFeatured, MarketFeaturedEntry, MarketInstalledPackage, MarketPlugin, MarketSkill } from '../contract.ts'
+import { activeHeatScore, daysInMonth, effectiveWeeklyDownloads, isAnomalousDownloads, isTrustedHotDownloads, parseDayMs, safeStars } from '../activeHeat.ts'
 import { packageNameFromInstallSpec } from '../installInfo.ts'
 import { catalogItemCompatibility } from './compatCopy.ts'
+
+export { activeHeatScore, effectiveWeeklyDownloads, isAnomalousDownloads, isTrustedHotDownloads }
 
 /** Optional host-compatibility and source filters passed to catalog row helpers. */
 export interface MarketCompatFilterOptions {
@@ -59,35 +62,7 @@ export type MarketSort = 'active' | 'stars' | 'downloads' | 'updated'
 /** Sort order for the Featured view. */
 export type FeaturedSort = 'editorial' | 'downloads'
 
-const DAY_MS = 86_400_000
-const ACTIVE_DECAY_DAYS = 45
-const ACTIVE_DECAY_EXPONENT = 1.2
 const ISO_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/
-
-function daysInMonth(year: number, month: number): number {
-  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28
-  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31
-}
-
-function safeStars(stars: number): number {
-  return Number.isFinite(stars) && stars > 0 ? stars : 0
-}
-
-function safeWeeklyDownloads(downloads: number | undefined): number {
-  return typeof downloads === 'number' && Number.isFinite(downloads) && downloads > 0 ? downloads : 0
-}
-
-function parseDayMs(value: string): number {
-  const match = ISO_DAY_PATTERN.exec(value)
-  if (match !== null) {
-    const year = Number(match[1])
-    const month = Number(match[2])
-    const day = Number(match[3])
-    if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return Number.NaN
-    return Date.UTC(year, month - 1, day)
-  }
-  return Date.parse(value)
-}
 
 function pushedDayOf(value: string): string {
   const match = ISO_DAY_PATTERN.exec(value)
@@ -186,37 +161,19 @@ function compareDesc(a: string, b: string): number {
   return a === b ? 0 : b > a ? 1 : -1
 }
 
-/**
- * Combine weekly npm + npmmirror downloads (primary signal) with repository stars
- * and update recency, preserving a Star-only fallback for Git-only plugins and
- * sinking archived or disabled repositories.
- */
-export function activeHeatScore(item: MarketPlugin, referenceMs: number): number {
-  const downloads = safeWeeklyDownloads(item.npmWeeklyDownloads)
-  const stars = safeStars(item.stars)
-  if (item.archived || item.disabled || (downloads === 0 && stars === 0) || !Number.isFinite(referenceMs)) return 0
-  const pushedMs = parseDayMs(item.pushedAt)
-  if (!Number.isFinite(pushedMs)) return 0
-  const starFallback = Math.log10(1 + stars) * 18
-  const base = downloads > 0
-    ? Math.max(Math.log10(1 + downloads) * 40 + Math.log10(1 + stars) * 10, starFallback)
-    : starFallback
-  const ageDays = Math.max(0, (referenceMs - pushedMs) / DAY_MS)
-  return base / ((1 + ageDays / ACTIVE_DECAY_DAYS) ** ACTIVE_DECAY_EXPONENT)
-}
-
 function featuredTieKey(item: MarketPlugin): string {
   return item.packageName ? `${item.fullName}\0${item.packageName}` : item.fullName
 }
 
-/** Sort featured entries either in editorial order or by weekly downloads descending. */
+/** Sort featured entries either in editorial order or by effective weekly downloads descending. */
 export function sortFeaturedEntries(
   entries: readonly MarketFeaturedEntry[],
   sort: FeaturedSort,
 ): readonly MarketFeaturedEntry[] {
   if (sort !== 'downloads' || entries.length <= 1) return entries
   return [...entries].sort((a, b) =>
-    safeWeeklyDownloads(b.item.npmWeeklyDownloads) - safeWeeklyDownloads(a.item.npmWeeklyDownloads)
+    effectiveWeeklyDownloads(b.item.npmWeeklyDownloads, b.item.npmWeeklyDownloadsMirror, b.item.stars, { hasRepository: b.item.fullName !== '' })
+      - effectiveWeeklyDownloads(a.item.npmWeeklyDownloads, a.item.npmWeeklyDownloadsMirror, a.item.stars, { hasRepository: a.item.fullName !== '' })
     || safeStars(b.item.stars) - safeStars(a.item.stars)
     || compareDesc(pushedDayOf(a.item.pushedAt), pushedDayOf(b.item.pushedAt))
     || featuredTieKey(a.item).localeCompare(featuredTieKey(b.item)))
@@ -238,7 +195,7 @@ export function sortMarketRows(items: readonly MarketPlugin[], sort: MarketSort,
     return items
       .map(item => ({
         item,
-        downloads: safeWeeklyDownloads(item.npmWeeklyDownloads),
+        downloads: effectiveWeeklyDownloads(item.npmWeeklyDownloads, item.npmWeeklyDownloadsMirror, item.stars, { hasRepository: item.fullName !== '' }),
         stars: safeStars(item.stars),
         day: pushedDayOf(item.pushedAt),
       }))
@@ -265,7 +222,7 @@ export function sortMarketRows(items: readonly MarketPlugin[], sort: MarketSort,
       item,
       inactive: item.archived || item.disabled ? 1 : 0,
       score: activeHeatScore(item, referenceMs),
-      downloads: safeWeeklyDownloads(item.npmWeeklyDownloads),
+      downloads: effectiveWeeklyDownloads(item.npmWeeklyDownloads, item.npmWeeklyDownloadsMirror, item.stars, { hasRepository: item.fullName !== '' }),
       day: pushedDayOf(item.pushedAt),
       stars: safeStars(item.stars),
     }))

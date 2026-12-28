@@ -28,7 +28,8 @@ import { MarketDescription } from './MarketDescription.tsx'
 import { officialBundleDisplay, type HostBundleInfo } from './officialBundles.ts'
 import { findFeaturedReason, hasRemainingTargets, shortName } from './owned.ts'
 import { PluginLogo } from './PluginLogo.tsx'
-import { formatCompactCount, starCount, stateOf } from './rows.ts'
+import { starCount, stateOf } from './rows.ts'
+import { WeeklyDownloadsBadge } from './WeeklyDownloadsBadge.tsx'
 import {
   buildSingleSharePluginFromCatalog,
   buildSingleSharePluginFromInstalled,
@@ -413,10 +414,14 @@ export function FavoritesCards({
                       {`★ ${starCount(catalogItem.stars)}`}
                     </span>
                   )}
-                  {catalogItem?.npmWeeklyDownloads !== undefined && catalogItem.npmWeeklyDownloads > 0 && (
-                    <span className={catalogItem.npmWeeklyDownloads >= 1_000 ? 'dsh_market_downloads dsh_market_downloadsHot' : 'dsh_market_downloads'}>
-                      {t('downloads.weeklyCompact', { count: formatCompactCount(catalogItem.npmWeeklyDownloads) })}
-                    </span>
+                  {catalogItem !== undefined && (
+                    <WeeklyDownloadsBadge
+                      downloads={catalogItem.npmWeeklyDownloads}
+                      mirror={catalogItem.npmWeeklyDownloadsMirror}
+                      stars={catalogItem.stars}
+                      hasRepository={catalogItem.fullName !== ''}
+                      t={t}
+                    />
                   )}
                   {showLastVersion && (
                     <span className="dsh_market_categoryTag">

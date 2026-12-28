@@ -17,6 +17,7 @@ import {
   evaluateTargetsCompatibility,
   type CompatibilityDirection,
 } from './compatibility.ts'
+import { activeHeatScore, daysInMonth, effectiveWeeklyDownloads, isAnomalousDownloads, parseDayMs, safeStars, safeWeeklyDownloads } from './activeHeat.ts'
 import { clip, INVISIBLE_INJECTION_PATTERN, sanitizeUntrustedText } from './aiSanitize.ts'
 import type { AiOfficialConnectorsReport } from './aiConnectors.ts'
 import { buildAiEnvironment, type AiEnvironmentResult } from './aiEnvironment.ts'
@@ -49,6 +50,7 @@ export interface AiCatalogEntrySummary {
   readonly stars: number
   readonly npmWeeklyDownloads?: number
   readonly npmWeeklyDownloadsMirror?: number
+  readonly downloadsAnomalous?: true
   readonly pushedAt: string
   readonly language?: string
   readonly license?: string
@@ -141,33 +143,7 @@ export const MAX_AI_LIMIT = 25
 export const MAX_AI_QUERIES = 6
 export const MAX_AI_DETAIL_TARGETS = 5
 
-const DAY_MS = 86_400_000
-const ACTIVE_DECAY_DAYS = 45
-const ACTIVE_DECAY_EXPONENT = 1.2
 const ISO_DAY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T ])/
-
-function daysInMonth(year: number, month: number): number {
-  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28
-  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31
-}
-
-function safeStars(stars: number): number {
-  return Number.isFinite(stars) && stars > 0 ? Math.floor(stars) : 0
-}
-
-function parseDayMs(value: string): number {
-  const match = ISO_DAY_PATTERN.exec(value)
-  if (match !== null) {
-    const year = Number(match[1])
-    const month = Number(match[2])
-    const day = Number(match[3])
-    if (month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month)) {
-      return Date.UTC(year, month - 1, day)
-    }
-    return Number.NaN
-  }
-  return Date.parse(value)
-}
 
 function pushedDayOf(value: string): string {
   const match = ISO_DAY_PATTERN.exec(value)
@@ -186,22 +162,8 @@ function pushedDayOf(value: string): string {
   return `${String(year).padStart(4, '0')}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`
 }
 
-function safeWeeklyDownloads(downloads: number | undefined): number {
-  return typeof downloads === 'number' && Number.isFinite(downloads) && downloads > 0 ? Math.floor(downloads) : 0
-}
-
 function heatScore(item: MarketPlugin, referenceMs: number): number {
-  const downloads = safeWeeklyDownloads(item.npmWeeklyDownloads)
-  const stars = safeStars(item.stars)
-  if (item.archived || item.disabled || (downloads === 0 && stars === 0) || !Number.isFinite(referenceMs)) return 0
-  const pushedMs = parseDayMs(item.pushedAt)
-  if (!Number.isFinite(pushedMs)) return 0
-  const starFallback = Math.log10(1 + stars) * 18
-  const base = downloads > 0
-    ? Math.max(Math.log10(1 + downloads) * 40 + Math.log10(1 + stars) * 10, starFallback)
-    : starFallback
-  const ageDays = Math.max(0, (referenceMs - pushedMs) / DAY_MS)
-  return base / ((1 + ageDays / ACTIVE_DECAY_DAYS) ** ACTIVE_DECAY_EXPONENT)
+  return activeHeatScore(item, referenceMs)
 }
 
 export function installStatusOf(item: MarketPlugin): AiInstallStatus {
@@ -306,6 +268,12 @@ function toSummary(
     && Number.isFinite(item.npmWeeklyDownloadsMirror)
     ? Math.min(weeklyDownloads, Math.max(0, Math.floor(item.npmWeeklyDownloadsMirror)))
     : undefined
+  const downloadsAnomalous = weeklyDownloads > 0 && isAnomalousDownloads(
+    weeklyDownloads,
+    item.npmWeeklyDownloadsMirror,
+    item.stars,
+    { hasRepository: item.fullName !== '' },
+  )
   return {
     fullName: item.fullName,
     ...(item.packageName ? { packageName: item.packageName } : {}),
@@ -319,6 +287,7 @@ function toSummary(
     stars: safeStars(item.stars),
     ...(weeklyDownloads > 0 ? { npmWeeklyDownloads: weeklyDownloads } : {}),
     ...(mirrorDownloads !== undefined ? { npmWeeklyDownloadsMirror: mirrorDownloads } : {}),
+    ...(downloadsAnomalous ? { downloadsAnomalous: true as const } : {}),
     pushedAt: pushedDayOf(item.pushedAt),
     ...(language !== '' ? { language } : {}),
     ...(license !== '' ? { license } : {}),
@@ -489,7 +458,14 @@ function mergeFeaturedWithRepoRow(
   const descriptionEn = featuredItem.descriptionEn || repoRow.descriptionEn
   const archived = featuredItem.archived || repoRow.archived
   const disabled = featuredItem.disabled || repoRow.disabled
-  return {
+  // Keep download total and mirror paired: a monorepo subscription package with its own
+  // npmWeeklyDownloads must never inherit the repository-level mirror count from repoRow.
+  const hasOwnDownloads = featuredItem.npmWeeklyDownloads !== undefined
+  const npmWeeklyDownloads = hasOwnDownloads ? featuredItem.npmWeeklyDownloads : repoRow.npmWeeklyDownloads
+  const npmWeeklyDownloadsMirror = hasOwnDownloads
+    ? featuredItem.npmWeeklyDownloadsMirror
+    : repoRow.npmWeeklyDownloadsMirror
+  const merged: MarketPlugin = {
     ...repoRow,
     ...featuredItem,
     fullName: featuredItem.fullName !== '' ? featuredItem.fullName : repoRow.fullName,
@@ -514,7 +490,12 @@ function mergeFeaturedWithRepoRow(
     ...(mergedKeywords !== undefined ? { keywords: mergedKeywords } : {}),
     ...(archived ? { archived: true } : {}),
     ...(disabled ? { disabled: true } : {}),
+    ...(npmWeeklyDownloads !== undefined ? { npmWeeklyDownloads } : {}),
+    ...(npmWeeklyDownloadsMirror !== undefined ? { npmWeeklyDownloadsMirror } : {}),
   }
+  if (npmWeeklyDownloads === undefined) delete (merged as { npmWeeklyDownloads?: number }).npmWeeklyDownloads
+  if (npmWeeklyDownloadsMirror === undefined) delete (merged as { npmWeeklyDownloadsMirror?: number }).npmWeeklyDownloadsMirror
+  return merged
 }
 
 function buildFeaturedPool(catalog: MarketCatalog): CandidateRow[] {
@@ -647,8 +628,14 @@ function scoreCandidate(row: PreparedCandidateRow, terms: readonly PreparedQuery
   if (matchedCount > 0) {
     if (featuredReason !== undefined) score += 16
     if (installStatusOf(item) === 'command') score += 10
-    const downloads = safeWeeklyDownloads(item.npmWeeklyDownloads)
-    if (downloads > 0) score += Math.min(24, Math.round(Math.log10(1 + downloads) * 5))
+    const dlOpts = { hasRepository: item.fullName !== '' }
+    const eff = effectiveWeeklyDownloads(item.npmWeeklyDownloads, item.npmWeeklyDownloadsMirror, item.stars, dlOpts)
+    const anomalous = isAnomalousDownloads(item.npmWeeklyDownloads, item.npmWeeklyDownloadsMirror, item.stars, dlOpts)
+    if (eff > 0) {
+      score += anomalous
+        ? Math.min(12, Math.round(Math.log10(1 + eff) * 3))
+        : Math.min(24, Math.round(Math.log10(1 + eff) * 5))
+    }
     if (item.archived || item.disabled) score -= 50
   }
   return { matchedCount, exactTerms, score }
@@ -743,7 +730,7 @@ function sortKeyOf(item: MarketPlugin, sort: AiSearchSort, referenceMs: number):
   return {
     inactive: item.archived || item.disabled ? 1 : 0,
     heat: sort === 'active' ? heatScore(item, referenceMs) : 0,
-    downloads: safeWeeklyDownloads(item.npmWeeklyDownloads),
+    downloads: effectiveWeeklyDownloads(item.npmWeeklyDownloads, item.npmWeeklyDownloadsMirror, item.stars, { hasRepository: item.fullName !== '' }),
     day: pushedDayOf(item.pushedAt),
     stars: safeStars(item.stars),
     tieKey,

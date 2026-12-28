@@ -38,6 +38,7 @@ import {
 import type { IgnoredUpdateRule, IgnoredUpdatesMap } from './updateIgnore.ts'
 import type { SkillsSessionSource } from './skillsSubscription.ts'
 import { buildRefreshTooltip, formatVersionTag } from './refreshTooltip.ts'
+import { WeeklyDownloadsBadge } from './WeeklyDownloadsBadge.tsx'
 /**
  * The shared Marketplace surface, with Plugins and Skills pages.
  *
@@ -89,7 +90,7 @@ import { FEATURED_CATEGORY, PACKAGE_NAME, SUBSCRIPTION_CATEGORY, isSafeVersion }
 import type { MarketLocale } from './copy.ts'
 import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
 import {
-  FAVORITES_FILTER, INSTALLED_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, formatCompactCount, installedReviewCardKey, isCompatibleCatalogItem, isNpmCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
+  FAVORITES_FILTER, INSTALLED_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, installedReviewCardKey, isCompatibleCatalogItem, isNpmCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
 } from './rows.ts'
 import { SkillsView } from './SkillsView.tsx'
 import type { FeaturedSkill } from '../skillsFeaturedLogic.ts'
@@ -739,33 +740,6 @@ function CatalogFilterPopover({
   )
 }
 
-function WeeklyDownloadsBadge({ downloads, mirror, t }: {
-  downloads: number | undefined
-  mirror: number | undefined
-  t: MarketLocale
-}) {
-  if (typeof downloads !== 'number' || !Number.isFinite(downloads) || downloads <= 0) return null
-  const safeMirror = typeof mirror === 'number' && Number.isFinite(mirror)
-    ? Math.min(downloads, Math.max(0, mirror))
-    : undefined
-  const label = safeMirror !== undefined
-    ? t('downloads.weeklyTooltipBreakdown', {
-      total: downloads.toLocaleString(),
-      npm: Math.max(0, downloads - safeMirror).toLocaleString(),
-      mirror: safeMirror.toLocaleString(),
-    })
-    : t('downloads.weeklyTooltipNpmOnly', {
-      total: downloads.toLocaleString(),
-    })
-  return (
-    <Tooltip label={label} side="top" portal maxWidth={300}>
-      <span className={downloads >= 1_000 ? 'dsh_market_downloads dsh_market_downloadsHot' : 'dsh_market_downloads'}>
-        {t('downloads.weeklyCompact', { count: formatCompactCount(downloads) })}
-      </span>
-    </Tooltip>
-  )
-}
-
 /**
  * One installed package, in the same card the catalog rows use — so the grid
  * stays one grid and the eye does not have to re-learn the layout when the
@@ -880,7 +854,7 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
         {officialConnector !== undefined && <span className="dsh_market_categoryTag">{t('connectors.badge.official')}</span>}
         {connectorBadge !== '' && <span className="dsh_market_categoryTag">{connectorBadge}</span>}
         {categoryLabel !== '' && <span className="dsh_market_categoryTag">{categoryLabel}</span>}
-        <WeeklyDownloadsBadge downloads={matched?.npmWeeklyDownloads} mirror={matched?.npmWeeklyDownloadsMirror} t={t} />
+        <WeeklyDownloadsBadge downloads={matched?.npmWeeklyDownloads} mirror={matched?.npmWeeklyDownloadsMirror} stars={matched?.stars} hasRepository={matched ? matched.fullName !== '' : true} t={t} />
         {item.version !== '' && <span className="dsh_market_categoryTag">{`v${item.version}`}</span>}
         {item.self && <span className="dsh_market_categoryTag">{t('installed.self')}</span>}
         {item.inBox && (
@@ -2857,7 +2831,7 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
                       {`★ ${starCount(item.stars)}`}
                     </span>
                   )}
-                  <WeeklyDownloadsBadge downloads={item.npmWeeklyDownloads} mirror={item.npmWeeklyDownloadsMirror} t={t} />
+                  <WeeklyDownloadsBadge downloads={item.npmWeeklyDownloads} mirror={item.npmWeeklyDownloadsMirror} stars={item.stars} hasRepository={item.fullName !== ''} t={t} />
                   {compatIssue !== undefined && (
                     <Tooltip label={formatPreInstallCompatText(compatIssue, t)} side="top" portal maxWidth={300}>
                       <span className="dsh_market_compatBadge">

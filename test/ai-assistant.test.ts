@@ -2101,6 +2101,16 @@ test('aiSearch and dsh_market_pro support downloads sorting, relevance boost, mo
     description: 'Shared utility toolkit',
     stars: 40,
     npmWeeklyDownloads: 8400,
+    npmWeeklyDownloadsMirror: 2100,
+    pushedAt: '2026-11-10T00:00:00Z',
+  })
+  const overMirror = makePlugin({
+    fullName: 'acme/over-mirror',
+    name: 'over-mirror',
+    packageName: 'over-mirror',
+    description: 'Mirror exceeds total clamp check',
+    stars: 40,
+    npmWeeklyDownloads: 8400,
     npmWeeklyDownloadsMirror: 12_000,
     pushedAt: '2026-11-10T00:00:00Z',
   })
@@ -2156,10 +2166,89 @@ test('aiSearch and dsh_market_pro support downloads sorting, relevance boost, mo
   const byRelevance = searchAiCatalog(catalog, false, [], { query: 'utility toolkit' })
   assert.deepEqual(byRelevance.entries.map(entry => entry.fullName), ['acme/dl-high', 'acme/dl-low'])
 
+  // Relevance and downloads sorts resist low-star mirror/npm download farming, even vs modest real plugins.
+  const farmed = makePlugin({
+    fullName: 'spam/dl-farm',
+    name: 'dl-farm',
+    packageName: 'dl-farm',
+    description: 'Shared utility toolkit',
+    stars: 6,
+    npmWeeklyDownloads: 731_003,
+    npmWeeklyDownloadsMirror: 715_501,
+    pushedAt: '2026-11-18T00:00:00Z',
+  })
+  const modestReal = makePlugin({
+    fullName: 'real/dl-modest',
+    name: 'dl-modest',
+    packageName: 'dl-modest',
+    description: 'Shared utility toolkit',
+    stars: 200,
+    npmWeeklyDownloads: 3_000,
+    npmWeeklyDownloadsMirror: 800,
+    pushedAt: '2026-11-18T00:00:00Z',
+  })
+  const farmCatalog: MarketCatalog = {
+    ...fixtureCatalog(),
+    featured: undefined,
+    items: [farmed, modestReal],
+  }
+  const farmRelevance = searchAiCatalog(farmCatalog, false, [], { query: 'utility toolkit', sort: 'relevance' })
+  assert.deepEqual(
+    farmRelevance.entries.map(entry => entry.fullName),
+    ['real/dl-modest', 'spam/dl-farm'],
+  )
+  assert.equal(farmRelevance.entries[0]!.downloadsAnomalous, undefined)
+  assert.equal(farmRelevance.entries[1]!.downloadsAnomalous, true)
+
+  const popularCatalog: MarketCatalog = {
+    ...fixtureCatalog(),
+    featured: undefined,
+    items: [farmed, makePlugin({ ...modestReal, fullName: 'real/dl-legit', npmWeeklyDownloads: 50_000, npmWeeklyDownloadsMirror: 12_000 })],
+  }
+  assert.deepEqual(
+    searchAiCatalog(popularCatalog, false, [], { sort: 'downloads' }).entries.map(entry => entry.fullName),
+    ['real/dl-legit', 'spam/dl-farm'],
+  )
+
+  // Monorepo subscription package with its own npmWeeklyDownloads must not inherit repoRow mirror breakdown.
+  const monoRepoRow = makePlugin({
+    fullName: 'org/mono-suite',
+    name: 'mono-suite',
+    description: 'Monorepo parent',
+    stars: 120,
+    npmWeeklyDownloads: 40_000,
+    npmWeeklyDownloadsMirror: 20_000,
+    pushedAt: '2026-11-18T00:00:00Z',
+  })
+  const monoSubPkg = makePlugin({
+    fullName: 'org/mono-suite',
+    name: 'mono-sub',
+    packageName: 'mono-sub',
+    description: 'Sub package in monorepo',
+    stars: 120,
+    npmWeeklyDownloads: 5_000,
+    pushedAt: '2026-11-18T00:00:00Z',
+  })
+  const monoCatalog: MarketCatalog = {
+    ...fixtureCatalog(),
+    items: [monoRepoRow],
+    featured: {
+      entries: [{ item: monoSubPkg, reason: 'sub pick' }],
+      categories: [],
+    },
+  }
+  const monoDetail = lookupAiCatalogDetail(monoCatalog, [], 'mono-sub')
+  assert.equal(monoDetail?.npmWeeklyDownloads, 5_000)
+  assert.equal('npmWeeklyDownloadsMirror' in monoDetail!, false)
+  assert.equal(monoDetail?.downloadsAnomalous, undefined)
+
   // Detail clamps mirror to total and strips non-finite mirror values.
   const highDetail = lookupAiCatalogDetail(catalog, [], 'dl-high')
   assert.equal(highDetail?.npmWeeklyDownloads, 8400)
-  assert.equal(highDetail?.npmWeeklyDownloadsMirror, 8400)
+  assert.equal(highDetail?.npmWeeklyDownloadsMirror, 2100)
+  const overMirrorDetail = lookupAiCatalogDetail({ ...catalog, items: [overMirror] }, [], 'over-mirror')
+  assert.equal(overMirrorDetail?.npmWeeklyDownloads, 8400)
+  assert.equal(overMirrorDetail?.npmWeeklyDownloadsMirror, 8400)
   const lowDetail = lookupAiCatalogDetail(catalog, [], 'dl-low')
   assert.equal(lowDetail?.npmWeeklyDownloads, 150)
   assert.equal('npmWeeklyDownloadsMirror' in lowDetail!, false)

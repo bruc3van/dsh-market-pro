@@ -351,6 +351,7 @@ export const zh = {
   'downloads.weeklyCompact': '↓ {count}/周',
   'downloads.weeklyTooltipBreakdown': '近 7 天下载量：{total}（npm {npm} + npmmirror {mirror}）',
   'downloads.weeklyTooltipNpmOnly': '近 7 天 npm 下载量：{total}',
+  'downloads.weeklyTooltipAdjusted': '（该数值与仓库 Star 或双源占比差异较大，排序已按有效下载量折算）',
 
   'header.more': '更多操作',
   'backToTop': '回到顶部',
@@ -1516,6 +1517,7 @@ export const en: Record<SafeMarketLocaleKey, string> = {
   'downloads.weeklyCompact': '↓ {count}/wk',
   'downloads.weeklyTooltipBreakdown': 'Weekly downloads: {total} (npm {npm} + npmmirror {mirror})',
   'downloads.weeklyTooltipNpmOnly': 'Weekly npm downloads: {total}',
+  'downloads.weeklyTooltipAdjusted': ' (adjusted in ranking due to low star/source ratio)',
 
   'header.more': 'More actions',
   'backToTop': 'Back to top',

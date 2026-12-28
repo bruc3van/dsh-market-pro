@@ -22,6 +22,9 @@ import {
   SELF_CARD_KEY,
   activeHeatScore,
   allCatalogMatchCount,
+  effectiveWeeklyDownloads,
+  isAnomalousDownloads,
+  isTrustedHotDownloads,
   createShuffleSeed,
   featuredRows,
   hasInstallTarget,
@@ -680,6 +683,73 @@ test('sortMarketRows orders All rows by active heat, stars, or update date', () 
   const hugeStarFiveDl = plugin({ fullName: 'y/huge-five', stars: 10_000, npmWeeklyDownloads: 5, pushedAt: '2026-11-18' })
   assert.ok(activeHeatScore(hugeStarOneDl, Date.UTC(2026, 10, 19)) >= activeHeatScore(hugeStarZeroDl, Date.UTC(2026, 10, 19)))
   assert.ok(activeHeatScore(hugeStarFiveDl, Date.UTC(2026, 10, 19)) >= activeHeatScore(hugeStarZeroDl, Date.UTC(2026, 10, 19)))
+
+  // Tamper resistance: low-star download farming (mirror-only or npm-only) cannot outrank real popular plugins.
+  const mirrorFarmed = plugin({
+    fullName: 'spam/tidy-farm',
+    stars: 6,
+    npmWeeklyDownloads: 731_003,
+    npmWeeklyDownloadsMirror: 715_501,
+    pushedAt: '2026-11-18',
+  })
+  const npmFarmed = plugin({
+    fullName: 'spam/npm-farm',
+    stars: 5,
+    npmWeeklyDownloads: 500_000,
+    npmWeeklyDownloadsMirror: 0,
+    pushedAt: '2026-11-18',
+  })
+  const realPopular = plugin({
+    fullName: 'real/context',
+    stars: 5_800,
+    npmWeeklyDownloads: 206_000,
+    npmWeeklyDownloadsMirror: 53_000,
+    pushedAt: '2026-11-18',
+  })
+  const growingLegit = plugin({
+    fullName: 'real/growing',
+    stars: 20,
+    npmWeeklyDownloads: 5_000,
+    npmWeeklyDownloadsMirror: 1_200,
+    pushedAt: '2026-11-18',
+  })
+  assert.equal(effectiveWeeklyDownloads(206_000, 53_000, 5_800), 206_000)
+  assert.equal(effectiveWeeklyDownloads(5_000, 1_200, 20), 5_000)
+  assert.ok(effectiveWeeklyDownloads(731_003, 715_501, 6) < 10_000)
+  assert.ok(effectiveWeeklyDownloads(500_000, 0, 5) < 10_000)
+  assert.ok(activeHeatScore(realPopular, Date.UTC(2026, 10, 19)) > activeHeatScore(mirrorFarmed, Date.UTC(2026, 10, 19)))
+  assert.ok(activeHeatScore(realPopular, Date.UTC(2026, 10, 19)) > activeHeatScore(npmFarmed, Date.UTC(2026, 10, 19)))
+  assert.ok(activeHeatScore(highDlSmallStar, Date.UTC(2026, 10, 19)) > activeHeatScore(mirrorFarmed, Date.UTC(2026, 10, 19)))
+  assert.equal(isTrustedHotDownloads(206_000, 53_000, 5_800), true)
+  assert.equal(isTrustedHotDownloads(5_000, 1_200, 20), true)
+  assert.equal(isTrustedHotDownloads(731_003, 715_501, 6), false)
+  assert.equal(isTrustedHotDownloads(25_862, 29, 3), false)
+  assert.equal(isAnomalousDownloads(731_003, 715_501, 6), true)
+  assert.equal(isAnomalousDownloads(206_000, 53_000, 5_800), false)
+
+  // Monotonicity at npm=0 vs npm=1, fractional/non-finite bounds, established domestic mirror allowance, and repo-less packages.
+  assert.ok(effectiveWeeklyDownloads(2_000, 2_000, 10) <= effectiveWeeklyDownloads(2_001, 2_000, 10))
+  assert.ok(effectiveWeeklyDownloads(2_001, 0, 0.0024) <= 2_001)
+  assert.equal(effectiveWeeklyDownloads(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN), 0)
+  assert.equal(effectiveWeeklyDownloads(12_000, 0, 0, { hasRepository: false }), 12_000)
+  assert.equal(effectiveWeeklyDownloads(9_000, 7_500, 200), 9_000, 'established high-star plugin allows 5x domestic mirror')
+  assert.equal(isTrustedHotDownloads(9_000, 7_500, 200), true)
+
+  assert.deepEqual(
+    sortMarketRows([mirrorFarmed, npmFarmed, realPopular, growingLegit], 'downloads', ref).map(item => item.fullName),
+    ['real/context', 'real/growing', 'spam/npm-farm', 'spam/tidy-farm'],
+  )
+  assert.deepEqual(
+    sortFeaturedEntries(
+      [
+        { item: mirrorFarmed, reason: 'r1' },
+        { item: realPopular, reason: 'r2' },
+        { item: growingLegit, reason: 'r3' },
+      ],
+      'downloads',
+    ).map(entry => entry.item.fullName),
+    ['real/context', 'real/growing', 'spam/tidy-farm'],
+  )
 
   // Zero-heat ties (e.g. missing dates or archived rows) break on weekly downloads before date/stars.
   const noDateHighDl = plugin({ fullName: 'z/no-date-dl', stars: 10, npmWeeklyDownloads: 400, pushedAt: '' })

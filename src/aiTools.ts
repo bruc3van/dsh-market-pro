@@ -1264,7 +1264,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         sort: {
           type: 'string',
           enum: ['relevance', 'active', 'downloads', 'stars', 'updated'],
-          description: 'Sort order (default relevance with query, else active; use downloads for weekly npm + npmmirror usage).',
+          description: 'Sort order (default relevance with query, else active; active and downloads rank by tamper-resistant effective weekly npm + npmmirror downloads).',
         },
         offset: {
           type: 'integer',
