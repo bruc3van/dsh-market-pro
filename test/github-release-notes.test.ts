@@ -7,6 +7,7 @@ import { createPluginReleaseNotesReader } from '../src/githubReleaseNotes.ts'
 
 test('release notes use public catalog targets, retry tag formats, cache results and cancel HTTP requests', { timeout: 10_000 }, async t => {
   const requests: string[] = []
+  const acceptHeaders: string[] = []
   let failOnce = true
   const slowStarted = Promise.withResolvers<void>()
   const slowClosed = Promise.withResolvers<void>()
@@ -14,9 +15,14 @@ test('release notes use public catalog targets, retry tag formats, cache results
   const server = createServer((req, res) => {
     const path = decodeURIComponent(req.url ?? '')
     requests.push(path)
+    acceptHeaders.push(String(req.headers.accept ?? ''))
     const tag = path.split('/releases/tags/')[1]
     if (tag === 'child@2.0.0') {
-      return res.end(JSON.stringify({ html_url: notesUrl, body_text: '  ', body: '  release details\n' }))
+      return res.end(JSON.stringify({
+        html_url: notesUrl,
+        body_text: 'stripped fallback',
+        body: '  ## What\'s New\r\n\r\n- release details (`remote:<namespace>`)\r\n',
+      }))
     }
     if (tag === 'v2.1.0') return res.end(JSON.stringify({ body: null }))
     if (tag === 'v3.0.0') {
@@ -82,13 +88,18 @@ test('release notes use public catalog targets, retry tag formats, cache results
   assert.deepEqual(await read('catalog-only', ''), { status: 'unavailable' })
   assert.deepEqual(requests, [])
 
-  const scoped = { status: 'ready', text: 'release details', url: notesUrl }
+  const scoped = {
+    status: 'ready',
+    text: "## What's New\n\n- release details (`remote:<namespace>`)",
+    url: notesUrl,
+  }
   assert.deepEqual(await read('@scope/child', '2.0.0'), scoped)
   assert.deepEqual(await read('@scope/child', '2.0.0'), scoped)
   assert.deepEqual(requests, [
     '/repos/owner/mono/releases/tags/@scope/child@2.0.0',
     '/repos/owner/mono/releases/tags/child@2.0.0',
   ])
+  assert.ok(acceptHeaders.length > 0 && acceptHeaders.every(header => header === 'application/vnd.github+json'))
   assert.deepEqual(await read('@scope/child', '2.1.0'), {
     status: 'ready', text: '', url: 'https://github.com/owner/mono/releases/tag/v2.1.0',
   })

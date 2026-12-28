@@ -95,6 +95,16 @@ export function isSafeVersion(value: string): boolean {
   return VERSION_PATTERN.test(value)
 }
 
+export function isSafeGitHubReleaseUrl(value: string): boolean {
+  if (/[\u0000-\u001f\u007f-\u009f\s]/u.test(value)) return false
+  try {
+    const parsed = new URL(value)
+    return parsed.origin === 'https://github.com' && !parsed.username && !parsed.password && parsed.pathname.length > 1
+  } catch {
+    return false
+  }
+}
+
 /** Whether a trimmed branch name is safe to interpolate into the prompt. */
 export function isSafeBranchName(value: string): boolean {
   if (!BRANCH_PATTERN.test(value)) return false

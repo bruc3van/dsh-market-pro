@@ -18,7 +18,7 @@ import { FEATURED_MCP_CATEGORIES, type FeaturedMcpServer } from './mcpFeaturedLo
 import { FEATURED_SKILL_CATEGORIES, type FeaturedSkill } from './skillsFeaturedLogic.ts'
 // The dependency-free shapes live in their own module so `./index.ts` and
 // `./catalog.ts` can reach them without evaluating every codec below.
-import { isMarketIcon, isSafeBranchName, isSafeVersion, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN, TELEMETRY_ERROR_DETAIL_PATTERN } from './shapes.ts'
+import { isMarketIcon, isSafeBranchName, isSafeGitHubReleaseUrl, isSafeVersion, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN, TELEMETRY_ERROR_DETAIL_PATTERN } from './shapes.ts'
 export { TELEMETRY_ERROR_DETAIL_PATTERN }
 import { SERVER_NAME_PATTERN } from './mcpShapes.ts'
 
@@ -1320,16 +1320,6 @@ const pluginReleaseNotesRequestSchema = z.object({
   packageName: packageNameSchema,
   version: z.string().refine(isSafeVersion),
 }).readonly()
-
-function isSafeGitHubReleaseUrl(value: string): boolean {
-  if (/[\u0000-\u001f\u007f-\u009f\s]/u.test(value)) return false
-  try {
-    const parsed = new URL(value)
-    return parsed.origin === 'https://github.com' && !parsed.username && !parsed.password && parsed.pathname.length > 1
-  } catch {
-    return false
-  }
-}
 
 const pluginReleaseNotesResultSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('ready'), text: z.string().max(32_000), url: z.string().max(512).refine(isSafeGitHubReleaseUrl) }),

@@ -103,7 +103,7 @@ async function readPluginReleaseNotes(
     const targetUrl = new URL(`repos/${repository}/releases/tags/${encodedTag}`, apiBase)
     const response = await fetch(targetUrl, {
       headers: {
-        Accept: 'application/vnd.github.text+json',
+        Accept: 'application/vnd.github+json',
         'User-Agent': 'dsh-market-pro',
         'X-GitHub-Api-Version': '2022-11-28',
       },
@@ -150,10 +150,11 @@ async function readPluginReleaseNotes(
       throw new Error(`GitHub release response exceeds ${String(MAX_RELEASE_BODY_BYTES)} bytes`)
     }
     const release = JSON.parse(await readBoundedText(response, MAX_RELEASE_BODY_BYTES)) as { body_text?: unknown; body?: unknown; html_url?: unknown }
-    const text = [release.body_text, release.body].find(value => typeof value === 'string' && value.trim() !== '')
+    const rawText = [release.body, release.body_text].find(value => typeof value === 'string' && value.trim() !== '')
+    const text = typeof rawText === 'string' ? rawText.replace(/\r\n?/g, '\n').trim().slice(0, 32_000) : ''
     const url = safeGitHubReleaseHtmlUrl(release.html_url, repository, encodedTag)
     preferredPatterns.set(repoKey, pattern)
-    return { status: 'ready', text: typeof text === 'string' ? text.trim().slice(0, 32_000) : '', url }
+    return { status: 'ready', text, url }
   }
   return { status: 'missing' }
 }
