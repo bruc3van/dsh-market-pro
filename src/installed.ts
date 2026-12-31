@@ -43,7 +43,7 @@ import { execFile, spawn } from 'node:child_process'
 import { mkdir, readFile, realpath, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { formatRequirementsText } from './compatibility.ts'
-import { isMarketIcon, PACKAGE_NAME_PATTERN } from './shapes.ts'
+import { isMarketIcon, isSafePackageName, PACKAGE_NAME_PATTERN } from './shapes.ts'
 import {
   normalizeHostError,
   type MarketHostError,
@@ -53,9 +53,13 @@ import {
 } from './contract.ts'
 import {
   PROFILE_PATCH_FILENAME,
+  SHIPPED_BUNDLES,
   atomicWrite,
+  declaresBundleAsync,
   desktopSeatBundlesAsync,
   desktopSeatDir,
+  generationProjectionPlugins,
+  isDesktopSeatAsync,
   readBundleInfo,
   readManifest,
   removeBundle,
@@ -421,10 +425,14 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     bundles: string[]
     unregistered: string[]
     seats: string[]
+    projectedFallback: { readonly packageName: string; readonly enabledInStack: boolean; readonly visibleVersion: string }[]
+    projectionSuspended: boolean
     hostIcons: Map<string, string>
     hostMeta: Map<string, BundleLocaleMeta>
     hostErrors: Map<string, MarketHostError>
     hostInstallKinds: Map<string, 'registry' | 'git' | 'local'>
+    hostVersions: Map<string, string>
+    hostDescriptions: Map<string, string>
   }> => {
     const manifest = await readManifest(profileDir)
     const bundles = userBundles(manifest)
@@ -436,15 +444,21 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     const hostMeta = new Map<string, BundleLocaleMeta>()
     const hostErrors = new Map<string, MarketHostError>()
     const hostInstallKinds = new Map<string, 'registry' | 'git' | 'local'>()
-    // A deselected dependency whose package can no longer be read declares no
-    // bundle we can see, but the Host still lists it with its load error.
-    // Keep it in the panel so the residue stays reachable for Uninstall.
-    // Also capture any package icon, localized display text, and Host load/compatibility errors.
+    const hostVersions = new Map<string, string>()
+    const hostDescriptions = new Map<string, string>()
+    const hostOfficialNames = new Set<string>()
+    const hostInstallationNames = new Set<string>()
+    const known = new Set([...bundles, ...unregistered, ...seats])
+    // Consume Host bundle inventory for display metadata and any third-party
+    // installed bundles missing from manifest.dependencies, while keeping
+    // desktop/DSMatrix seats owned by `seats` and excluding non-bundle libs.
     const host = options.pluginManager?.()
     if (typeof host?.listBundles === 'function') {
-      const known = new Set([...bundles, ...unregistered, ...seats])
       const listed = await host.listBundles().catch(() => [])
+      const hostCandidates: (typeof listed)[number][] = []
       for (const row of listed) {
+        if (row.official === true) hostOfficialNames.add(row.name)
+        if (row.availability === 'installation') hostInstallationNames.add(row.name)
         if (typeof row.meta?.icon === 'string' && row.meta.icon.length <= 400_000 && isMarketIcon(row.meta.icon)) {
           hostIcons.set(row.name, row.meta.icon)
         }
@@ -452,6 +466,12 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
         if (localized !== undefined) hostMeta.set(row.name, localized)
         const hostError = normalizeHostError(row.error)
         if (hostError !== undefined) hostErrors.set(row.name, hostError)
+        if (typeof row.version === 'string' && row.version.trim() !== '') {
+          hostVersions.set(row.name, row.version.trim())
+        }
+        if (typeof row.description === 'string' && row.description.trim() !== '') {
+          hostDescriptions.set(row.name, row.description.trim())
+        }
         const rowUpdate = (row as { readonly update?: unknown; readonly updatable?: unknown }).update
         const rowUpdatable = (row as { readonly updatable?: unknown }).updatable
         if (rowUpdate === 'registry' || rowUpdatable === true) {
@@ -464,11 +484,101 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
             hostInstallKinds.set(row.name, fallbackKind)
           }
         }
-        if (row.installed && !row.enabled && !row.official && row.source !== undefined && row.error !== undefined
-          && !known.has(row.name)) unregistered.push(row.name)
+        if (
+          row.installed === true
+          && row.official !== true
+          && row.availability !== 'installation'
+          && isSafePackageName(row.name)
+          && !SHIPPED_BUNDLES.has(row.name)
+          && !known.has(row.name)
+        ) {
+          hostCandidates.push(row)
+        }
+      }
+      if (hostCandidates.length > 0) {
+        const admitted = new Array<boolean>(hostCandidates.length).fill(false)
+        let cursor = 0
+        const workerCount = Math.min(6, hostCandidates.length)
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+          while (cursor < hostCandidates.length) {
+            const index = cursor++
+            const row = hostCandidates[index]!
+            if (await isDesktopSeatAsync(profileDir, row.name)) continue
+            const hasBundleProof =
+              row.enabled === true
+              || (row.error !== undefined && row.source !== undefined)
+              || (Array.isArray(row.rows) && row.rows.length > 0)
+              || await declaresBundleAsync(profileDir, row.name)
+            admitted[index] = hasBundleProof
+          }
+        }))
+        for (let index = 0; index < hostCandidates.length; index += 1) {
+          if (!admitted[index]) continue
+          const row = hostCandidates[index]!
+          if (known.has(row.name)) continue
+          known.add(row.name)
+          if (row.enabled === true) bundles.push(row.name)
+          else unregistered.push(row.name)
+        }
       }
     }
-    return { manifest, bundles, unregistered, seats, hostIcons, hostMeta, hostErrors, hostInstallKinds }
+    const projected = generationProjectionPlugins(manifest)
+    const dependencies = manifest.dependencies ?? {}
+    const seatSet = new Set(seats)
+    const inBundleStack = new Set(
+      Array.isArray(manifest.dsh?.profile?.bundles)
+        ? manifest.dsh.profile.bundles.filter((name): name is string => typeof name === 'string')
+        : [],
+    )
+    const missingProjectedNames = [
+      ...[...inBundleStack].filter(name => projected.has(name)),
+      ...[...projected.keys()].filter(name => !inBundleStack.has(name)),
+    ].filter(name =>
+      !Object.hasOwn(dependencies, name)
+      && !seatSet.has(name)
+      && !hostOfficialNames.has(name)
+      && !hostInstallationNames.has(name),
+    )
+    const nonSeatMissingProjected: string[] = []
+    if (missingProjectedNames.length > 0) {
+      const seatFlags = new Array<boolean>(missingProjectedNames.length).fill(false)
+      let cursor = 0
+      const workerCount = Math.min(6, missingProjectedNames.length)
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (cursor < missingProjectedNames.length) {
+          const index = cursor++
+          seatFlags[index] = await isDesktopSeatAsync(profileDir, missingProjectedNames[index]!)
+        }
+      }))
+      for (let index = 0; index < missingProjectedNames.length; index += 1) {
+        if (!seatFlags[index]) nonSeatMissingProjected.push(missingProjectedNames[index]!)
+      }
+    }
+    const projectionSuspended = nonSeatMissingProjected.length > 0
+    const projectedFallback: { readonly packageName: string; readonly enabledInStack: boolean; readonly visibleVersion: string }[] = []
+    for (const name of nonSeatMissingProjected) {
+      if (known.has(name)) continue
+      known.add(name)
+      projectedFallback.push({
+        packageName: name,
+        enabledInStack: inBundleStack.has(name),
+        visibleVersion: projected.get(name)!.visibleVersion,
+      })
+    }
+    return {
+      manifest,
+      bundles,
+      unregistered,
+      seats,
+      projectedFallback,
+      projectionSuspended,
+      hostIcons,
+      hostMeta,
+      hostErrors,
+      hostInstallKinds,
+      hostVersions,
+      hostDescriptions,
+    }
   }
 
   const assertInstalled = (bundles: readonly string[], packageName: string): void => {
@@ -509,12 +619,29 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     let bundles: string[]
     let unregistered: string[]
     let seats: string[]
+    let projectedFallback: { readonly packageName: string; readonly enabledInStack: boolean; readonly visibleVersion: string }[]
+    let projectionSuspended: boolean
     let hostIcons: Map<string, string>
     let hostMeta: Map<string, BundleLocaleMeta>
     let hostErrors: Map<string, MarketHostError>
     let hostInstallKinds: Map<string, 'registry' | 'git' | 'local'>
+    let hostVersions: Map<string, string>
+    let hostDescriptions: Map<string, string>
     try {
-      ;({ manifest, bundles, unregistered, seats, hostIcons, hostMeta, hostErrors, hostInstallKinds } = await readUserBundles())
+      ;({
+        manifest,
+        bundles,
+        unregistered,
+        seats,
+        projectedFallback,
+        projectionSuspended,
+        hostIcons,
+        hostMeta,
+        hostErrors,
+        hostInstallKinds,
+        hostVersions,
+        hostDescriptions,
+      } = await readUserBundles())
     } catch (error) {
       return { packages: [], profile: options.profile, error: messageOf(error) }
     }
@@ -528,8 +655,12 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     const hostControlsBundles = typeof options.pluginManager?.()?.setBundleEnabled === 'function'
     const packages: MarketInstalledPackage[] = []
     const seen = new Set<string>()
-    const readPackageRow = async (packageName: string, flags: { inBox: boolean; unregistered: boolean }): Promise<MarketInstalledPackage> => {
+    const readPackageRow = async (
+      packageName: string,
+      flags: { inBox: boolean; unregistered: boolean; projectionFallback: boolean; visibleVersion?: string },
+    ): Promise<MarketInstalledPackage> => {
       const self = packageName === options.selfName
+      const uninstallUnavailable = self && !flags.inBox && !Object.hasOwn(manifest.dependencies ?? {}, packageName)
       const bundleEnabled = hostControlsBundles && !flags.inBox ? !flags.unregistered : undefined
       const hostError = !flags.inBox ? hostErrors.get(packageName) : undefined
       const dependencySpec = typeof manifest.dependencies?.[packageName] === 'string'
@@ -560,17 +691,17 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
         return {
           packageName,
           ...(icon !== undefined ? { icon } : {}),
-          version: info.version,
+          version: info.version || hostVersions.get(packageName) || flags.visibleVersion || '',
           ...(titleZh !== undefined ? { titleZh } : {}),
           ...(titleEn !== undefined ? { titleEn } : {}),
-          description: info.description,
+          description: info.description || hostDescriptions.get(packageName) || '',
           ...(descriptionZh !== undefined ? { descriptionZh } : {}),
           ...(descriptionEn !== undefined ? { descriptionEn } : {}),
           repository: info.repository,
           ...(info.repositoryDirectory !== '' ? { repositoryDirectory: info.repositoryDirectory } : {}),
           self,
           inBox: flags.inBox,
-          unregistered: flags.unregistered && bundleEnabled === undefined,
+          unregistered: flags.unregistered && bundleEnabled === undefined && !flags.projectionFallback,
           ...(bundleEnabled === undefined ? {} : { bundleEnabled }),
           enabled: bundleEnabled === undefined ? liveEnabled
             : bundleEnabled && (liveEnabled || !entries.some(entry => entry.present)),
@@ -579,6 +710,8 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
           ...(hostError !== undefined ? { hostError } : {}),
           ...(installKind !== undefined ? { installKind } : {}),
           heldDown: heldDown(packageName),
+          ...(flags.projectionFallback ? { projectionFallback: true as const } : {}),
+          ...(uninstallUnavailable ? { uninstallUnavailable: true as const } : {}),
         }
       } catch (error) {
         // A bundle whose package vanished from node_modules is still an
@@ -589,31 +722,61 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
         const icon = hostIcons.get(packageName)
         const localized = hostMeta.get(packageName)
         return {
-          packageName, ...(icon !== undefined ? { icon } : {}), ...(localized ?? {}), version: '', description: '', repository: '', self,
-          inBox: flags.inBox, unregistered: flags.unregistered && bundleEnabled === undefined,
+          packageName,
+          ...(icon !== undefined ? { icon } : {}),
+          ...(localized ?? {}),
+          version: hostVersions.get(packageName) || flags.visibleVersion || '',
+          description: hostDescriptions.get(packageName) || '',
+          repository: '',
+          self,
+          inBox: flags.inBox,
+          unregistered: flags.unregistered && bundleEnabled === undefined && !flags.projectionFallback,
           ...(bundleEnabled === undefined ? {} : { bundleEnabled }),
-          enabled: bundleEnabled ?? false, entries: [],
-          error: messageOf(error), ...(hostError !== undefined ? { hostError } : {}), ...(installKind !== undefined ? { installKind } : {}), heldDown: heldDown(packageName),
+          enabled: bundleEnabled ?? false,
+          entries: [],
+          error: messageOf(error),
+          ...(hostError !== undefined ? { hostError } : {}),
+          ...(installKind !== undefined ? { installKind } : {}),
+          heldDown: heldDown(packageName),
+          ...(flags.projectionFallback ? { projectionFallback: true as const } : {}),
+          ...(uninstallUnavailable ? { uninstallUnavailable: true as const } : {}),
         }
       }
     }
-    const workItems: { readonly packageName: string; readonly flags: { inBox: boolean; unregistered: boolean } }[] = []
+    const workItems: {
+      readonly packageName: string
+      readonly flags: { inBox: boolean; unregistered: boolean; projectionFallback: boolean; visibleVersion?: string }
+    }[] = []
     for (const packageName of bundles) {
       if (!seen.has(packageName)) {
         seen.add(packageName)
-        workItems.push({ packageName, flags: { inBox: false, unregistered: false } })
+        workItems.push({ packageName, flags: { inBox: false, unregistered: false, projectionFallback: false } })
       }
     }
     for (const packageName of unregistered) {
       if (!seen.has(packageName)) {
         seen.add(packageName)
-        workItems.push({ packageName, flags: { inBox: false, unregistered: true } })
+        workItems.push({ packageName, flags: { inBox: false, unregistered: true, projectionFallback: false } })
       }
     }
     for (const packageName of seats) {
       if (!seen.has(packageName)) {
         seen.add(packageName)
-        workItems.push({ packageName, flags: { inBox: true, unregistered: false } })
+        workItems.push({ packageName, flags: { inBox: true, unregistered: false, projectionFallback: false } })
+      }
+    }
+    for (const entry of projectedFallback) {
+      if (!seen.has(entry.packageName)) {
+        seen.add(entry.packageName)
+        workItems.push({
+          packageName: entry.packageName,
+          flags: {
+            inBox: false,
+            unregistered: !entry.enabledInStack,
+            projectionFallback: true,
+            visibleVersion: entry.visibleVersion,
+          },
+        })
       }
     }
     const results = new Array<MarketInstalledPackage | undefined>(workItems.length)
@@ -631,7 +794,12 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     for (const row of results) {
       if (row !== undefined) packages.push(row)
     }
-    return { packages, profile: options.profile, error: '' }
+    return {
+      packages,
+      profile: options.profile,
+      error: '',
+      ...(projectionSuspended ? { projectionSuspended: true as const } : {}),
+    }
   }
 
   async function setEnabled(packageName: string, enabled: boolean): Promise<MarketInstalledResult> {
@@ -645,7 +813,12 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
     // cares how the package arrived. Accepting only dependencies would leave
     // the panel showing a switch the Host refuses, which is worse than either
     // offering it or hiding it.
-    const { bundles, unregistered, seats } = await readUserBundles()
+    const { bundles, unregistered, seats, projectedFallback } = await readUserBundles()
+    if (projectedFallback.some(item => item.packageName === packageName)) {
+      throw new Error(
+        `${packageName} is shown via read-only desktop generation projection fallback because profile dependencies are missing; wait for the desktop client to restore or restart it`,
+      )
+    }
     const host = options.pluginManager?.()
     const hostManaged = !seats.includes(packageName) && typeof host?.setBundleEnabled === 'function'
     if (!hostManaged && unregistered.includes(packageName) && !bundles.includes(packageName) && !seats.includes(packageName)) {
@@ -712,10 +885,20 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
   }
 
   async function uninstall(packageName: string): Promise<MarketInstalledResult> {
-    const { bundles, unregistered, seats } = await readUserBundles()
+    const { manifest, bundles, unregistered, seats, projectedFallback } = await readUserBundles()
+    if (projectedFallback.some(item => item.packageName === packageName)) {
+      throw new Error(
+        `${packageName} is shown via read-only desktop generation projection fallback because profile dependencies are missing; wait for the desktop client to restore or restart it`,
+      )
+    }
     const inBox = seats.includes(packageName)
     assertInstalled(inBox ? seats : [...bundles, ...unregistered], packageName)
     const self = packageName === options.selfName
+    if (self && !inBox && !Object.hasOwn(manifest.dependencies ?? {}, packageName)) {
+      throw new Error(
+        `${packageName} cannot be uninstalled because it is missing from profile dependencies; wait for the desktop client to restore or restart it`,
+      )
+    }
     const host = options.pluginManager?.()
     if (!inBox && !self && typeof host?.removeBundle === 'function') {
       let outcome: ChangeResult
@@ -725,9 +908,19 @@ export function createInstalledManager(options: InstalledManagerOptions): Instal
       } catch (error) {
         if (bundles.includes(packageName)) {
           try {
-            const manifest = await readManifest(profileDir)
-            if (Object.hasOwn(manifest.dependencies ?? {}, packageName) && !userBundles(manifest).includes(packageName)) {
-              requireApplied(await host.setBundleEnabled(packageName, true))
+            const afterManifest = await readManifest(profileDir)
+            const stillInStack = Array.isArray(afterManifest.dsh?.profile?.bundles)
+              && afterManifest.dsh.profile.bundles.includes(packageName)
+            if (!stillInStack) {
+              let stillInstalled = Object.hasOwn(afterManifest.dependencies ?? {}, packageName)
+                || generationProjectionPlugins(afterManifest).has(packageName)
+              if (!stillInstalled && typeof host.listBundles === 'function') {
+                const latest = await host.listBundles().catch(() => [])
+                stillInstalled = latest.some(row => row.name === packageName && row.installed === true && !row.enabled)
+              }
+              if (stillInstalled) {
+                requireApplied(await host.setBundleEnabled(packageName, true))
+              }
             }
           } catch (restoreError) {
             throw new Error(messageOf(error) + '; could not restore bundle selection: ' + messageOf(restoreError))

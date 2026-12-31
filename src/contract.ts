@@ -525,6 +525,17 @@ export interface MarketInstalledPackage {
    * ordinary Enable verb clears the rows.
    */
   readonly heldDown: boolean
+  /**
+   * True when this row was recovered read-only from desktop generation
+   * projection metadata while the profile's `dependencies` entry is missing
+   * and the Host did not report it as installed.
+   */
+  readonly projectionFallback?: boolean
+  /**
+   * True when uninstall cannot be performed from this panel (for example,
+   * non-in-box self-uninstall while the profile manifest lacks a dependency entry).
+   */
+  readonly uninstallUnavailable?: boolean
 }
 
 /** The installed-panel read: the packages, or the reason the profile read failed. */
@@ -548,6 +559,11 @@ export interface MarketInstalledResult {
    * are the leftover work that did not finish.
    */
   readonly noticeKind?: 'faults' | 'may-run'
+  /**
+   * True when `dsh.desktop.generationProjection.plugins` declares plugins that
+   * are currently absent from `package.json#dependencies`.
+   */
+  readonly projectionSuspended?: boolean
 }
 
 /** One enable/disable request for an installed package. */
@@ -1102,6 +1118,8 @@ export const marketInstalledPackageSchema = z.object({
   hostError: marketHostErrorSchema.optional(),
   installKind: z.enum(['registry', 'git', 'local']).optional(),
   heldDown: z.boolean(),
+  projectionFallback: z.boolean().optional(),
+  uninstallUnavailable: z.boolean().optional(),
 }).readonly()
 
 /** Strict wire codec for the installed-panel read. */
@@ -1112,6 +1130,7 @@ export const marketInstalledResultSchema = z.object({
   notice: z.string().optional(),
   noticeKind: z.enum(['faults', 'may-run']).optional(),
   restartRequired: z.boolean().optional(),
+  projectionSuspended: z.boolean().optional(),
 }).readonly()
 
 /** Strict wire codec for one enable/disable request. */

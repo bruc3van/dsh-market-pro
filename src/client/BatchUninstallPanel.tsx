@@ -5,7 +5,7 @@ import { buildFavoriteFromInstalled, findFavoriteForInstalled } from '../favorit
 import { PACKAGE_NAME } from '../shapes.ts'
 import {
   isBatchUninstallSuccess,
-  orderBatchUninstallTargets,
+  selectBatchUninstallTargets,
   type BatchUninstallItem,
   type BatchUninstallItemStatus,
   type BatchUninstallState,
@@ -69,16 +69,7 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, catalo
   onBackground?: () => void
 }): ReactElement {
   const candidates = useMemo<readonly BatchUninstallTarget[]>(
-    () => orderBatchUninstallTargets(
-      packages.map(pkg => ({
-        packageName: pkg.packageName,
-        version: pkg.version,
-        self: pkg.self,
-        inBox: pkg.inBox,
-        unregistered: pkg.unregistered,
-      })),
-      PACKAGE_NAME,
-    ),
+    () => selectBatchUninstallTargets(packages, PACKAGE_NAME),
     [packages],
   )
   const [selected, setSelected] = useState<readonly string[]>([])
@@ -220,7 +211,7 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, catalo
   const restartCount = state.items.filter(item => item.status === 'restart-required').length
   const faultsCount = state.items.filter(item => item.status === 'removed-with-faults').length
 
-  const currentPackageSet = useMemo(() => new Set(packages.map(pkg => pkg.packageName)), [packages])
+  const currentPackageSet = useMemo(() => new Set(candidates.map(item => item.packageName)), [candidates])
   const retryableTargets: BatchUninstallTarget[] = state.items
     .filter(item => item.status === 'failed' && currentPackageSet.has(item.packageName))
     .map(item => ({

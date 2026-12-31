@@ -77,6 +77,20 @@ export const VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$/
  */
 export const PACKAGE_NAME_PATTERN = /^(?:@[A-Za-z0-9._-]+\/)?[A-Za-z0-9._-]+$/
 
+const SAFE_PACKAGE_NAME_PATTERN = /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/**
+ * Validate an npm package name safe for `node_modules` directory resolution:
+ * bounded length (1..214), alphanumeric start on both scope and package
+ * segments (rejecting `.`, `..`, `@scope/.`, `@scope/..`, and leading `.`/`-`).
+ */
+export function isSafePackageName(value: string): boolean {
+  if (value.length === 0 || value.length > 214) return false
+  if (!SAFE_PACKAGE_NAME_PATTERN.test(value)) return false
+  const segments = value.split('/')
+  return !segments.some(seg => seg === '.' || seg === '..' || seg === '@.' || seg === '@..')
+}
+
 /**
  * The only profile name the market will run against.
  *

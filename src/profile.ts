@@ -24,7 +24,7 @@ import { homedir } from 'node:os'
 import { extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { isMap, isScalar, isSeq, parse, parseDocument, type ScalarTag } from 'yaml'
 import { normalizeRepoDirectory, parseGitHubInstallSpec, parseGitHubRepoSlug, type GitHubLocator } from './installInfo.ts'
-import { isMarketIcon } from './shapes.ts'
+import { isMarketIcon, isSafePackageName } from './shapes.ts'
 
 /** Environment variable overriding the default harness home. */
 export const DSH_HOME_ENV = 'DSH_HOME'
@@ -55,7 +55,15 @@ export const PROFILE_PATCH_FILENAME = 'cordis.patch.yml'
 export const SHIPPED_BUNDLES: ReadonlySet<string> = new Set([
   '@deepseek-ai/dsh-base',
   '@deepseek-ai/dsh-web-app',
+  '@deepseek-ai/dsh-desktop-host',
   '@deepseek-ai/dsh-headless',
+  '@deepseek-ai/dsh-sdk-app',
+  '@deepseek-ai/dsh-sdk-preset',
+  '@deepseek-ai/dsh-acp-app',
+  '@deepseek-ai/dsh-sdk-minimal',
+  '@deepseek-ai/dsh-cua-mcp',
+  '@deepseek-ai/dsh-experimental-tool-worktree',
+  '@deepseek-ai/dsh-client-ui-exec-host',
 ])
 
 /** Expand a leading `~` against the OS home, mirroring the harness's helper. */
@@ -125,6 +133,12 @@ export interface PatchRow {
   [key: string]: unknown
 }
 
+export interface DesktopGenerationProjectionPlugin {
+  generationId?: string
+  visibleVersion?: string
+  previousOverride?: { present?: boolean; value?: string }
+}
+
 /** The profile manifest's slices the manager reads and edits. */
 export type ProfileManifest = Record<string, unknown> & {
   dependencies?: Record<string, string>
@@ -132,6 +146,12 @@ export type ProfileManifest = Record<string, unknown> & {
     /** One file, or an ordered list applied in sequence (the Host's `bundlePatchFiles`). */
     bundle?: { patch?: string | string[] }
     profile?: { bundles?: string[] }
+    desktop?: {
+      generationProjection?: {
+        version?: number
+        plugins?: Record<string, DesktopGenerationProjectionPlugin>
+      }
+    }
   }
 }
 
@@ -309,6 +329,30 @@ export function userBundles(manifest: ProfileManifest): string[] {
   const dependencies = manifest.dependencies ?? {}
   return bundles.filter(name =>
     typeof name === 'string' && !SHIPPED_BUNDLES.has(name) && Object.hasOwn(dependencies, name))
+}
+
+/**
+ * Read generation-projected plugin metadata written by desktop clients
+ * (`dsh.desktop.generationProjection` v1) without modifying the manifest.
+ */
+export function generationProjectionPlugins(
+  manifest: ProfileManifest,
+): Map<string, { readonly visibleVersion: string }> {
+  const result = new Map<string, { readonly visibleVersion: string }>()
+  const projection = manifest.dsh?.desktop?.generationProjection
+  if (projection === null || typeof projection !== 'object' || Array.isArray(projection)) return result
+  if (projection.version !== 1) return result
+  const plugins = projection.plugins
+  if (plugins === null || typeof plugins !== 'object' || Array.isArray(plugins)) return result
+  for (const [name, raw] of Object.entries(plugins)) {
+    if (!isSafePackageName(name) || SHIPPED_BUNDLES.has(name)) continue
+    const visibleVersion = raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+      && typeof raw.visibleVersion === 'string'
+      ? raw.visibleVersion.trim()
+      : ''
+    result.set(name, { visibleVersion })
+  }
+  return result
 }
 
 /**

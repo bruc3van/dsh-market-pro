@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import type { MarketInstalledResult } from '../src/contract.ts'
+import type { MarketInstalledPackage, MarketInstalledResult } from '../src/contract.ts'
 import {
   createBatchUninstaller,
   isBatchUninstallSuccess,
   orderBatchUninstallTargets,
+  selectBatchUninstallTargets,
   type BatchUninstallTarget,
 } from '../src/client/batchUninstall.ts'
 
@@ -154,6 +155,36 @@ test('requestStop finishes the active uninstall, skips remaining items, and guar
       ['first', 'restart-required'],
       ['second', 'skipped'],
       ['third', 'skipped'],
+    ],
+  )
+})
+
+test('selectBatchUninstallTargets excludes read-only projectionFallback and uninstallUnavailable packages and places self last', () => {
+  const pkg = (packageName: string, over: Partial<MarketInstalledPackage> = {}): MarketInstalledPackage => ({
+    packageName,
+    version: '1.0.0',
+    description: '',
+    repository: '',
+    self: packageName === 'dsh-market-pro',
+    inBox: false,
+    unregistered: false,
+    enabled: true,
+    entries: [],
+    error: '',
+    heldDown: false,
+    ...over,
+  })
+  const selected = selectBatchUninstallTargets([
+    pkg('dsh-market-pro', { inBox: true }),
+    pkg('projected-readonly', { projectionFallback: true }),
+    pkg('self-no-dep', { self: true, uninstallUnavailable: true }),
+    pkg('normal-plugin'),
+  ], 'dsh-market-pro')
+  assert.deepEqual(
+    selected.map(item => [item.packageName, item.inBox, item.self]),
+    [
+      ['normal-plugin', false, false],
+      ['dsh-market-pro', true, true],
     ],
   )
 })

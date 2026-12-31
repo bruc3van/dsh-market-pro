@@ -802,6 +802,8 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
   const toggling = action.status === 'toggling' && action.packageName === item.packageName
   const uninstalling = action.status === 'uninstalling' && action.packageName === item.packageName
   const busyRow = toggling || uninstalling || starringBeforeUninstall
+  const projectionReadOnly = item.projectionFallback === true
+  const uninstallReadOnly = projectionReadOnly || item.uninstallUnavailable === true
   const confirmRow = (action.status === 'confirming-uninstall' && action.packageName === item.packageName) || uninstalling
   const confirmingRef = useRef(confirmRow)
   confirmingRef.current = confirmRow
@@ -878,6 +880,16 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
             {t('installed.unregistered')}
             <Tooltip label={t('installed.unregisteredNotice')} side="top" portal openOnClick maxWidth={280}>
               <span className="dsh_market_hint" tabIndex={0} aria-label={t('installed.unregisteredNotice')}>
+                <IconInfoOutlineRegular size={13} />
+              </span>
+            </Tooltip>
+          </span>
+        )}
+        {projectionReadOnly && (
+          <span className="dsh_market_categoryTag">
+            {t('installed.projectionFallback')}
+            <Tooltip label={t('installed.projectionFallbackNotice')} side="top" portal openOnClick maxWidth={280}>
+              <span className="dsh_market_hint" tabIndex={0} aria-label={t('installed.projectionFallbackNotice')}>
                 <IconInfoOutlineRegular size={13} />
               </span>
             </Tooltip>
@@ -1019,7 +1031,7 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
                 />
               )}
               {onCheckUpdate && (() => {
-                const canShowDowngrade = Boolean(onOpenDowngrade) && !item.inBox && item.installKind !== 'git' && item.installKind !== 'local'
+                const canShowDowngrade = Boolean(onOpenDowngrade) && !item.inBox && !projectionReadOnly && item.installKind !== 'git' && item.installKind !== 'local'
                 const menuItems = [
                   ...(availableVersion && onIgnoreUpdateVersion ? [{ id: 'ignore-version', label: t('update.ignoreVersionItem', { version: availableVersion }) }] : []),
                   ...(availableVersion && onIgnoreAllUpdates ? [{ id: 'ignore-all', label: t('update.ignoreAll') }] : []),
@@ -1028,7 +1040,8 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
                 const primaryIntent = availableVersion ? 'primary' : 'secondary'
                 const updateButton = (
                   <MarketButton intent={primaryIntent}
-                    disabled={anyBusy || installBusy || item.error !== ''}
+                    disabled={anyBusy || installBusy || item.error !== '' || projectionReadOnly}
+                    title={projectionReadOnly ? t('installed.projectionFallbackNotice') : undefined}
                     onClick={() => { setUpdateMenuOpen(false); onCheckUpdate(item.packageName) }}>
                     {availableVersion ? t('update.to', { version: availableVersion }) : t('update.check')}
                   </MarketButton>
@@ -1041,7 +1054,7 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
                     <div className={availableVersion ? 'dsh_market_updateSplit' : 'dsh_market_updateSplit dsh_market_updateSplitSecondary'}>
                       {updateAction}
                       <Menu
-                        open={updateMenuOpen && !anyBusy && !installBusy && item.error === ''}
+                        open={updateMenuOpen && !anyBusy && !installBusy && item.error === '' && !projectionReadOnly}
                         onClose={() => setUpdateMenuOpen(false)}
                         portal
                         compact
@@ -1061,7 +1074,7 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
                               aria-label={t('update.moreActions')}
                               aria-haspopup="menu"
                               aria-expanded={updateMenuOpen}
-                              disabled={anyBusy || installBusy || item.error !== ''}
+                              disabled={anyBusy || installBusy || item.error !== '' || projectionReadOnly}
                               onClick={() => setUpdateMenuOpen(open => !open)}
                             >
                               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1090,12 +1103,13 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
               {!item.self && !item.unregistered && (
                 <MarketButton
                   intent="secondary"
-                  disabled={busyRow || anyBusy || installBusy
+                  disabled={busyRow || anyBusy || installBusy || projectionReadOnly
                     || (!item.enabled && (item.hostError?.code === 'incompatible-version' || item.hostError?.code === 'unsupported-platform'))
                     || (item.error !== ''
                       // An unreadable package can still be switched off by the Host, never on.
                       ? item.bundleEnabled !== true
                       : item.bundleEnabled === undefined && item.entries.length === 0)}
+                  title={projectionReadOnly ? t('installed.projectionFallbackNotice') : undefined}
                   onClick={() => { toggle(item) }}
                 >
                   {toggling
@@ -1105,7 +1119,12 @@ function InstalledCard({ t, english, item, matched, reason, installed, snapshot,
               )}
               <MarketButton
                 intent="danger"
-                disabled={busyRow || anyBusy || installBusy}
+                disabled={busyRow || anyBusy || installBusy || uninstallReadOnly}
+                title={projectionReadOnly
+                  ? t('installed.projectionFallbackNotice')
+                  : item.uninstallUnavailable === true
+                    ? t('installed.selfUninstallUnavailableNotice')
+                    : undefined}
                 onClick={() => { requestUninstall(item.packageName) }}
               >
                 {t('installed.uninstall')}
@@ -1348,6 +1367,13 @@ const InstalledCards = memo(function InstalledCards({ t, installed, needle, inst
     <>
       {feedback.status === 'notice' && <p className="dsh_market_installedNotice">{feedback.message}</p>}
       {feedback.status === 'error' && <p className="dsh_market_status" data-error="true">{feedback.message}</p>}
+      {state.status === 'ready' && state.result.error === '' && state.result.projectionSuspended === true && (
+        <p className="dsh_market_cardNotice" data-warning="true" role="status">
+          {t(installedPackages.some(item => item.projectionFallback === true)
+            ? 'installed.projectionBanner'
+            : 'installed.projectionSuspendedBanner')}
+        </p>
+      )}
       {state.status === 'loading' && (
         <div className="dsh_market_notice" aria-busy="true" aria-live="polite">
           <p className="dsh_market_noticeBody">{t('installed.loading')}</p>
@@ -1901,6 +1927,9 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
     : 0
   const installedIgnoredCount = installedResult?.error === ''
     ? installedResult.packages.filter(item => ignoredUpdates?.[item.packageName] !== undefined).length
+    : 0
+  const removableInstalledCount = installedResult?.error === ''
+    ? installedResult.packages.filter(item => item.projectionFallback !== true && item.uninstallUnavailable !== true).length
     : 0
   useEffect(() => {
     onInstalledPackagesChange?.(installedResult?.error === '' ? installedResult.packages : [])
@@ -2530,7 +2559,7 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
                 ]}
               />
             )}
-            {installedSelected && onOpenBatchUninstall && installed.count > 0 && (
+            {installedSelected && onOpenBatchUninstall && removableInstalledCount > 0 && (
               <MarketButton
                 intent="danger"
                 className="dsh_market_batchUninstallButton"

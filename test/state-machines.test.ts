@@ -2027,3 +2027,161 @@ test('createHostFolderOpener prefers DSH 0.4 desktopFiles and falls back to pre-
     await ctx.fiber.dispose()
   }
 })
+
+test('MarketSection InstalledCards renders distinct projection banners and disables read-only fallback and uninstallUnavailable controls', async () => {
+  const { MarketSection } = await loadClientBundle(`
+    export { MarketSection } from './src/client/MarketSection.tsx'
+  `)
+  const { createBatchUninstaller } = await import('../src/client/batchUninstall.ts')
+  const translate = (key: SafeMarketLocaleKey, params?: Record<string, string>) => {
+    let text = en[key]
+    for (const [k, v] of Object.entries(params ?? {})) text = text.replaceAll(`{${k}}`, v)
+    return text
+  }
+  const renderInstalled = async (installedResult: {
+    readonly packages: readonly Record<string, unknown>[]
+    readonly profile: string
+    readonly error: string
+    readonly projectionSuspended?: boolean
+  }) => {
+    const updater = createPluginUpdater(
+      () => ({
+        listBundles: async () => ok([]),
+        listVersions: async () => ok({ status: 'listed' as const, installed: '1.0.0', registry: 'https://registry.npmjs.org', attempts: [], versions: [], omitted: 0 }),
+        updateBundle: async () => ok({ from: '1.0.0', to: '1.1.0', step: 'install' as const, result: { changed: true, application: 'applied' as const, stage: 'install' as const, target: 'demo@1.1.0' } }),
+      }),
+      () => undefined,
+    )
+    const downgrader = createPluginDowngrader(
+      () => ({ listBundles: async () => ok([]), removeBundle: async () => ok({ changed: true, application: 'applied' as const, stage: 'remove' as const, target: 'demo' }), installBundle: async () => ok({ changed: true, application: 'applied' as const, stage: 'install' as const, target: 'demo@1.0.0' }) }),
+      async () => ok<RecentNpmVersionsResult>({ status: 'refused', packageName: 'demo', problem: 'not-downgradable', reason: 'unused' }),
+    )
+    const batchUninstaller = createBatchUninstaller(async () => ({ packages: [], profile: 'desktop', error: '' }))
+    const catalogResult = { catalog: makeCatalog('2026-12-31T00:00:00.000Z'), stale: false, error: '' }
+    const renderer = createTestRenderer()
+    const element = createElement(MarketSection, {
+      useScope: (select: (snap: unknown) => unknown) => select({
+        value: { enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false },
+        settingsReady: true,
+        profile: 'desktop',
+        version: '1.34.0',
+        dshVersion: '0.3.0-rc.4',
+      }),
+      updateSettings: async () => ({ enabled: true, aiAssistantEnabled: false, telemetryEnabled: false, featuredRandomEnabled: false, includePrereleaseUpdates: false }),
+      loadCatalog: async () => catalogResult,
+      peekCatalog: () => catalogResult,
+      listSkills: async () => ({ skills: [], complete: true, error: '' }),
+      skillsSession: { getSnapshot: () => 'ready', subscribe: () => () => {} },
+      canOpenFolder: async () => false,
+      openFolder: async () => {},
+      install: async () => ({ ok: true as const }),
+      installIntoNewWorkspace: async () => ({ ok: true as const }),
+      chooseWorkspace: async () => ({ ok: false as const, reason: 'cancelled' as const }),
+      workspaceReadiness: { getSnapshot: () => 'present' as const, subscribe: () => () => {} },
+      listInstalled: async () => installedResult,
+      setInstalledEnabled: async () => installedResult,
+      uninstallInstalled: async () => installedResult,
+      pluginUpdater: updater,
+      pluginDowngrader: downgrader,
+      batchUninstaller,
+      close: () => {},
+      t: translate,
+      english: true,
+    })
+    const initialTree = renderer.render(element)
+    renderer.flushEffects()
+    await new Promise(resolve => setImmediate(resolve))
+    const installedChip = findAll(initialTree, node => node.type === 'button' && String(node.props.className ?? '').includes('dsh_market_scopeButton') && textOf(node).startsWith(en['installed.chip']))[0]!
+    installedChip.props.onClick()
+    renderer.render(element)
+    renderer.flushEffects()
+    await new Promise(resolve => setImmediate(resolve))
+    return renderer.render(element)
+  }
+
+  // 1. Unpatched projection fallback: read-only banner + badge + all mutating actions disabled + no Batch Uninstall button.
+  const fallbackTree = await renderInstalled({
+    profile: 'desktop',
+    error: '',
+    projectionSuspended: true,
+    packages: [{
+      packageName: 'projected-plugin',
+      version: '1.2.3',
+      description: 'Projected plugin',
+      repository: '',
+      self: false,
+      inBox: false,
+      unregistered: false,
+      bundleEnabled: true,
+      enabled: true,
+      entries: [{ id: 'projected', name: 'projected-plugin', present: true, enabled: true, phase: 'active' }],
+      error: '',
+      installKind: 'registry',
+      heldDown: false,
+      projectionFallback: true,
+    }],
+  })
+  const fallbackText = fallbackTree.map(textOf).join('')
+  assert.ok(fallbackText.includes(en['installed.projectionBanner']))
+  assert.equal(fallbackText.includes(en['installed.projectionSuspendedBanner']), false)
+  assert.ok(fallbackText.includes(en['installed.projectionFallback']))
+  assert.equal(findAll(fallbackTree, node => String(node.props.className ?? '').includes('dsh_market_batchUninstallButton')).length, 0)
+  assert.equal(findAll(fallbackTree, node => String(node.props.className ?? '').includes('dsh_market_updateMoreTrigger')).length, 0)
+  const fallbackCard = findAll(fallbackTree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_installedCard'))[0]!
+  for (const label of [en['update.check'], en['installed.disable'], en['installed.uninstall']]) {
+    const btn = findAll([fallbackCard], node => node.type === 'button' && textOf(node) === label)[0]!
+    assert.equal(btn.props.disabled, true, `expected ${label} to be disabled on projectionFallback card`)
+  }
+
+  // 2. Patched host: suspended banner (not read-only banner), normal row actionable, uninstallUnavailable self row disables Uninstall only.
+  const patchedTree = await renderInstalled({
+    profile: 'desktop',
+    error: '',
+    projectionSuspended: true,
+    packages: [
+      {
+        packageName: 'normal-gen',
+        version: '1.0.0',
+        description: 'Normal plugin',
+        repository: '',
+        self: false,
+        inBox: false,
+        unregistered: false,
+        bundleEnabled: true,
+        enabled: true,
+        entries: [{ id: 'normal', name: 'normal-gen', present: true, enabled: true, phase: 'active' }],
+        error: '',
+        installKind: 'registry',
+        heldDown: false,
+      },
+      {
+        packageName: 'dsh-market-pro',
+        version: '1.34.0',
+        description: 'Market',
+        repository: '',
+        self: true,
+        inBox: false,
+        unregistered: false,
+        bundleEnabled: true,
+        enabled: true,
+        entries: [{ id: 'safe-market', name: 'dsh-market-pro', present: true, enabled: true, phase: 'active' }],
+        error: '',
+        installKind: 'registry',
+        heldDown: false,
+        uninstallUnavailable: true,
+      },
+    ],
+  })
+  const patchedText = patchedTree.map(textOf).join('')
+  assert.ok(patchedText.includes(en['installed.projectionSuspendedBanner']))
+  assert.equal(patchedText.includes(en['installed.projectionBanner']), false)
+  assert.equal(findAll(patchedTree, node => String(node.props.className ?? '').includes('dsh_market_batchUninstallButton')).length, 1)
+  const cards = findAll(patchedTree, node => node.type === 'li' && String(node.props.className ?? '').includes('dsh_market_installedCard'))
+  assert.equal(cards.length, 2)
+  const normalUninstall = findAll([cards[0]!], node => node.type === 'button' && textOf(node) === en['installed.uninstall'])[0]!
+  const normalDisable = findAll([cards[0]!], node => node.type === 'button' && textOf(node) === en['installed.disable'])[0]!
+  assert.equal(Boolean(normalUninstall.props.disabled), false)
+  assert.equal(Boolean(normalDisable.props.disabled), false)
+  const selfUninstall = findAll([cards[1]!], node => node.type === 'button' && textOf(node) === en['installed.uninstall'])[0]!
+  assert.equal(selfUninstall.props.disabled, true)
+})

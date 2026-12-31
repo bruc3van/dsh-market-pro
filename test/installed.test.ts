@@ -18,8 +18,10 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Loader } from '@deepseek-ai/cordis-plugin-loader'
 import { PluginManager } from '@deepseek-ai/dsh-plugin-manager'
 import {
+  SHIPPED_BUNDLES,
   bundlePatchFiles,
   collectEntryRows,
+  generationProjectionPlugins,
   readBundleInfo,
   readPackageIcon,
   readPatchList,
@@ -39,7 +41,7 @@ import { createInstalledManager, type PendingUninstall, type RemoveDependencyRes
 import { adoptDomainState, initialDomainState, safeMarketDomainState, type SafeMarketDomainState } from '../src/store.ts'
 import { catalogIndexForInstalled, describeInstalled, hasRemainingTargets, ownedBy, ownedByTarget, ownedIndexOf, subscriptionOwnersOf } from '../src/client/owned.ts'
 import { MAX_REPO_DIRECTORY_LENGTH, normalizeRepoDirectory, parseGitHubInstallSpec } from '../src/installInfo.ts'
-import { isSafeVersion } from '../src/shapes.ts'
+import { isSafePackageName, isSafeVersion } from '../src/shapes.ts'
 import {
   marketInstalledResultSchema,
   type MarketInstalledPackage,
@@ -2165,6 +2167,621 @@ test('list captures Host bundle incompatibility error, setEnabled includes detai
       candidate => candidate.dshVersion === '0.2.2-rc.5',
     )
     assert.equal(adopted.dshVersion, '0.2.2-rc.5')
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('SHIPPED_BUNDLES includes official Desktop core hidden bundles and generationProjectionPlugins validates v1 metadata', () => {
+  for (const name of [
+    '@deepseek-ai/dsh-base',
+    '@deepseek-ai/dsh-web-app',
+    '@deepseek-ai/dsh-desktop-host',
+    '@deepseek-ai/dsh-headless',
+    '@deepseek-ai/dsh-sdk-app',
+    '@deepseek-ai/dsh-sdk-preset',
+    '@deepseek-ai/dsh-acp-app',
+    '@deepseek-ai/dsh-sdk-minimal',
+    '@deepseek-ai/dsh-cua-mcp',
+    '@deepseek-ai/dsh-experimental-tool-worktree',
+    '@deepseek-ai/dsh-client-ui-exec-host',
+  ]) {
+    assert.equal(SHIPPED_BUNDLES.has(name), true, `${name} must be in SHIPPED_BUNDLES`)
+  }
+
+  assert.equal(generationProjectionPlugins({}).size, 0)
+  assert.equal(generationProjectionPlugins({
+    dsh: { desktop: { generationProjection: { version: 2, plugins: { 'demo-plugin': { visibleVersion: '1.0.0' } } } } },
+  }).size, 0)
+  assert.equal(generationProjectionPlugins({
+    dsh: { desktop: { generationProjection: { version: 1, plugins: [] as unknown as Record<string, never> } } },
+  }).size, 0)
+
+  assert.equal(isSafePackageName('demo-plugin'), true)
+  assert.equal(isSafePackageName('@scope/demo.plugin_1'), true)
+  assert.equal(isSafePackageName('LegacyUpper'), true)
+  for (const invalid of ['', '.', '..', '@scope/.', '@scope/..', '-bad', '.hidden', '@.bad/pkg', '@-bad/pkg', '../escape', 'a'.repeat(215)]) {
+    assert.equal(isSafePackageName(invalid), false, `expected ${JSON.stringify(invalid)} to be rejected`)
+  }
+
+  const parsed = generationProjectionPlugins({
+    dsh: {
+      desktop: {
+        generationProjection: {
+          version: 1,
+          plugins: {
+            'enabled-gen': { generationId: 'g1', visibleVersion: ' 1.2.3 ' },
+            '@scope/disabled-gen': { generationId: 'g2' },
+            '.': { generationId: 'dot', visibleVersion: '1.0.0' },
+            '..': { generationId: 'dotdot', visibleVersion: '1.0.0' },
+            '@scope/.': { generationId: 'scoped-dot', visibleVersion: '1.0.0' },
+            '@scope/..': { generationId: 'scoped-dotdot', visibleVersion: '1.0.0' },
+            '-bad': { generationId: 'dash', visibleVersion: '1.0.0' },
+            '../escape': { generationId: 'bad', visibleVersion: '9.9.9' },
+            '@deepseek-ai/dsh-desktop-host': { generationId: 'core', visibleVersion: '0.4.0' },
+          },
+        },
+      },
+    },
+  })
+  assert.deepEqual([...parsed.entries()], [
+    ['enabled-gen', { visibleVersion: '1.2.3' }],
+    ['@scope/disabled-gen', { visibleVersion: '' }],
+  ])
+})
+
+test('dataelement/dsh-desktop 0.17.0 with patched listBundles and zeroed dependencies restores all installed plugins and excludes plain libs', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await makeBundle(profileDir, 'enabled-gen', '- insert:\n    - id: enabled-gen\n      name: enabled-gen\n')
+    await makeBundle(profileDir, 'disabled-gen', '- insert:\n    - id: disabled-gen\n      name: disabled-gen\n')
+    await writeManifest(profileDir, {
+      name: 'dsh-profile-desktop',
+      private: true,
+      dependencies: {},
+      dsh: {
+        profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'enabled-gen'] },
+        desktop: {
+          generationProjection: {
+            version: 1,
+            plugins: {
+              'enabled-gen': { generationId: 'g1', visibleVersion: '1.2.3' },
+              'disabled-gen': { generationId: 'g2', visibleVersion: '2.0.0' },
+            },
+          },
+        },
+      },
+    })
+
+    const { loader } = stubLoader([{ id: 'include:enabled-gen', name: 'enabled-gen', fiberState: 2 }])
+    const toggles: [string, boolean][] = []
+    let disabledEnabled = false
+    const manager = createInstalledManager({
+      profile: 'web',
+      profileDir,
+      home,
+      selfName: 'dsh-market-pro',
+      loader,
+      pendingFile: pendingFile(home),
+      pluginManager: () => ({
+        listBundles: async () => [
+          { name: 'enabled-gen', official: false, installed: true, enabled: true, availability: 'profile', version: '1.2.3', rows: [] },
+          { name: 'disabled-gen', official: false, installed: true, enabled: disabledEnabled, availability: 'profile', version: '2.0.0', rows: [] },
+          { name: 'zod', official: false, installed: true, enabled: false, availability: 'profile', source: 'zod@^4.0.0' },
+        ],
+        setBundleEnabled: async (name: string, enabled: boolean) => {
+          toggles.push([name, enabled])
+          if (name === 'disabled-gen') disabledEnabled = enabled
+          return { application: 'applied' }
+        },
+        removeBundle: async () => ({ application: 'applied' }),
+      }) as never,
+    })
+
+    const listed = marketInstalledResultSchema.parse(await manager.list())
+    assert.equal(listed.projectionSuspended, true)
+    assert.deepEqual(listed.packages.map(pkg => pkg.packageName), ['enabled-gen', 'disabled-gen'])
+    const enabledRow = listed.packages.find(pkg => pkg.packageName === 'enabled-gen')!
+    const disabledRow = listed.packages.find(pkg => pkg.packageName === 'disabled-gen')!
+    assert.equal(enabledRow.enabled, true)
+    assert.equal(enabledRow.bundleEnabled, true)
+    assert.equal(enabledRow.projectionFallback, undefined)
+    assert.equal(disabledRow.enabled, false)
+    assert.equal(disabledRow.bundleEnabled, false)
+    assert.equal(disabledRow.unregistered, false)
+    assert.equal(disabledRow.projectionFallback, undefined)
+    assert.equal(listed.packages.some(pkg => pkg.packageName === 'zod'), false)
+
+    const afterEnable = await manager.setEnabled('disabled-gen', true)
+    assert.deepEqual(toggles, [['disabled-gen', true]])
+    assert.equal(afterEnable.packages.find(pkg => pkg.packageName === 'disabled-gen')?.enabled, true)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('dataelement/dsh-desktop 0.17.0 unpatched (listBundles installed=false) falls back read-only via generationProjection without mutating manifest', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await makeBundle(profileDir, 'enabled-gen', '- insert:\n    - id: enabled-gen\n      name: enabled-gen\n')
+    await makeBundle(profileDir, 'disabled-gen', '- insert:\n    - id: disabled-gen\n      name: disabled-gen\n')
+    await writeManifest(profileDir, {
+      name: 'dsh-profile-desktop',
+      private: true,
+      dependencies: {},
+      dsh: {
+        profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'enabled-gen'] },
+        desktop: {
+          generationProjection: {
+            version: 1,
+            plugins: {
+              'disabled-gen': { generationId: 'g2', visibleVersion: '2.0.0' },
+              'enabled-gen': { generationId: 'g1', visibleVersion: '1.2.3' },
+              'missing-gen': { generationId: 'g3', visibleVersion: '3.4.5' },
+              '../escape': { generationId: 'bad', visibleVersion: '0.0.1' },
+              '@deepseek-ai/dsh-base': { generationId: 'core', visibleVersion: '0.3.0' },
+            },
+          },
+        },
+      },
+    })
+    const beforeRaw = await readFile(join(profileDir, 'package.json'), 'utf8')
+    const { loader } = stubLoader([{ id: 'include:enabled-gen', name: 'enabled-gen', fiberState: 2 }])
+    let hostMutated = false
+    const manager = createInstalledManager({
+      profile: 'web',
+      profileDir,
+      home,
+      selfName: 'dsh-market-pro',
+      loader,
+      pendingFile: pendingFile(home),
+      pluginManager: () => ({
+        listBundles: async () => [
+          { name: 'enabled-gen', official: false, installed: false, enabled: true, availability: 'profile', rows: [] },
+          { name: 'disabled-gen', official: false, installed: false, enabled: false, availability: 'profile', rows: [] },
+          { name: 'missing-gen', official: false, installed: false, enabled: false, availability: 'missing', rows: [] },
+        ],
+        setBundleEnabled: async () => {
+          hostMutated = true
+          return { application: 'applied' }
+        },
+        removeBundle: async () => {
+          hostMutated = true
+          return { application: 'applied' }
+        },
+      }) as never,
+    })
+
+    const listed = marketInstalledResultSchema.parse(await manager.list())
+    assert.equal(listed.projectionSuspended, true)
+    assert.deepEqual(listed.packages.map(pkg => pkg.packageName), ['enabled-gen', 'disabled-gen', 'missing-gen'])
+    for (const pkg of listed.packages) {
+      assert.equal(pkg.projectionFallback, true)
+    }
+    const enabledRow = listed.packages[0]!
+    const disabledRow = listed.packages[1]!
+    const missingRow = listed.packages[2]!
+    assert.equal(enabledRow.enabled, true)
+    assert.equal(enabledRow.bundleEnabled, true)
+    assert.equal(disabledRow.enabled, false)
+    assert.equal(disabledRow.bundleEnabled, false)
+    assert.equal(missingRow.version, '3.4.5')
+    assert.match(missingRow.error, /not resolvable/)
+
+    await assert.rejects(() => manager.setEnabled('enabled-gen', false), /projection fallback/)
+    await assert.rejects(() => manager.uninstall('enabled-gen'), /projection fallback/)
+    assert.equal(hostMutated, false)
+    assert.equal(await readFile(join(profileDir, 'package.json'), 'utf8'), beforeRaw)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('healthy dataelement/dsh-desktop profile with intact dependencies reports no projection suspension or fallback', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await makeBundle(profileDir, 'demo-plugin', '- insert:\n    - id: demo-plugin\n      name: demo-plugin\n')
+    await writeManifest(profileDir, {
+      name: 'dsh-profile-desktop',
+      private: true,
+      dependencies: { 'demo-plugin': '1.2.3' },
+      dsh: {
+        profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'demo-plugin'] },
+        desktop: {
+          generationProjection: {
+            version: 1,
+            plugins: {
+              'demo-plugin': { generationId: 'g1', visibleVersion: '1.2.3' },
+            },
+          },
+        },
+      },
+    })
+    const { loader } = stubLoader([{ id: 'include:demo-plugin', name: 'demo-plugin', fiberState: 2 }])
+    const listed = marketInstalledResultSchema.parse(await makeManager(home, loader).list())
+    assert.equal(listed.projectionSuspended, undefined)
+    assert.deepEqual(listed.packages.map(pkg => pkg.packageName), ['demo-plugin'])
+    assert.equal(listed.packages[0]?.projectionFallback, undefined)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('official DeepSeek Harness Desktop excludes shipped hidden bundles and installation-owned bundles in prod and dev profiles', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await makeBundle(profileDir, 'user-plugin', '- insert:\n    - id: user-plugin\n      name: user-plugin\n')
+    await makeBundle(profileDir, '@deepseek-ai/dsh-desktop-host', '- insert:\n    - id: desktop-host\n      name: @deepseek-ai/dsh-desktop-host\n')
+    await makeBundle(profileDir, '@deepseek-ai/dsh-sdk-app', '- insert:\n    - id: sdk-app\n      name: @deepseek-ai/dsh-sdk-app\n')
+    await writeManifest(profileDir, {
+      name: '@deepseek-ai/dsh-desktop-runtime',
+      private: true,
+      dependencies: {
+        '@deepseek-ai/dsh-desktop-host': '0.4.0-rc.2',
+        '@deepseek-ai/dsh-sdk-app': '0.4.0-rc.2',
+        'user-plugin': '^1.0.0',
+      },
+      dsh: {
+        profile: {
+          bundles: [
+            '@deepseek-ai/dsh-base',
+            '@deepseek-ai/dsh-web-app',
+            '@deepseek-ai/dsh-desktop-host',
+            'user-plugin',
+          ],
+        },
+      },
+    })
+    const { loader } = stubLoader([{ id: 'include:user-plugin', name: 'user-plugin', fiberState: 2 }])
+    const manager = createInstalledManager({
+      profile: 'web',
+      profileDir,
+      home,
+      selfName: 'dsh-market-pro',
+      loader,
+      pendingFile: pendingFile(home),
+      pluginManager: () => ({
+        listBundles: async () => [
+          { name: '@deepseek-ai/dsh-desktop-host', official: false, installed: true, enabled: true, availability: 'installation', rows: [] },
+          { name: 'shipped-runtime-bundle', official: false, installed: true, enabled: true, availability: 'installation', rows: [] },
+          { name: '@deepseek-ai/dsh-experimental-voice-input-bundle', official: true, installed: true, enabled: true, availability: 'profile', rows: [] },
+          { name: 'user-plugin', official: false, installed: true, enabled: true, availability: 'profile', version: '1.2.3', rows: [] },
+        ],
+        setBundleEnabled: async () => ({ application: 'applied' }),
+        removeBundle: async () => ({ application: 'applied' }),
+      }) as never,
+    })
+
+    const listed = marketInstalledResultSchema.parse(await manager.list())
+    assert.equal(listed.projectionSuspended, undefined)
+    assert.deepEqual(listed.packages.map(pkg => pkg.packageName), ['user-plugin'])
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('DSMatrix bundled seat preserves inBox ownership and self-uninstall cleanup when patched listBundles reports installed=true', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await makeBundle(profileDir, 'demo-plugin', '- insert:\n    - id: demo-plugin\n      name: demo-plugin\n')
+    const cacheDir = join(profileDir, '.dsmatrix-market')
+    await mkdir(cacheDir, { recursive: true })
+    await writeFile(join(cacheDir, 'package.json'), JSON.stringify({
+      name: 'dsh-market-pro', version: '1.34.0', description: 'DSMatrix bundled market',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+    }, undefined, 2))
+    await writeFile(join(cacheDir, 'cordis.patch.yml'), '- insert:\n    - id: safe-market\n      name: dsh-market-pro\n')
+    await writeFile(join(cacheDir, '.dsmatrix-seat.json'), JSON.stringify({ owner: 'dsmatrix', version: '1.34.0' }) + '\n')
+    const linkDir = join(profileDir, 'node_modules', 'dsh-market-pro')
+    await symlink(
+      process.platform === 'win32' ? cacheDir : '../.dsmatrix-market',
+      linkDir,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+    await listBundle(profileDir, 'dsh-market-pro')
+
+    const disabledSeatDir = join(profileDir, 'node_modules', 'other-seat')
+    await mkdir(disabledSeatDir, { recursive: true })
+    await writeFile(join(disabledSeatDir, 'package.json'), JSON.stringify({
+      name: 'other-seat', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+    }, undefined, 2))
+    await writeFile(join(disabledSeatDir, 'cordis.patch.yml'), '- insert:\n    - id: other-seat\n      name: other-seat\n')
+    await writeFile(join(disabledSeatDir, '.dsmatrix-seat.json'), JSON.stringify({ owner: 'dsmatrix', version: '1.0.0' }) + '\n')
+
+    let removeDepCalled = false
+    let hostRemoveCalled = false
+    const { loader } = stubLoader([
+      { id: 'include:demo-plugin', name: 'demo-plugin', fiberState: 2 },
+      { id: 'include:safe-market', name: 'dsh-market-pro', fiberState: 2 },
+    ])
+    const manager = createInstalledManager({
+      profile: 'web',
+      profileDir,
+      home,
+      selfName: 'dsh-market-pro',
+      loader,
+      pendingFile: pendingFile(home),
+      removeDependency: async () => {
+        removeDepCalled = true
+        return { ok: true, detail: '' }
+      },
+      pluginManager: () => ({
+        listBundles: async () => [
+          { name: 'demo-plugin', official: false, installed: true, enabled: true, availability: 'profile', version: '1.2.3', rows: [] },
+          ...(existsSync(linkDir)
+            ? [{ name: 'dsh-market-pro', official: false, installed: true, enabled: true, availability: 'profile', removable: true, update: 'registry', source: 'dsh-market-pro@1.34.0', version: '1.34.0', rows: [] }]
+            : []),
+          { name: 'other-seat', official: false, installed: true, enabled: false, availability: 'profile', version: '1.0.0', rows: [] },
+        ],
+        setBundleEnabled: async () => ({ application: 'applied' }),
+        removeBundle: async () => {
+          hostRemoveCalled = true
+          return { application: 'applied' }
+        },
+      }) as never,
+    })
+
+    const listed = marketInstalledResultSchema.parse(await manager.list())
+    assert.equal(listed.projectionSuspended, undefined)
+    assert.deepEqual(listed.packages.map(pkg => pkg.packageName), ['demo-plugin', 'dsh-market-pro'])
+    const marketRow = listed.packages.find(pkg => pkg.packageName === 'dsh-market-pro')!
+    assert.equal(marketRow.inBox, true)
+    assert.equal(marketRow.self, true)
+    assert.equal(marketRow.projectionFallback, undefined)
+
+    const removed = await manager.uninstall('dsh-market-pro')
+    assert.equal(removeDepCalled, false, 'DSMatrix seat self-uninstall must not run pnpm remove')
+    assert.equal(hostRemoveCalled, false, 'DSMatrix seat self-uninstall must clean up in-box copy directly')
+    assert.equal(existsSync(linkDir), false)
+    assert.equal(existsSync(cacheDir), false)
+    assert.equal(removed.packages.some(pkg => pkg.packageName === 'dsh-market-pro'), false)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('host listBundles rejects unsafe traversal package names and excludes official/seat entries from projectionSuspended', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await makeBundle(profileDir, 'demo-plugin', '- insert:\n    - id: demo-plugin\n      name: demo-plugin\n')
+    const seatDir = join(profileDir, 'node_modules', 'seat-plugin')
+    await mkdir(seatDir, { recursive: true })
+    await writeFile(join(seatDir, 'package.json'), JSON.stringify({
+      name: 'seat-plugin', version: '1.0.0', dsh: { bundle: { patch: './cordis.patch.yml' } },
+    }, undefined, 2))
+    await writeFile(join(seatDir, 'cordis.patch.yml'), '- insert:\n    - id: seat-plugin\n      name: seat-plugin\n')
+    await writeFile(join(seatDir, '.dsmatrix-seat.json'), JSON.stringify({ owner: 'dsmatrix', version: '1.0.0' }) + '\n')
+
+    await writeManifest(profileDir, {
+      name: 'dsh-profile-desktop',
+      private: true,
+      dependencies: { 'demo-plugin': '^1.0.0' },
+      dsh: {
+        profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'demo-plugin', 'seat-plugin'] },
+        desktop: {
+          generationProjection: {
+            version: 1,
+            plugins: {
+              'seat-plugin': { generationId: 's1', visibleVersion: '1.0.0' },
+              '@deepseek-ai/dsh-experimental-voice-input-bundle': { generationId: 'o1', visibleVersion: '0.4.0' },
+              'shipped-install-bundle': { generationId: 'i1', visibleVersion: '0.4.0' },
+            },
+          },
+        },
+      },
+    })
+
+    const { loader } = stubLoader([{ id: 'include:demo-plugin', name: 'demo-plugin', fiberState: 2 }])
+    const manager = createInstalledManager({
+      profile: 'web',
+      profileDir,
+      home,
+      selfName: 'dsh-market-pro',
+      loader,
+      pendingFile: pendingFile(home),
+      pluginManager: () => ({
+        listBundles: async () => [
+          { name: '.', official: false, installed: true, enabled: true, availability: 'profile', rows: [] },
+          { name: '..', official: false, installed: true, enabled: true, availability: 'profile', rows: [] },
+          { name: '@scope/..', official: false, installed: true, enabled: true, availability: 'profile', rows: [] },
+          { name: '-bad', official: false, installed: true, enabled: true, availability: 'profile', rows: [] },
+          { name: '@deepseek-ai/dsh-experimental-voice-input-bundle', official: true, installed: true, enabled: true, availability: 'profile', rows: [] },
+          { name: 'shipped-install-bundle', official: false, installed: true, enabled: true, availability: 'installation', rows: [] },
+          { name: 'demo-plugin', official: false, installed: true, enabled: true, availability: 'profile', version: '1.2.3', rows: [] },
+        ],
+        setBundleEnabled: async () => ({ application: 'applied' }),
+        removeBundle: async () => ({ application: 'applied' }),
+      }) as never,
+    })
+
+    const listed = marketInstalledResultSchema.parse(await manager.list())
+    assert.equal(listed.projectionSuspended, undefined)
+    assert.deepEqual(listed.packages.map(pkg => pkg.packageName), ['demo-plugin', 'seat-plugin'])
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('damaged disabled dependency present in both dependencies and generationProjection is not locked as projectionFallback', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await writeManifest(profileDir, {
+      name: 'dsh-profile-desktop',
+      private: true,
+      dependencies: { 'broken-disabled': '1.0.0' },
+      dsh: {
+        profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] },
+        desktop: {
+          generationProjection: {
+            version: 1,
+            plugins: {
+              'broken-disabled': { generationId: 'g1', visibleVersion: '1.0.0' },
+            },
+          },
+        },
+      },
+    })
+    const { loader } = stubLoader([])
+    const listed = marketInstalledResultSchema.parse(await makeManager(home, loader).list())
+    assert.equal(listed.projectionSuspended, undefined)
+    assert.equal(listed.packages.some(pkg => pkg.packageName === 'broken-disabled' && pkg.projectionFallback === true), false)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('non-inBox self missing from manifest.dependencies marks uninstallUnavailable and blocks uninstall even without v1 projection', async () => {
+  for (const withProjection of [true, false]) {
+    const { home, profileDir } = await makeHome()
+    try {
+      await makeBundle(profileDir, 'dsh-market-pro', '- insert:\n    - id: safe-market\n      name: dsh-market-pro\n')
+      await writeManifest(profileDir, {
+        name: 'dsh-profile-desktop',
+        private: true,
+        dependencies: {},
+        dsh: {
+          profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-market-pro'] },
+          ...(withProjection
+            ? {
+                desktop: {
+                  generationProjection: {
+                    version: 1,
+                    plugins: {
+                      'dsh-market-pro': { generationId: 'g1', visibleVersion: '1.34.1' },
+                    },
+                  },
+                },
+              }
+            : {}),
+        },
+      })
+      let removeDepCalled = false
+      const { loader } = stubLoader([{ id: 'include:safe-market', name: 'dsh-market-pro', fiberState: 2 }])
+      const manager = createInstalledManager({
+        profile: 'web',
+        profileDir,
+        home,
+        selfName: 'dsh-market-pro',
+        loader,
+        pendingFile: pendingFile(home),
+        removeDependency: async () => {
+          removeDepCalled = true
+          return { ok: true, detail: '' }
+        },
+        pluginManager: () => ({
+          listBundles: async () => [
+            { name: 'dsh-market-pro', official: false, installed: true, enabled: true, availability: 'profile', version: '1.34.1', rows: [] },
+          ],
+          setBundleEnabled: async () => ({ application: 'applied' }),
+          removeBundle: async () => ({ application: 'applied' }),
+        }) as never,
+      })
+
+      const listed = marketInstalledResultSchema.parse(await manager.list())
+      assert.equal(listed.projectionSuspended, withProjection ? true : undefined)
+      const selfRow = listed.packages.find(pkg => pkg.packageName === 'dsh-market-pro')!
+      assert.equal(selfRow.self, true)
+      assert.equal(selfRow.inBox, false)
+      assert.equal(selfRow.projectionFallback, undefined)
+      assert.equal(selfRow.uninstallUnavailable, true)
+
+      await assert.rejects(() => manager.uninstall('dsh-market-pro'), /missing from profile dependencies/)
+      assert.equal(removeDepCalled, false)
+    } finally {
+      await rm(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test('patched zero-dependencies desktop restores bundle selection when host.removeBundle deselects and fails', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await makeBundle(profileDir, 'enabled-gen', '- insert:\n    - id: enabled-gen\n      name: enabled-gen\n')
+    await writeManifest(profileDir, {
+      name: 'dsh-profile-desktop',
+      private: true,
+      dependencies: {},
+      dsh: {
+        profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'enabled-gen'] },
+        desktop: {
+          generationProjection: {
+            version: 1,
+            plugins: {
+              'enabled-gen': { generationId: 'g1', visibleVersion: '1.2.3' },
+            },
+          },
+        },
+      },
+    })
+    const restored: [string, boolean][] = []
+    let enabled = true
+    const { loader } = stubLoader([{ id: 'include:enabled-gen', name: 'enabled-gen', fiberState: 2 }])
+    const manager = createInstalledManager({
+      profile: 'web',
+      profileDir,
+      home,
+      selfName: 'dsh-market-pro',
+      loader,
+      pendingFile: pendingFile(home),
+      pluginManager: () => ({
+        listBundles: async () => [
+          { name: 'enabled-gen', official: false, installed: true, enabled, availability: 'profile', version: '1.2.3', rows: [] },
+        ],
+        removeBundle: async (name: string) => {
+          const manifest = await readManifest(profileDir)
+          manifest.dsh!.profile!.bundles = manifest.dsh!.profile!.bundles!.filter(entry => entry !== name)
+          await writeManifest(profileDir, manifest)
+          enabled = false
+          return { changed: true, application: 'failed', stage: 'remove', target: name, error: { code: 'bundle-in-use' } }
+        },
+        setBundleEnabled: async (name: string, next: boolean) => {
+          restored.push([name, next])
+          const manifest = await readManifest(profileDir)
+          if (next && !manifest.dsh!.profile!.bundles!.includes(name)) manifest.dsh!.profile!.bundles!.push(name)
+          await writeManifest(profileDir, manifest)
+          enabled = next
+          return { application: 'applied' }
+        },
+      }) as never,
+    })
+
+    await assert.rejects(() => manager.uninstall('enabled-gen'), /bundle-in-use/)
+    assert.deepEqual(restored, [['enabled-gen', true]])
+    const after = await readManifest(profileDir)
+    assert.equal(after.dsh?.profile?.bundles?.includes('enabled-gen'), true)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('legacy host without setBundleEnabled keeps disabled projectionFallback row unregistered=false', async () => {
+  const { home, profileDir } = await makeHome()
+  try {
+    await makeBundle(profileDir, 'disabled-gen', '- insert:\n    - id: disabled-gen\n      name: disabled-gen\n')
+    await writeManifest(profileDir, {
+      name: 'dsh-profile-desktop',
+      private: true,
+      dependencies: {},
+      dsh: {
+        profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'] },
+        desktop: {
+          generationProjection: {
+            version: 1,
+            plugins: {
+              'disabled-gen': { generationId: 'g2', visibleVersion: '2.0.0' },
+            },
+          },
+        },
+      },
+    })
+    const { loader } = stubLoader([])
+    const listed = marketInstalledResultSchema.parse(await makeManager(home, loader).list())
+    assert.equal(listed.projectionSuspended, true)
+    assert.equal(listed.packages.length, 1)
+    assert.equal(listed.packages[0]!.packageName, 'disabled-gen')
+    assert.equal(listed.packages[0]!.projectionFallback, true)
+    assert.equal(listed.packages[0]!.unregistered, false)
+    assert.equal(listed.packages[0]!.bundleEnabled, undefined)
   } finally {
     await rm(home, { recursive: true, force: true })
   }

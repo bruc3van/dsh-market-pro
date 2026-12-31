@@ -862,6 +862,18 @@ test('the row status reports the most specific fact first', () => {
   assert.equal(stateOf(installed({ unregistered: true })), 'unregistered')
   assert.equal(stateOf(installed()), 'running')
   assert.equal(stateOf(installed({ enabled: false })), 'disabled')
+  assert.equal(stateOf(installed({ projectionFallback: true, bundleEnabled: true, enabled: true })), 'running')
+  assert.equal(stateOf(installed({ projectionFallback: true, bundleEnabled: false, enabled: false })), 'disabled')
+  for (const key of [
+    'installed.projectionBanner',
+    'installed.projectionSuspendedBanner',
+    'installed.projectionFallback',
+    'installed.projectionFallbackNotice',
+    'installed.selfUninstallUnavailableNotice',
+  ] as const) {
+    assert.ok(zh[key].trim().length > 0, `zh locale missing ${key}`)
+    assert.ok(en[key].trim().length > 0, `en locale missing ${key}`)
+  }
 })
 
 test('a bundle whose patch declares no entries is installed, not stopped', () => {

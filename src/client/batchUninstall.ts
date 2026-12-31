@@ -5,7 +5,7 @@
  * self-last ordering model of {@link ./pluginUpdates.ts | pluginUpdates.ts}.
  * @module dsh-market-pro/client/batchUninstall
  */
-import type { MarketInstalledResult } from '../contract.ts'
+import type { MarketInstalledPackage, MarketInstalledResult } from '../contract.ts'
 
 export interface BatchUninstallTarget {
   readonly packageName: string
@@ -63,6 +63,25 @@ export function orderBatchUninstallTargets<T extends { readonly packageName: str
     }
   }
   return [...others, ...selfItems]
+}
+
+/** Build ordered batch-uninstall candidates, excluding read-only fallback and uninstall-unavailable rows. */
+export function selectBatchUninstallTargets(
+  packages: readonly MarketInstalledPackage[],
+  selfName = '',
+): BatchUninstallTarget[] {
+  return orderBatchUninstallTargets(
+    packages
+      .filter(pkg => pkg.projectionFallback !== true && pkg.uninstallUnavailable !== true)
+      .map(pkg => ({
+        packageName: pkg.packageName,
+        version: pkg.version,
+        self: pkg.self,
+        inBox: pkg.inBox,
+        unregistered: pkg.unregistered,
+      })),
+    selfName,
+  )
 }
 
 /** Whether a settled batch-uninstall item removed the package from the profile. */
