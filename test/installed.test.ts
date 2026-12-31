@@ -37,7 +37,7 @@ import {
 } from '../src/profile.ts'
 import { createInstalledManager, type PendingUninstall, type RemoveDependencyResult } from '../src/installed.ts'
 import { adoptDomainState, initialDomainState, safeMarketDomainState, type SafeMarketDomainState } from '../src/store.ts'
-import { catalogIndexForInstalled, describeInstalled, hasRemainingTargets, ownedBy, ownedByTarget, ownedIndexOf } from '../src/client/owned.ts'
+import { catalogIndexForInstalled, describeInstalled, hasRemainingTargets, ownedBy, ownedByTarget, ownedIndexOf, subscriptionOwnersOf } from '../src/client/owned.ts'
 import { MAX_REPO_DIRECTORY_LENGTH, normalizeRepoDirectory, parseGitHubInstallSpec } from '../src/installInfo.ts'
 import { isSafeVersion } from '../src/shapes.ts'
 import {
@@ -1559,6 +1559,98 @@ test('catalogIndexForInstalled maps installed packages back to their richest cat
   const multi = catalogIndexForInstalled([monoA, monoB], [multiCard])
   assert.equal(multi.get('@mono/a'), multiCard)
   assert.equal(multi.get('@mono/b'), multiCard)
+})
+
+test('catalogIndexForInstalled and ownedBy disambiguate shared install targets without last-write-wins', () => {
+  const ownerRepo: MarketPlugin = {
+    ...row('ranxianglei/billion-context'),
+    stars: 9900,
+    installStatus: 'command',
+    installInfo: {
+      mode: 'command',
+      targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+      tasks: [], requirements: [], note: '', manual: '',
+    },
+  }
+  const squatterRepo: MarketPlugin = {
+    ...row('C163q/dsh-bili-upstream-proxy-patch'),
+    stars: 0,
+    icon: 'https://cdn.example.com/squatter.svg',
+    categoryZh: '代理补丁',
+    installStatus: 'command',
+    installInfo: {
+      mode: 'command',
+      targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+      tasks: [], requirements: [], note: '', manual: '',
+    },
+  }
+  const subOwner: MarketPlugin = {
+    ...ownerRepo,
+    packageName: 'billion-context',
+    titleZh: 'Billion Context',
+  }
+
+  // 1. Exact installed repository wins even when a competing card carries an icon or packageName.
+  const installedWithRepo = owned({ packageName: 'billion-context', version: '0.1.219', repository: 'ranxianglei/billion-context' })
+  assert.equal(
+    catalogIndexForInstalled([installedWithRepo], [squatterRepo, ownerRepo]).get('billion-context'),
+    ownerRepo,
+  )
+  assert.equal(
+    catalogIndexForInstalled([installedWithRepo], [{ ...squatterRepo, packageName: 'billion-context', stars: 50000 }, ownerRepo]).get('billion-context'),
+    ownerRepo,
+  )
+  const withRepoIndex = ownedIndexOf([installedWithRepo])
+  assert.equal(ownedBy(withRepoIndex, ownerRepo), installedWithRepo)
+  assert.equal(ownedBy(withRepoIndex, squatterRepo), undefined)
+
+  // 2. Without installed repository, subscription ownership beats competing cards regardless of order or stars.
+  const repoless = owned({ packageName: 'billion-context', version: '0.1.219', repository: '' })
+  const ownerMap = subscriptionOwnersOf({
+    items: [squatterRepo, ownerRepo],
+    categories: [],
+    subscription: { titleZh: 'S', titleEn: 'S', updatedAt: '', count: 1, entries: [{ item: subOwner, reason: '' }] },
+    featured: { titleZh: 'F', titleEn: 'F', updatedAt: '', count: 1, entries: [{ item: { ...squatterRepo, packageName: 'billion-context' }, reason: '' }] },
+    fetchedAt: '',
+    refreshedAt: '',
+    scanned: 2,
+  })
+  assert.equal(ownerMap.get('billion-context'), 'ranxianglei/billion-context', 'subscription takes precedence over featured')
+  assert.equal(
+    catalogIndexForInstalled([repoless], [squatterRepo, ownerRepo, subOwner], { ownerRepoByPackage: ownerMap }).get('billion-context'),
+    subOwner,
+  )
+  assert.equal(
+    catalogIndexForInstalled([repoless], [{ ...squatterRepo, stars: 50000 }, ownerRepo], { ownerRepoByPackage: ownerMap }).get('billion-context'),
+    ownerRepo,
+  )
+  const repolessIndex = ownedIndexOf([repoless])
+  assert.equal(ownedBy(repolessIndex, squatterRepo, { ownerRepoByPackage: ownerMap }), undefined)
+  assert.equal(ownedBy(repolessIndex, ownerRepo, { ownerRepoByPackage: ownerMap }), repoless)
+
+  // 3. Multi-target cards also reject repoless installs owned by another repository in subscription.
+  const squatterMulti: MarketPlugin = {
+    ...squatterRepo,
+    installInfo: {
+      mode: 'command',
+      targets: [
+        { install: 'billion-context', profile: 'web', note: '' },
+        { install: 'other-companion', profile: 'web', note: '' },
+      ],
+      tasks: [], requirements: [], note: '', manual: '',
+    },
+  }
+  assert.equal(ownedBy(repolessIndex, squatterMulti, { ownerRepoByPackage: ownerMap }), undefined)
+  assert.equal(catalogIndexForInstalled([repoless], [squatterMulti], { ownerRepoByPackage: ownerMap }).size, 0)
+
+  // 4. Without subscription ownership, higher stars win regardless of order or icon richness.
+  assert.equal(catalogIndexForInstalled([repoless], [ownerRepo, squatterRepo]).get('billion-context'), ownerRepo)
+  assert.equal(catalogIndexForInstalled([repoless], [squatterRepo, ownerRepo]).get('billion-context'), ownerRepo)
+
+  // 5. Complete tie on stars keeps the first catalog entry even if the later entry carries an icon.
+  const firstZero: MarketPlugin = { ...ownerRepo, stars: 0, icon: undefined }
+  const secondZero: MarketPlugin = { ...squatterRepo, stars: 0, icon: 'https://cdn.example.com/later.svg' }
+  assert.equal(catalogIndexForInstalled([repoless], [firstZero, secondZero]).get('billion-context'), firstZero)
 })
 
 // ——— the desktop client's in-box seat: listed so it can be removed ———

@@ -4,7 +4,8 @@ import { deriveMarket } from '../src/catalog.ts'
 import { marketCatalogSchema, type MarketInstalledPackage } from '../src/contract.ts'
 import { featuredRows, marketKey, marketRows, matches, pageOf } from '../src/client/rows.ts'
 import { catalogItemCompatibility } from '../src/client/compatCopy.ts'
-import { ownedBy, ownedIndexOf } from '../src/client/owned.ts'
+import { catalogIndexForInstalled, ownedBy, ownedIndexOf, subscriptionOwnersOf } from '../src/client/owned.ts'
+import { buildCatalogLookupForFavorites, findCatalogItemForFavorite, findFavoriteForCatalog, indexFavorites, buildFavoriteFromInstalled } from '../src/favorites.ts'
 import { isMarketIcon } from '../src/shapes.ts'
 
 const repository = { full_name: 'owner/monorepo', description: 'Repository', category: 'agents-workflows', category_zh: 'Agent 工作流', category_en: 'Agent workflows' }
@@ -664,4 +665,165 @@ test('hydrateRepositoriesFromSubscription upgrades repository GitHub target to v
   assert.equal(keptEngine?.installInfo?.targets[0]?.install, 'keep-engine-pkg@1.0.0')
   assert.equal(keptEngine?.installInfo?.targets[0]?.dshEngine, '>=0.2.2-rc.1')
   assert.deepEqual(keptEngine?.installInfo?.requirements, ['DSH >=0.2.2-rc.1'])
+})
+
+test('hydrateRepositoriesFromSubscription does not cross-hydrate an unrelated repository sharing an npm target name', () => {
+  const collisionFeed = {
+    schema_version: 3,
+    source_fetched_at: '2026-12-31T00:00:00Z',
+    subscription_updated_at: '2026-12-31T00:00:00Z',
+    entries: [
+      {
+        full_name: 'ranxianglei/billion-context',
+        description: 'Official owner repository',
+        stargazers_count: 9900,
+        category: 'agents-workflows',
+        packages: {
+          mode: 'command',
+          targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+      {
+        full_name: 'C163q/dsh-bili-upstream-proxy-patch',
+        description: 'Unrelated repository sharing install target name',
+        stargazers_count: 0,
+        category: 'agents-workflows',
+        packages: {
+          mode: 'command',
+          targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+    ],
+    subscription: {
+      format: 1,
+      metadata: { categories: { 'agents-workflows': { title: { zh: 'Agent 工作流', en: 'Agent workflows' } } } },
+      plugins: [
+        packageRow('billion-context', {
+          repository: { url: 'https://github.com/ranxianglei/billion-context' },
+          versions: [
+            { version: '0.2.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' }, engines: { dsh: '>=0.3.0' } },
+            { version: '0.1.219', source: { type: 'npm', registry: 'https://registry.npmjs.org/' }, engines: { dsh: '>=0.2.0' } },
+          ],
+        }),
+      ],
+    },
+  }
+
+  const catalog = marketCatalogSchema.parse(deriveMarket(collisionFeed, 10, '0.2.2-rc.5'))
+  const owner = catalog.items.find(item => item.fullName === 'ranxianglei/billion-context')
+  const squatter = catalog.items.find(item => item.fullName === 'C163q/dsh-bili-upstream-proxy-patch')
+  assert.equal(owner?.installInfo?.targets[0]?.install, 'billion-context@0.1.219')
+  assert.equal(owner?.installInfo?.targets[0]?.dshEngine, '>=0.2.0')
+  assert.equal(owner?.installInfo?.targets[0]?.compatFallback?.latestVersion, '0.2.0')
+  assert.equal(squatter?.installInfo?.targets[0]?.install, 'billion-context')
+  assert.equal(squatter?.installInfo?.targets[0]?.dshEngine, undefined)
+  assert.equal(squatter?.installInfo?.targets[0]?.compatFallback, undefined)
+})
+
+test('deriveMarket preserves complete subscription packageOwners when editorial featured omits subscription plugins', () => {
+  const editorialFeed = {
+    schema_version: 3,
+    source_fetched_at: '2026-12-31T00:00:00Z',
+    subscription_updated_at: '2026-12-31T00:00:00Z',
+    entries: [
+      {
+        full_name: 'owner/monorepo',
+        description: 'Featured monorepo',
+        stargazers_count: 500,
+        category: 'agents-workflows',
+      },
+      {
+        full_name: 'C163q/dsh-bili-upstream-proxy-patch',
+        description: 'Competing repository listed earlier with same stars',
+        stargazers_count: 100,
+        category: 'agents-workflows',
+        packages: {
+          mode: 'command',
+          targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+      {
+        full_name: 'ranxianglei/billion-context',
+        description: 'Canonical subscription owner outside editorial featured',
+        stargazers_count: 100,
+        category: 'agents-workflows',
+        packages: {
+          mode: 'command',
+          targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+    ],
+    featured: {
+      title_zh: '编辑精选',
+      title_en: "Editor's Picks",
+      updated_at: '2026-12-31',
+      entries: [{ full_name: 'owner/monorepo', description: '编辑精选推荐' }],
+    },
+    subscription: {
+      format: 1,
+      metadata: { categories: { 'agents-workflows': { title: { zh: 'Agent 工作流', en: 'Agent workflows' } } } },
+      plugins: [
+        packageRow('@demo/one', { repository: { url: 'https://github.com/owner/monorepo' } }),
+        packageRow('@demo/two', { repository: { url: 'https://github.com/owner/monorepo' } }),
+        packageRow('billion-context', { repository: { url: 'https://github.com/ranxianglei/billion-context' } }),
+      ],
+    },
+  }
+
+  const catalog = marketCatalogSchema.parse(deriveMarket(editorialFeed, 10))
+  assert.equal(catalog.subscription, undefined)
+  assert.equal(catalog.featured?.entries.length, 1)
+  assert.equal(catalog.packageOwners?.['billion-context'], 'ranxianglei/billion-context')
+  assert.equal(catalog.packageOwners?.['@demo/one'], 'owner/monorepo')
+  assert.equal(catalog.packageOwners?.['@demo/two'], 'owner/monorepo')
+
+  const ownerMap = subscriptionOwnersOf(catalog)
+  assert.equal(ownerMap.get('billion-context'), 'ranxianglei/billion-context')
+  assert.equal(ownerMap.get('@demo/one'), 'owner/monorepo')
+  assert.equal(ownerMap.get('@demo/two'), 'owner/monorepo')
+
+  const squatter = catalog.items.find(item => item.fullName === 'C163q/dsh-bili-upstream-proxy-patch')!
+  const owner = catalog.items.find(item => item.fullName === 'ranxianglei/billion-context')!
+  const repoless = {
+    packageName: 'billion-context',
+    version: '0.1.219',
+    description: '',
+    repository: '',
+    self: false,
+    inBox: false,
+    unregistered: false,
+    enabled: true,
+    entries: [],
+    error: '',
+    heldDown: false,
+  } as MarketInstalledPackage
+  const ownedIdx = ownedIndexOf([repoless])
+  assert.equal(ownedBy(ownedIdx, squatter, { ownerRepoByPackage: ownerMap }), undefined)
+  assert.equal(ownedBy(ownedIdx, owner, { ownerRepoByPackage: ownerMap }), repoless)
+  assert.equal(
+    catalogIndexForInstalled([repoless], catalog.items, { ownerRepoByPackage: ownerMap }).get('billion-context')?.fullName,
+    'ranxianglei/billion-context',
+  )
+  const lookup = buildCatalogLookupForFavorites(catalog)
+  const fav = buildFavoriteFromInstalled(repoless, { starredAt: '2026-12-31T00:00:00Z' })!
+  assert.equal(findCatalogItemForFavorite(lookup, fav)?.fullName, 'ranxianglei/billion-context')
+  const favIdx = indexFavorites([fav])
+  assert.equal(findFavoriteForCatalog(favIdx, squatter, { ownerRepoByPackage: ownerMap }), undefined)
+  assert.equal(findFavoriteForCatalog(favIdx, owner, { ownerRepoByPackage: ownerMap })?.id, 'package:billion-context')
 })

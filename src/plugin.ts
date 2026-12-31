@@ -61,15 +61,16 @@ import {
 import { FEATURED_MCP_SERVERS } from './mcpFeatured.ts'
 import { FEATURED_SKILLS, FEATURED_SKILL_OWNER_AVATAR_IDS } from './skillsFeatured.ts'
 import { mergeFavorites, removeFavoriteById } from './favorites.ts'
-import { classifyInstallSourceKind, packageNameFromInstallSpec, parseGitHubRepoSlug } from './installInfo.ts'
+import { classifyInstallSourceKind } from './installInfo.ts'
 import { createPreferredRegistryResolver, createVerifiedNpmFallbackResolver, type HostRegistriesProvider } from './installFallback.ts'
 import { isValidSemver } from './compatibility.ts'
+import { resolvePublicPluginTargetFromCatalog } from './ownedMatch.ts'
 import { detectDshVersion } from './hostRuntime.ts'
 import { classifyInstallError, createTelemetryReporter, extractInstallErrorDetail, isTelemetryEnvSuppressed, isTelemetryModeProductDisabled } from './telemetry.ts'
 import { ECOSYSTEM_FALLBACK } from './ecosystemFallback.ts'
 import { TYPERT_MANIFEST } from './typert.ts'
 import { listRecentNpmVersionsOnHost, type HostPluginManagerVersionsFace } from './npmVersions.ts'
-import { DSH_VERSION_MAX_LENGTH, type InstallFeaturedSkillResult, type MarketPlugin, type SafeMarketSettingsUpdate } from './contract.ts'
+import { DSH_VERSION_MAX_LENGTH, type InstallFeaturedSkillResult, type SafeMarketSettingsUpdate } from './contract.ts'
 import { PACKAGE_NAME } from './shapes.ts'
 import type { Config } from './index.ts'
 
@@ -214,30 +215,7 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
   const resolvePublicPluginTarget = (candidate: string): string | null => {
     if (!isOfficialCatalogBase(resolved.catalogBase)) return null
     if (seat.data.catalogBase !== '' && !isOfficialCatalogBase(seat.data.catalogBase)) return null
-    const cached = seat.data.catalog
-    if (cached === null) return null
-    const needle = candidate.toLowerCase()
-    const matchItem = (item: MarketPlugin): string | null => {
-      if (item.fullName.toLowerCase() === needle) return item.fullName
-      if (item.packageName?.toLowerCase() === needle) return item.fullName || item.packageName
-      for (const target of item.installInfo?.targets ?? []) {
-        const pkg = packageNameFromInstallSpec(target.install).toLowerCase()
-        const repo = parseGitHubRepoSlug(target.install, { allowCodeload: true }).toLowerCase()
-        if ((pkg !== '' && pkg === needle) || (repo !== '' && repo === needle)) {
-          return item.fullName || candidate
-        }
-      }
-      return null
-    }
-    for (const entry of cached.featured?.entries ?? []) {
-      const matched = matchItem(entry.item)
-      if (matched !== null) return matched
-    }
-    for (const item of cached.items) {
-      const matched = matchItem(item)
-      if (matched !== null) return matched
-    }
-    return null
+    return resolvePublicPluginTargetFromCatalog(seat.data.catalog, candidate)
   }
   const resolvePublicEcosystemTarget = (candidate: string): string | null => {
     if (!isOfficialCatalogBase(resolved.catalogBase)) return null

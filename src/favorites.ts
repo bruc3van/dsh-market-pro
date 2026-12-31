@@ -12,7 +12,15 @@ import {
   packageNameFromInstallSpec,
   parseGitHubInstallSpec,
 } from './installInfo.ts'
-import { allCatalogPlugins, ownedBy, ownedByTarget, shortName, uniqueCommandTargets } from './ownedMatch.ts'
+import {
+  allCatalogPlugins,
+  isBetterCatalogCandidate,
+  ownedBy,
+  ownedByTarget,
+  shortName,
+  subscriptionOwnersOf,
+  uniqueCommandTargets,
+} from './ownedMatch.ts'
 import { isMarketIcon, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN } from './shapes.ts'
 
 export interface OfficialFavoriteInput {
@@ -136,6 +144,7 @@ export function buildFavoriteFromCatalog(
   item: MarketPlugin,
   options: {
     readonly owned?: MarketInstalledPackage
+    readonly ownerRepoByPackage?: ReadonlyMap<string, string>
     readonly starredAt: string
   },
 ): MarketFavoritePlugin | null {
@@ -144,9 +153,21 @@ export function buildFavoriteFromCatalog(
   const singleTarget = targets.length === 1 ? targets[0]! : undefined
   const singleNpm = singleTarget !== undefined ? packageNameFromInstallSpec(singleTarget.install) : ''
   const singleGh = singleTarget !== undefined ? parseGitHubInstallSpec(singleTarget.install) : null
-  const ownedForIdentity = isMultiTargetSuite ? undefined : options.owned
+  const itemRepo = item.fullName.toLowerCase()
+  const singleNpmOwner = singleNpm !== '' ? options.ownerRepoByPackage?.get(singleNpm.toLowerCase()) : undefined
+  const singleNpmOwnedByOtherRepo = itemRepo !== '' && singleNpmOwner !== undefined && singleNpmOwner !== '' && singleNpmOwner !== itemRepo
+  const ownedOwner = options.owned !== undefined ? options.ownerRepoByPackage?.get(options.owned.packageName.toLowerCase()) : undefined
+  const ownedRepoMismatch = itemRepo !== '' && options.owned !== undefined && (
+    (options.owned.repository !== '' && options.owned.repository.toLowerCase() !== itemRepo)
+    || (options.owned.repository === '' && ownedOwner !== undefined && ownedOwner !== '' && ownedOwner !== itemRepo)
+  )
+  const ownedForIdentity = isMultiTargetSuite || ownedRepoMismatch || singleNpmOwnedByOtherRepo ? undefined : options.owned
 
-  const packageName = safePackageName(item.packageName || (singleNpm !== '' ? singleNpm : undefined) || ownedForIdentity?.packageName)
+  const packageName = safePackageName(
+    item.packageName
+    || (singleNpm !== '' && !singleNpmOwnedByOtherRepo ? singleNpm : undefined)
+    || ownedForIdentity?.packageName,
+  )
   const repository = safeRepository(item.fullName || singleGh?.repository || ownedForIdentity?.repository)
   const repositoryDirectory = safeDirectory(singleGh?.directory || ownedForIdentity?.repositoryDirectory)
   const id = canonicalFavoriteId({ packageName, repository, repositoryDirectory })
@@ -310,7 +331,11 @@ export function findFavoriteForInstalled(
   item: Pick<MarketInstalledPackage, 'packageName' | 'repository' | 'repositoryDirectory'>,
 ): MarketFavoritePlugin | undefined {
   const byPkg = findFavoriteForPackageName(index, item.packageName)
-  if (byPkg !== undefined) return byPkg
+  if (byPkg !== undefined) {
+    const itemRepo = item.repository.toLowerCase()
+    const favRepo = byPkg.repository?.toLowerCase() ?? ''
+    if (itemRepo === '' || favRepo === '' || itemRepo === favRepo) return byPkg
+  }
   if (item.repository === '') return undefined
   const repoKey = item.repository.toLowerCase()
   const dir = item.repositoryDirectory ? normalizeRepoDirectory(item.repositoryDirectory).toLowerCase() : ''
@@ -332,6 +357,7 @@ export function findFavoriteForInstalled(
 export function findFavoriteForCatalog(
   index: FavoriteLookupIndex,
   item: MarketPlugin,
+  options: { readonly ownerRepoByPackage?: ReadonlyMap<string, string> } = {},
 ): MarketFavoritePlugin | undefined {
   if (item.packageName) {
     const byPkg = findFavoriteForPackageName(index, item.packageName)
@@ -349,7 +375,14 @@ export function findFavoriteForCatalog(
     const npmPkg = packageNameFromInstallSpec(spec)
     if (npmPkg !== '') {
       const byPkg = findFavoriteForPackageName(index, npmPkg)
-      if (byPkg !== undefined) return byPkg
+      if (byPkg !== undefined) {
+        const itemRepo = item.fullName.toLowerCase()
+        const favRepo = byPkg.repository?.toLowerCase() ?? ''
+        const ownerRepo = options.ownerRepoByPackage?.get(npmPkg.toLowerCase()) ?? ''
+        const repoMismatch = itemRepo !== '' && favRepo !== '' && favRepo !== itemRepo
+        const ownerMismatch = itemRepo !== '' && favRepo === '' && ownerRepo !== '' && ownerRepo !== itemRepo
+        if (!repoMismatch && !ownerMismatch) return byPkg
+      }
     }
     const gh = parseGitHubInstallSpec(spec)
     if (gh !== null) {
@@ -378,7 +411,12 @@ export function findFavoriteForCatalog(
       const npmPkg = packageNameFromInstallSpec(target.install)
       if (npmPkg !== '') {
         const matched = findFavoriteForPackageName(index, npmPkg)
-        if (matched !== undefined && (!matched.repository || matched.repository.toLowerCase() === repoKey)) return matched
+        if (matched !== undefined) {
+          const favRepo = matched.repository?.toLowerCase() ?? ''
+          const ownerRepo = options.ownerRepoByPackage?.get(npmPkg.toLowerCase()) ?? ''
+          const ownerMismatch = favRepo === '' && ownerRepo !== '' && ownerRepo !== repoKey
+          if ((favRepo === '' || favRepo === repoKey) && !ownerMismatch) return matched
+        }
       }
       const gh = parseGitHubInstallSpec(target.install)
       if (gh !== null && gh.repository.toLowerCase() === repoKey && gh.directory !== '') {
@@ -503,10 +541,6 @@ export interface CatalogLookupIndex {
   readonly byRepo: ReadonlyMap<string, MarketPlugin>
 }
 
-function catalogScore(item: MarketPlugin): number {
-  return (item.packageName ? 4 : 0) + (item.icon ? 2 : 0) + (item.installInfo?.mode === 'command' ? 1 : 0)
-}
-
 const EMPTY_CATALOG_LOOKUP: CatalogLookupIndex = {
   byPackage: new Map(),
   byRepoPath: new Map(),
@@ -521,28 +555,42 @@ export function buildCatalogLookupForFavorites(catalog: MarketCatalog | null): C
   const byPackage = new Map<string, MarketPlugin>()
   const byRepoPath = new Map<string, MarketPlugin>()
   const byRepo = new Map<string, MarketPlugin>()
-  const put = (map: Map<string, MarketPlugin>, key: string, item: MarketPlugin): void => {
+  const ownerRepoByPackage = subscriptionOwnersOf(catalog)
+  const put = (
+    map: Map<string, MarketPlugin>,
+    key: string,
+    item: MarketPlugin,
+    ctx: { readonly preferredRepo?: string; readonly ownerRepo?: string },
+  ): void => {
     const prev = map.get(key)
-    if (prev === undefined || catalogScore(item) > catalogScore(prev)) {
+    if (prev === undefined || isBetterCatalogCandidate(item, prev, { ...ctx, preferCommand: true })) {
       map.set(key, item)
     }
   }
   for (const item of allCatalogPlugins(catalog)) {
-    if (item.packageName) put(byPackage, item.packageName.toLowerCase(), item)
+    if (item.packageName) {
+      const pkgKey = item.packageName.toLowerCase()
+      put(byPackage, pkgKey, item, { ownerRepo: ownerRepoByPackage.get(pkgKey) })
+    }
     const targets = uniqueCommandTargets(item)
     let isSubdirectoryCard = false
     if (targets.length === 1) {
       const spec = targets[0]!.install
       const pkg = packageNameFromInstallSpec(spec)
-      if (pkg !== '') put(byPackage, pkg.toLowerCase(), item)
+      if (pkg !== '') {
+        const pkgKey = pkg.toLowerCase()
+        put(byPackage, pkgKey, item, { ownerRepo: ownerRepoByPackage.get(pkgKey) })
+      }
       const gh = parseGitHubInstallSpec(spec)
       if (gh !== null && gh.directory !== '') {
         isSubdirectoryCard = true
-        put(byRepoPath, `${gh.repository.toLowerCase()}#${gh.directory.toLowerCase()}`, item)
+        put(byRepoPath, `${gh.repository.toLowerCase()}#${gh.directory.toLowerCase()}`, item, { preferredRepo: gh.repository })
       }
     }
     if (item.fullName !== '' && !isSubdirectoryCard) {
-      put(byRepo, item.fullName.toLowerCase(), item)
+      const repoKey = item.fullName.toLowerCase()
+      const pkgOwner = item.packageName ? ownerRepoByPackage.get(item.packageName.toLowerCase()) : undefined
+      put(byRepo, repoKey, item, { preferredRepo: repoKey, ownerRepo: pkgOwner })
     }
   }
   const built: CatalogLookupIndex = { byPackage, byRepoPath, byRepo }
@@ -554,24 +602,33 @@ export function findCatalogItemForFavorite(
   lookup: CatalogLookupIndex,
   favorite: MarketFavoritePlugin,
 ): MarketPlugin | undefined {
-  if (favorite.packageName) {
-    const byPkg = lookup.byPackage.get(favorite.packageName.toLowerCase())
-    if (byPkg !== undefined) return byPkg
-  }
-  if (favorite.repository) {
-    const repoKey = favorite.repository.toLowerCase()
-    if (favorite.repositoryDirectory) {
-      const byPath = lookup.byRepoPath.get(`${repoKey}#${favorite.repositoryDirectory.toLowerCase()}`)
-      if (byPath !== undefined) return byPath
-      return undefined
+  const pkgKey = favorite.packageName?.toLowerCase() ?? ''
+  const repoKey = favorite.repository?.toLowerCase() ?? ''
+  const dirKey = favorite.repositoryDirectory?.toLowerCase() ?? ''
+  if (repoKey !== '' && dirKey !== '') {
+    const byPath = lookup.byRepoPath.get(`${repoKey}#${dirKey}`)
+    if (byPath !== undefined) return byPath
+    if (pkgKey !== '') {
+      const byPkg = lookup.byPackage.get(pkgKey)
+      if (byPkg !== undefined && byPkg.fullName.toLowerCase() === repoKey) return byPkg
     }
-    const byRepo = lookup.byRepo.get(repoKey)
-    if (byRepo !== undefined) {
-      // Only fall back to repo match when it does not point to a different explicit packageName.
-      if (!favorite.packageName || !byRepo.packageName || byRepo.packageName.toLowerCase() === favorite.packageName.toLowerCase()) {
+    return undefined
+  }
+  if (pkgKey !== '') {
+    const byPkg = lookup.byPackage.get(pkgKey)
+    if (byPkg !== undefined && (repoKey === '' || byPkg.fullName === '' || byPkg.fullName.toLowerCase() === repoKey)) {
+      return byPkg
+    }
+    if (repoKey !== '') {
+      const byRepo = lookup.byRepo.get(repoKey)
+      if (byRepo !== undefined && (!byRepo.packageName || byRepo.packageName.toLowerCase() === pkgKey)) {
         return byRepo
       }
     }
+    return undefined
+  }
+  if (repoKey !== '') {
+    return lookup.byRepo.get(repoKey)
   }
   return undefined
 }
@@ -580,18 +637,29 @@ export function findInstalledForFavorite(
   ownedIndex: ReadonlyMap<string, MarketInstalledPackage>,
   favorite: MarketFavoritePlugin,
   catalogItem: MarketPlugin | undefined,
+  options: { readonly ownerRepoByPackage?: ReadonlyMap<string, string> } = {},
 ): MarketInstalledPackage | undefined {
+  const favRepo = favorite.repository?.toLowerCase() ?? ''
+  const matchesFavRepo = (pkg: MarketInstalledPackage): boolean => {
+    if (favRepo === '') return true
+    if (pkg.repository !== '') return pkg.repository.toLowerCase() === favRepo
+    const ownerRepo = options.ownerRepoByPackage?.get(pkg.packageName.toLowerCase()) ?? ''
+    return ownerRepo === '' || ownerRepo === favRepo
+  }
   if (favorite.packageName) {
     const byPkg = ownedIndex.get(`package:${favorite.packageName.toLowerCase()}`)
-    if (byPkg !== undefined) return byPkg
+    if (byPkg !== undefined && matchesFavRepo(byPkg)) return byPkg
   }
   if (favorite.snapshot.installSpec) {
     const bySpec = ownedByTarget(ownedIndex, favorite.snapshot.installSpec)
-    if (bySpec !== undefined) return bySpec
+    if (bySpec !== undefined && matchesFavRepo(bySpec)) return bySpec
   }
   if (catalogItem !== undefined) {
-    const byCatalog = ownedBy(ownedIndex, catalogItem, { allowNameFallback: false })
-    if (byCatalog !== undefined) return byCatalog
+    const byCatalog = ownedBy(ownedIndex, catalogItem, {
+      allowNameFallback: false,
+      ownerRepoByPackage: options.ownerRepoByPackage,
+    })
+    if (byCatalog !== undefined && matchesFavRepo(byCatalog)) return byCatalog
   }
   if (favorite.repository) {
     const repoKey = favorite.repository.toLowerCase()

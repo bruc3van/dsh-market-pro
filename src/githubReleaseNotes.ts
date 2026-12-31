@@ -1,6 +1,6 @@
 import type { MarketCatalog, MarketInstalledResult, PluginReleaseNotesReader, PluginReleaseNotesResult } from './contract.ts'
 import { parseGitHubInstallSpec, parseGitHubRepoSlug } from './installInfo.ts'
-import { allCatalogPlugins, catalogIndexForInstalled, shortName } from './ownedMatch.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, shortName, subscriptionOwnersOf } from './ownedMatch.ts'
 import { isSafeVersion, PACKAGE_NAME, PACKAGE_NAME_PATTERN, REPOSITORY_SLUG_PATTERN } from './shapes.ts'
 
 const SELF_REPOSITORY = 'bruc3van/dsh-market-pro'
@@ -178,7 +178,7 @@ function resolveReleaseTarget(
     return published ? { packageName, repository: declared, directory } : undefined
   }
 
-  const matched = catalogIndexForInstalled(packages, items).get(packageName)
+  const matched = catalogIndexForInstalled(packages, items, { ownerRepoByPackage: subscriptionOwnersOf(catalog) }).get(packageName)
   const repository = matched === undefined ? '' : parseGitHubRepoSlug(matched.url).toLowerCase()
   if (matched === undefined || repository === '' || repository !== matched.fullName.toLowerCase()) return undefined
   const paths = new Set(matched.installInfo?.targets.flatMap(target => {

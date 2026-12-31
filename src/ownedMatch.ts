@@ -9,6 +9,7 @@ import {
   normalizeRepoDirectory,
   packageNameFromInstallSpec,
   parseGitHubInstallSpec,
+  parseGitHubRepoSlug,
   type InstallInfo,
 } from './installInfo.ts'
 
@@ -19,6 +20,99 @@ export function allCatalogPlugins(catalog: MarketCatalog | null): readonly Marke
     ...(catalog.featured?.entries.map(entry => entry.item) ?? []),
     ...(catalog.subscription?.entries.map(entry => entry.item) ?? []),
   ]
+}
+
+export interface CatalogCandidateContext {
+  readonly preferredRepo?: string
+  readonly ownerRepo?: string
+  readonly preferCommand?: boolean
+}
+
+const subscriptionOwnersCache = new WeakMap<MarketCatalog, ReadonlyMap<string, string>>()
+
+function recordSubscriptionOwners(
+  target: Map<string, string>,
+  items: readonly MarketPlugin[],
+): void {
+  for (const item of items) {
+    if (!item.packageName || item.fullName === '') continue
+    const pkgKey = item.packageName.toLowerCase()
+    if (!target.has(pkgKey)) target.set(pkgKey, item.fullName.toLowerCase())
+  }
+}
+
+/**
+ * Canonical `packageName -> fullName` ownership map (lowercased) derived from
+ * `catalog.packageOwners` (full subscription ownership), falling back to
+ * `subscription`, `featured`, and `items`.
+ */
+export function subscriptionOwnersOf(catalog: MarketCatalog | null): ReadonlyMap<string, string> {
+  if (catalog === null) return new Map()
+  const cached = subscriptionOwnersCache.get(catalog)
+  if (cached !== undefined) return cached
+  const owners = new Map<string, string>()
+  if (catalog.packageOwners !== undefined) {
+    for (const [pkg, repo] of Object.entries(catalog.packageOwners)) {
+      const pkgKey = pkg.trim().toLowerCase()
+      const repoKey = repo.trim().toLowerCase()
+      if (pkgKey !== '' && repoKey !== '' && !owners.has(pkgKey)) owners.set(pkgKey, repoKey)
+    }
+  }
+  recordSubscriptionOwners(owners, catalog.subscription?.entries.map(entry => entry.item) ?? [])
+  recordSubscriptionOwners(owners, catalog.featured?.entries.map(entry => entry.item) ?? [])
+  recordSubscriptionOwners(owners, catalog.items)
+  subscriptionOwnersCache.set(catalog, owners)
+  return owners
+}
+
+function subscriptionOwnersFromPlugins(items: readonly MarketPlugin[]): ReadonlyMap<string, string> {
+  const owners = new Map<string, string>()
+  recordSubscriptionOwners(owners, items)
+  return owners
+}
+
+function catalogCandidateRank(
+  item: MarketPlugin,
+  ctx: CatalogCandidateContext,
+): readonly [number, number, number, number] {
+  const itemRepo = item.fullName.toLowerCase()
+  const preferredRepo = ctx.preferredRepo?.toLowerCase() ?? ''
+  const ownerRepo = ctx.ownerRepo?.toLowerCase() ?? ''
+  const repoMatchRank = preferredRepo !== ''
+    ? (itemRepo === preferredRepo ? 2 : itemRepo === '' ? 1 : 0)
+    : 1
+  const ownerMatchRank = ownerRepo !== ''
+    ? (itemRepo === ownerRepo ? 2 : itemRepo === '' ? 1 : 0)
+    : 1
+  const packageIdentityRank = item.packageName ? 1 : 0
+  const stars = Number.isFinite(item.stars) && item.stars > 0 ? Math.floor(item.stars) : 0
+  return [repoMatchRank, ownerMatchRank, packageIdentityRank, stars]
+}
+
+function catalogRichnessScore(item: MarketPlugin, preferCommand: boolean): number {
+  return (item.icon ? 2 : 0)
+    + (preferCommand ? (item.installInfo?.mode === 'command' ? 1 : 0) : (item.categoryZh || item.categoryEn ? 1 : 0))
+}
+
+/**
+ * Return true only when `candidate` strictly outranks `existing`.
+ * Ownership (`preferredRepo` then `ownerRepo`), explicit `packageName`, and
+ * stars dominate; metadata richness only breaks ties within the same repo so
+ * a later competing repository can never overwrite an earlier hit.
+ */
+export function isBetterCatalogCandidate(
+  candidate: MarketPlugin,
+  existing: MarketPlugin,
+  ctx: CatalogCandidateContext = {},
+): boolean {
+  const next = catalogCandidateRank(candidate, ctx)
+  const prev = catalogCandidateRank(existing, ctx)
+  for (let i = 0; i < next.length; i += 1) {
+    if (next[i]! !== prev[i]!) return next[i]! > prev[i]!
+  }
+  if (candidate.fullName.toLowerCase() !== existing.fullName.toLowerCase()) return false
+  const preferCommand = ctx.preferCommand === true
+  return catalogRichnessScore(candidate, preferCommand) > catalogRichnessScore(existing, preferCommand)
 }
 
 /** `@scope/name` → `name`; a bare name stays itself. */
@@ -109,14 +203,28 @@ export function ownedByTarget(
 export function ownedBy(
   index: ReadonlyMap<string, MarketInstalledPackage>,
   item: MarketPlugin,
-  options: { allowNameFallback?: boolean } = {},
+  options: {
+    allowNameFallback?: boolean
+    ownerRepoByPackage?: ReadonlyMap<string, string>
+  } = {},
 ): MarketInstalledPackage | undefined {
   if (item.packageName) return index.get(`package:${item.packageName.toLowerCase()}`)
   const targets = uniqueCommandTargets(item)
   const itemRepo = item.fullName.toLowerCase()
+  const isOwnerMismatch = (spec: string, matched: MarketInstalledPackage): boolean => {
+    if (itemRepo === '') return false
+    if (matched.repository !== '' && matched.repository.toLowerCase() === itemRepo) return false
+    const npmPkg = packageNameFromInstallSpec(spec).toLowerCase()
+    const ownerRepo = npmPkg !== '' ? options.ownerRepoByPackage?.get(npmPkg) : undefined
+    return ownerRepo !== undefined && ownerRepo !== '' && ownerRepo !== itemRepo
+  }
   if (targets.length === 1) {
-    const matched = ownedByTarget(index, targets[0]!.install)
-    if (matched !== undefined) return matched
+    const spec = targets[0]!.install
+    const matched = ownedByTarget(index, spec)
+    if (matched !== undefined) {
+      const repoMismatch = itemRepo !== '' && matched.repository !== '' && matched.repository.toLowerCase() !== itemRepo
+      if (!repoMismatch && !isOwnerMismatch(spec, matched)) return matched
+    }
   } else if (targets.length > 1) {
     let repoless: MarketInstalledPackage | undefined
     for (const target of targets) {
@@ -126,6 +234,7 @@ export function ownedBy(
       // manifest points to another repository); do not let that mark this
       // repository card as installed.
       if (itemRepo !== '' && matched.repository !== '' && matched.repository.toLowerCase() !== itemRepo) continue
+      if (isOwnerMismatch(target.install, matched)) continue
       // A package that declares no repository cannot be told apart from a
       // companion, so it only stands in when none of the card's own packages
       // is installed — otherwise target order would decide which version the
@@ -174,21 +283,27 @@ export function hasRemainingTargets(
 /**
  * Reverse lookup: for each installed package, the catalog card that best
  * describes it (icon, localized title/category/description), using the same
- * {@link ownedBy} rule as the catalog grid. Exact `packageName` matches win
- * over repository-level matches; entries carrying an icon win ties.
+ * {@link ownedBy} rule as the catalog grid. Disambiguates shared targets by
+ * exact `pkg.repository`, then subscription ownership, then explicit
+ * `packageName`, stars, and first appearance (never last-write-wins).
  */
 export function catalogIndexForInstalled(
   packages: readonly MarketInstalledPackage[],
   catalogItems: readonly MarketPlugin[],
+  options: { readonly ownerRepoByPackage?: ReadonlyMap<string, string> } = {},
 ): ReadonlyMap<string, MarketPlugin> {
   const out = new Map<string, MarketPlugin>()
   if (packages.length === 0 || catalogItems.length === 0) return out
   const index = ownedIndexOf(packages)
-  const score = (item: MarketPlugin): number =>
-    (item.packageName ? 4 : 0) + (item.icon ? 2 : 0) + (item.categoryZh || item.categoryEn ? 1 : 0)
+  const ownerRepoByPackage = options.ownerRepoByPackage ?? subscriptionOwnersFromPlugins(catalogItems)
   const record = (pkg: MarketInstalledPackage, item: MarketPlugin): void => {
     const existing = out.get(pkg.packageName)
-    if (existing === undefined || score(item) > score(existing)) {
+    const ctx: CatalogCandidateContext = {
+      preferredRepo: pkg.repository,
+      ownerRepo: ownerRepoByPackage.get(pkg.packageName.toLowerCase()),
+      preferCommand: false,
+    }
+    if (existing === undefined || isBetterCatalogCandidate(item, existing, ctx)) {
       out.set(pkg.packageName, item)
     }
   }
@@ -201,13 +316,63 @@ export function catalogIndexForInstalled(
         const matched = ownedByTarget(index, target.install)
         if (matched === undefined) continue
         if (itemRepo !== '' && matched.repository !== '' && matched.repository.toLowerCase() !== itemRepo) continue
+        const npmPkg = packageNameFromInstallSpec(target.install).toLowerCase()
+        const ownerRepo = npmPkg !== '' ? ownerRepoByPackage.get(npmPkg) : undefined
+        if (itemRepo !== '' && matched.repository === '' && ownerRepo !== undefined && ownerRepo !== '' && ownerRepo !== itemRepo) continue
         record(matched, item)
         anyMatched = true
       }
       if (anyMatched) continue
     }
-    const matched = ownedBy(index, item)
+    const matched = ownedBy(index, item, { ownerRepoByPackage })
     if (matched !== undefined) record(matched, item)
   }
   return out
+}
+
+/**
+ * Resolve a telemetry candidate (`owner/repo` or package name) to a public
+ * catalog target without letting a curated companion target short-circuit an
+ * exact match or higher-ranked canonical owner in `catalog.items`.
+ */
+export function resolvePublicPluginTargetFromCatalog(
+  catalog: MarketCatalog | null,
+  candidate: string,
+): string | null {
+  if (catalog === null) return null
+  const needle = candidate.trim().toLowerCase()
+  if (needle === '') return null
+  const curatedItems = [
+    ...(catalog.subscription?.entries ?? []).map(entry => entry.item),
+    ...(catalog.featured?.entries ?? []).map(entry => entry.item),
+  ]
+  const matchExact = (item: MarketPlugin): string | null => {
+    if (item.fullName.toLowerCase() === needle) return item.fullName
+    if (item.packageName?.toLowerCase() === needle) return item.fullName || item.packageName
+    return null
+  }
+  for (const item of curatedItems) {
+    const matched = matchExact(item)
+    if (matched !== null) return matched
+  }
+  for (const item of catalog.items) {
+    const matched = matchExact(item)
+    if (matched !== null) return matched
+  }
+  const ownerRepoByPackage = subscriptionOwnersOf(catalog)
+  const needlePkg = packageNameFromInstallSpec(needle) || needle
+  const ownerRepo = ownerRepoByPackage.get(needlePkg)
+  let best: MarketPlugin | undefined
+  for (const item of [...curatedItems, ...catalog.items]) {
+    const hit = (item.installInfo?.targets ?? []).some((target) => {
+      const pkg = packageNameFromInstallSpec(target.install).toLowerCase()
+      const repo = parseGitHubRepoSlug(target.install, { allowCodeload: true }).toLowerCase()
+      return (pkg !== '' && pkg === needle) || (repo !== '' && repo === needle)
+    })
+    if (!hit) continue
+    if (best === undefined || isBetterCatalogCandidate(item, best, { ownerRepo, preferCommand: true })) {
+      best = item
+    }
+  }
+  return best === undefined ? null : (best.fullName || candidate.trim())
 }

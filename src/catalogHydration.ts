@@ -57,6 +57,7 @@ export function hydrateRepositoriesFromSubscription(
   const subKeywordsByRepo = new Map<string, string[]>()
   const subDownloadsByRepo = new Map<string, number>()
   const subTargetByPackage = new Map<string, InstallTargetInfo>()
+  const subOwnerByPackage = new Map<string, string>()
   const subTargetByGitLocator = new Map<string, InstallTargetInfo>()
   const subTargetByRepoDir = new Map<string, InstallTargetInfo | null>()
   const subRepoCount = new Map<string, number>()
@@ -66,10 +67,12 @@ export function hydrateRepositoriesFromSubscription(
     const subTarget = entry.item.installInfo?.targets[0]
     let pkgName = ''
     let gitLoc: ReturnType<typeof parseGitHubInstallSpec> = null
+    const key = entry.item.fullName.toLowerCase()
     if (subTarget !== undefined) {
       pkgName = entry.item.packageName?.toLowerCase() ?? packageNameFromInstallSpec(subTarget.install).toLowerCase()
       if (pkgName !== '' && !subTargetByPackage.has(pkgName)) {
         subTargetByPackage.set(pkgName, subTarget)
+        if (key !== '') subOwnerByPackage.set(pkgName, key)
       }
       gitLoc = parseGitHubInstallSpec(subTarget.install)
       if (gitLoc !== null) {
@@ -77,7 +80,6 @@ export function hydrateRepositoriesFromSubscription(
         if (!subTargetByGitLocator.has(gitKey)) subTargetByGitLocator.set(gitKey, subTarget)
       }
     }
-    const key = entry.item.fullName.toLowerCase()
     if (key === '') continue
     const entryDir = (gitLoc?.directory || (pkgName !== '' ? subDirByPackage?.get(pkgName) : '') || '').toLowerCase()
     if (subTarget !== undefined && entryDir !== '') {
@@ -125,7 +127,10 @@ export function hydrateRepositoriesFromSubscription(
         const pkgName = packageNameFromInstallSpec(target.install).toLowerCase()
         const gitLoc = parseGitHubInstallSpec(target.install)
         const sameRepo = gitLoc === null || gitLoc.repository.toLowerCase() === key
-        let matched = pkgName !== '' ? subTargetByPackage.get(pkgName) : undefined
+        const subOwner = pkgName !== '' ? subOwnerByPackage.get(pkgName) : undefined
+        let matched = pkgName !== '' && (subOwner === undefined || subOwner === key)
+          ? subTargetByPackage.get(pkgName)
+          : undefined
         if (matched === undefined && gitLoc !== null) {
           matched = subTargetByGitLocator.get(`${gitLoc.repository.toLowerCase()}::${gitLoc.directory.toLowerCase()}`)
         }
@@ -234,19 +239,32 @@ export function resolveCompleteCatalogLists(options: {
     rows: ReadonlyMap<string, MarketPlugin>,
     copy?: Map<string, string>,
   ) => MarketFeatured | undefined
-}): { readonly featured: MarketFeatured; readonly subscription: undefined; readonly protectedRepos: ReadonlySet<string> } {
+}): {
+  readonly featured: MarketFeatured
+  readonly subscription: undefined
+  readonly packageOwners?: Readonly<Record<string, string>>
+  readonly protectedRepos: ReadonlySet<string>
+} {
   const { rawSubscription, rawEditorial, subscriptionUpdatedAt, items, byName, dshVersion, descriptionLimit, deriveFeatured } = options
   const subscription = deriveSubscription(rawSubscription, subscriptionUpdatedAt, byName, dshVersion)
   hydrateRepositoriesFromSubscription(items, byName, subscription, extractSubscriptionRepoDirectories(rawSubscription))
   const protectedRepos = new Set<string>()
   const subRepoCount = new Map<string, number>()
+  const packageOwnersRecord: Record<string, string> = {}
   for (const entry of subscription.entries) {
+    if (entry.item.packageName && entry.item.fullName !== '') {
+      const pkgKey = entry.item.packageName.toLowerCase()
+      if (!Object.hasOwn(packageOwnersRecord, pkgKey)) {
+        packageOwnersRecord[pkgKey] = entry.item.fullName
+      }
+    }
     const key = entry.item.fullName.toLowerCase()
     if (key !== '') {
       subRepoCount.set(key, (subRepoCount.get(key) ?? 0) + 1)
       if (entry.item.description.trim() !== '') protectedRepos.add(key)
     }
   }
+  const packageOwners = Object.keys(packageOwnersRecord).length > 0 ? packageOwnersRecord : undefined
   let subscriptionChanged = false
   const nextSubscriptionEntries = subscription.entries.map((entry) => {
     const key = entry.item.fullName.toLowerCase()
@@ -300,7 +318,17 @@ export function resolveCompleteCatalogLists(options: {
       rowsForPicks.set(key, hydratedEntry)
     }
     const picks = deriveFeatured(rawEditorial, undefined, rowsForPicks, copy)
-    return { featured: picks ?? hydratedSubscription, subscription: undefined, protectedRepos }
+    return {
+      featured: picks ?? hydratedSubscription,
+      subscription: undefined,
+      ...(packageOwners !== undefined ? { packageOwners } : {}),
+      protectedRepos,
+    }
   }
-  return { featured: hydratedSubscription, subscription: undefined, protectedRepos }
+  return {
+    featured: hydratedSubscription,
+    subscription: undefined,
+    ...(packageOwners !== undefined ? { packageOwners } : {}),
+    protectedRepos,
+  }
 }

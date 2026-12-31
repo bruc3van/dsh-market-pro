@@ -22,7 +22,7 @@ import { clip, INVISIBLE_INJECTION_PATTERN, sanitizeUntrustedText } from './aiSa
 import type { AiOfficialConnectorsReport } from './aiConnectors.ts'
 import { buildAiEnvironment, type AiEnvironmentResult } from './aiEnvironment.ts'
 import { orderInstallTargets, packageNameFromInstallSpec } from './installInfo.ts'
-import { ownedBy, ownedIndexOf } from './ownedMatch.ts'
+import { isBetterCatalogCandidate, ownedBy, ownedIndexOf, subscriptionOwnersOf } from './ownedMatch.ts'
 import { FEATURED_CATEGORY, SUBSCRIPTION_CATEGORY } from './shapes.ts'
 
 export { INVISIBLE_INJECTION_PATTERN, sanitizeUntrustedText, buildAiEnvironment, type AiEnvironmentResult }
@@ -181,8 +181,12 @@ function buildInstalledLookup(packages: readonly MarketInstalledPackage[]): Inst
   return ownedIndexOf(packages)
 }
 
-function matchInstalled(lookup: InstalledLookup, item: MarketPlugin): MarketInstalledPackage | undefined {
-  return ownedBy(lookup, item, { allowNameFallback: false })
+function matchInstalled(
+  lookup: InstalledLookup,
+  item: MarketPlugin,
+  ownerRepoByPackage?: ReadonlyMap<string, string>,
+): MarketInstalledPackage | undefined {
+  return ownedBy(lookup, item, { allowNameFallback: false, ownerRepoByPackage })
 }
 
 function hasExtraDetailsOf(item: MarketPlugin, maxTargets: number): boolean {
@@ -233,9 +237,10 @@ function toSummary(
   lang?: AiLang,
   isDetail = false,
   dshVersion?: string,
+  ownerRepoByPackage?: ReadonlyMap<string, string>,
 ): AiCatalogEntrySummary {
   const status = installStatusOf(item)
-  const owned = matchInstalled(lookup, item)
+  const owned = matchInstalled(lookup, item, ownerRepoByPackage)
   const targets = status === 'command' && item.installInfo !== undefined
     ? orderInstallTargets(item.installInfo.targets).slice(0, maxTargets).map(target => {
       const note = clip(target.note, 100)
@@ -794,6 +799,7 @@ export function searchAiCatalog(
   }
   const sort: AiSearchSort = options.sort ?? (queryPlans.length > 0 ? 'relevance' : 'active')
   const lookup = buildInstalledLookup(installedPackages)
+  const ownerRepoByPackage = subscriptionOwnersOf(catalog)
 
   const pools = getPreparedCatalogPools(catalog)
   const pool = scope === 'featured' ? pools.featured : pools.all
@@ -802,7 +808,7 @@ export function searchAiCatalog(
     const { item } = row
     if (!includeArchived && (item.archived || item.disabled)) return false
     if (installableOnly && installStatusOf(item) !== 'command') return false
-    if (excludeInstalled && matchInstalled(lookup, item) !== undefined) return false
+    if (excludeInstalled && matchInstalled(lookup, item, ownerRepoByPackage) !== undefined) return false
     if (category !== '') {
       if (row.categoryLower !== category && row.categoryZhLower !== category && row.categoryEnLower !== category) return false
     }
@@ -838,7 +844,7 @@ export function searchAiCatalog(
       matchMode: 'all',
       stale,
       ...(filtered.length === 0 && !categoryKnown ? { invalidCategory: true as const, availableCategories } : {}),
-      entries: slice.map(row => toSummary(row.item, lookup, row.featuredReason, 2, lang, false, options.dshVersion)),
+      entries: slice.map(row => toSummary(row.item, lookup, row.featuredReason, 2, lang, false, options.dshVersion, ownerRepoByPackage)),
     }
   }
 
@@ -890,7 +896,7 @@ export function searchAiCatalog(
     matchMode: useBroad ? 'broad' : 'exact',
     stale,
     ...(filtered.length === 0 && !categoryKnown ? { invalidCategory: true as const, availableCategories } : {}),
-    entries: slice.map(entry => toSummary(entry.row.item, lookup, entry.row.featuredReason, 2, lang, false, options.dshVersion)),
+    entries: slice.map(entry => toSummary(entry.row.item, lookup, entry.row.featuredReason, 2, lang, false, options.dshVersion, ownerRepoByPackage)),
   }
 }
 
@@ -919,53 +925,100 @@ export function lookupAiCatalogDetail(
   if (key === '') return null
   const lookup = buildInstalledLookup(installedPackages)
 
+  const ownerRepoByPackage = subscriptionOwnersOf(catalog)
+  const keyPkg = packageNameFromInstallSpec(key) || key
+  const ownerRepo = ownerRepoByPackage.get(keyPkg)
   const featuredEntries = catalog.featured?.entries ?? []
-  const featuredMatch = featuredEntries.find(entry => matchesExactIdentity(entry.item, key))
-    ?? featuredEntries.find(entry => matchesInstallTarget(entry.item, key))
+  const subscriptionEntries = catalog.subscription?.entries ?? []
+
+  const findLinkedFeatured = (item: MarketPlugin) => {
+    const direct = featuredEntries.find(entry => entry.item === item)
+    if (direct !== undefined) return direct
+    const pkgKey = item.packageName?.toLowerCase() ?? ''
+    if (pkgKey !== '') {
+      const byPkg = featuredEntries.find(entry => entry.item.packageName?.toLowerCase() === pkgKey)
+      if (byPkg !== undefined) return byPkg
+    }
+    const repoKey = item.fullName.toLowerCase()
+    if (repoKey !== '') {
+      const sameRepo = featuredEntries.filter(entry => entry.item.fullName.toLowerCase() === repoKey)
+      if (sameRepo.length === 1) return sameRepo[0]
+    }
+    return undefined
+  }
+  const findCatalogRow = (item: MarketPlugin): MarketPlugin | undefined => {
+    const repoKey = item.fullName.toLowerCase()
+    const pkgKey = item.packageName?.toLowerCase() ?? ''
+    if (repoKey !== '') return catalog.items.find(row => row.fullName.toLowerCase() === repoKey)
+    if (pkgKey !== '') return catalog.items.find(row => row.packageName?.toLowerCase() === pkgKey)
+    return undefined
+  }
 
   let matchedItem: MarketPlugin | undefined
   let featuredReason: string | undefined
 
-  if (featuredMatch !== undefined) {
-    featuredReason = featuredMatch.reason
-    const repoKey = featuredMatch.item.fullName.toLowerCase()
-    const pkgKey = featuredMatch.item.packageName?.toLowerCase() ?? ''
-    const catalogRow = repoKey !== ''
-      ? catalog.items.find(item => item.fullName.toLowerCase() === repoKey)
-      : pkgKey !== ''
-        ? catalog.items.find(item => item.packageName?.toLowerCase() === pkgKey)
-        : undefined
+  const exactFeatured = featuredEntries.find(entry => matchesExactIdentity(entry.item, key))
+  if (exactFeatured !== undefined) {
+    featuredReason = exactFeatured.reason
+    const catalogRow = findCatalogRow(exactFeatured.item)
     matchedItem = catalogRow !== undefined
-      ? mergeFeaturedWithRepoRow(featuredMatch.item, catalogRow, false)
-      : featuredMatch.item
+      ? mergeFeaturedWithRepoRow(exactFeatured.item, catalogRow, false)
+      : exactFeatured.item
   } else {
-    const catalogRow = catalog.items.find(item => matchesExactIdentity(item, key))
-      ?? catalog.items.find(item => matchesInstallTarget(item, key))
-    if (catalogRow !== undefined) {
-      const pkgKey = catalogRow.packageName?.toLowerCase() ?? ''
-      const repoKey = catalogRow.fullName.toLowerCase()
-      const linkedFeatured = (pkgKey !== ''
-        ? featuredEntries.find(entry => entry.item.packageName?.toLowerCase() === pkgKey)
-        : undefined)
-        ?? (repoKey !== ''
-          ? (() => {
-              const sameRepo = featuredEntries.filter(entry => entry.item.fullName.toLowerCase() === repoKey)
-              return sameRepo.length === 1 ? sameRepo[0] : undefined
-            })()
-          : undefined)
-      if (linkedFeatured !== undefined) {
-        matchedItem = mergeFeaturedWithRepoRow(linkedFeatured.item, catalogRow, false)
-        featuredReason = linkedFeatured.reason
+    const exactSubscription = subscriptionEntries.find(entry => matchesExactIdentity(entry.item, key))
+    if (exactSubscription !== undefined) {
+      const linkedFeatured = findLinkedFeatured(exactSubscription.item)
+      const catalogRow = findCatalogRow(exactSubscription.item)
+      const baseItem = linkedFeatured !== undefined ? linkedFeatured.item : exactSubscription.item
+      matchedItem = catalogRow !== undefined
+        ? mergeFeaturedWithRepoRow(baseItem, catalogRow, false)
+        : baseItem
+      if (linkedFeatured !== undefined) featuredReason = linkedFeatured.reason
+    } else {
+      const exactCatalogRow = catalog.items.find(item => matchesExactIdentity(item, key))
+      if (exactCatalogRow !== undefined) {
+        const linkedFeatured = findLinkedFeatured(exactCatalogRow)
+        if (linkedFeatured !== undefined) {
+          matchedItem = mergeFeaturedWithRepoRow(linkedFeatured.item, exactCatalogRow, false)
+          featuredReason = linkedFeatured.reason
+        } else {
+          matchedItem = exactCatalogRow
+        }
       } else {
-        matchedItem = catalogRow
+        const combinedPool: readonly MarketPlugin[] = [
+          ...featuredEntries.map(entry => entry.item),
+          ...subscriptionEntries.map(entry => entry.item),
+          ...catalog.items,
+        ]
+        let bestTarget: MarketPlugin | undefined
+        for (const item of combinedPool) {
+          if (!matchesInstallTarget(item, key)) continue
+          if (bestTarget === undefined || isBetterCatalogCandidate(item, bestTarget, { ownerRepo, preferCommand: true })) {
+            bestTarget = item
+          }
+        }
+        if (bestTarget !== undefined) {
+          const linkedFeatured = findLinkedFeatured(bestTarget)
+          const catalogRow = catalog.items.includes(bestTarget) ? bestTarget : findCatalogRow(bestTarget)
+          if (linkedFeatured !== undefined) {
+            matchedItem = catalogRow !== undefined
+              ? mergeFeaturedWithRepoRow(linkedFeatured.item, catalogRow, false)
+              : linkedFeatured.item
+            featuredReason = linkedFeatured.reason
+          } else if (catalogRow !== undefined && catalogRow !== bestTarget) {
+            matchedItem = mergeFeaturedWithRepoRow(bestTarget, catalogRow, false)
+          } else {
+            matchedItem = bestTarget
+          }
+        }
       }
     }
   }
 
   if (matchedItem === undefined) return null
 
-  const summary = toSummary(matchedItem, lookup, featuredReason, 10, lang, true, dshVersion)
-  const owned = matchInstalled(lookup, matchedItem)
+  const summary = toSummary(matchedItem, lookup, featuredReason, 10, lang, true, dshVersion, ownerRepoByPackage)
+  const owned = matchInstalled(lookup, matchedItem, ownerRepoByPackage)
   const keywords = matchedItem.keywords?.map(word => clip(word, 50)).filter(word => word !== '').slice(0, 15)
   const tasks = matchedItem.installInfo?.tasks.map(task => clip(task, 120)).filter(task => task !== '').slice(0, 8)
   const requirements = matchedItem.installInfo?.requirements.map(req => clip(req, 120)).filter(req => req !== '').slice(0, 8)

@@ -155,6 +155,8 @@ export interface MarketCatalog {
    * editorial list. On older schema-3 feeds, `featured` carries the subscription.
    */
   readonly subscription?: MarketFeatured
+  /** Canonical `packageName -> fullName` ownership map preserved from `subscription.plugins`. */
+  readonly packageOwners?: Readonly<Record<string, string>>
   /** Curated non-plugin DSH ecosystem showcase, when carried by the feed. */
   readonly ecosystem?: MarketEcosystem
   /** When the upstream crawl ran (the snapshot's own timestamp). */
@@ -746,6 +748,7 @@ export const marketCatalogSchema = z.object({
   categories: z.array(marketCategorySchema).readonly(),
   featured: marketFeaturedSchema.optional(),
   subscription: marketFeaturedSchema.optional(),
+  packageOwners: z.record(z.string().regex(PACKAGE_NAME_PATTERN), z.string().regex(REPOSITORY_SLUG_PATTERN)).readonly().optional(),
   ecosystem: marketEcosystemSchema.optional(),
   fetchedAt: z.string(),
   publishedAt: z.string().optional(),

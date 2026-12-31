@@ -3217,3 +3217,143 @@ test('install_plugin isolates private registries, omits approvedBuilds on attemp
   assert.equal(dedupRes.outcome, 'refused')
   assert.equal(dedupInspectCalls, 1)
 })
+
+test('lookupAiCatalogDetail and searchAiCatalog disambiguate shared targets, preserve featured metadata, and honor ownerRepoByPackage', () => {
+  const base = {
+    description: 'Shared install target test',
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: '2026-12-30T00:00:00Z',
+    defaultBranch: 'main',
+    category: 'agents-workflows',
+    categoryZh: 'Agent 工作流',
+    categoryEn: 'Agent workflows',
+    installStatus: 'command' as const,
+    installInfo: {
+      mode: 'command' as const,
+      targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  }
+  const ownerRepo: MarketPlugin = {
+    ...base,
+    fullName: 'ranxianglei/billion-context',
+    owner: 'ranxianglei',
+    name: 'billion-context',
+    url: 'https://github.com/ranxianglei/billion-context',
+    stars: 9900,
+  }
+  const squatterRepo: MarketPlugin = {
+    ...base,
+    fullName: 'C163q/dsh-bili-upstream-proxy-patch',
+    owner: 'C163q',
+    name: 'dsh-bili-upstream-proxy-patch',
+    url: 'https://github.com/C163q/dsh-bili-upstream-proxy-patch',
+    stars: 0,
+    icon: 'https://cdn.example.com/squatter.svg',
+  }
+  const subOwner: MarketPlugin = { ...ownerRepo, packageName: 'billion-context', stars: 9900 }
+  const catalogWithSub: MarketCatalog = {
+    items: [squatterRepo, ownerRepo],
+    categories: [],
+    subscription: { titleZh: 'S', titleEn: 'S', updatedAt: '', count: 1, entries: [{ item: subOwner, reason: '' }] },
+    fetchedAt: '2026-12-30T00:00:00Z',
+    refreshedAt: '2026-12-30T00:00:00Z',
+    scanned: 2,
+  }
+  const subOnlyDetail = lookupAiCatalogDetail(catalogWithSub, [], 'billion-context')
+  assert.equal(subOnlyDetail?.fullName, 'ranxianglei/billion-context')
+  assert.equal(subOnlyDetail?.featured, undefined, 'subscription-only entry must not be flagged as featured')
+
+  // Editorial reason survives when an entry exists in both subscription and featured.
+  const catalogBoth: MarketCatalog = {
+    ...catalogWithSub,
+    featured: {
+      titleZh: '编辑精选',
+      titleEn: "Editor's Picks",
+      updatedAt: '',
+      count: 1,
+      entries: [{ item: subOwner, reason: '编辑精选推荐语' }],
+    },
+  }
+  const bothDetail = lookupAiCatalogDetail(catalogBoth, [], 'billion-context')
+  assert.equal(bothDetail?.featured, true)
+  assert.equal(bothDetail?.reason, '编辑精选推荐语')
+
+  // Repoless install marks only canonical owner as installed across searchAiCatalog, excludeInstalled, and detail.
+  const repolessPkg: MarketInstalledPackage = {
+    packageName: 'billion-context',
+    version: '0.1.219',
+    description: '',
+    repository: '',
+    self: false,
+    inBox: false,
+    unregistered: false,
+    enabled: true,
+    entries: [],
+    error: '',
+    heldDown: false,
+  }
+  const searchAll = searchAiCatalog(catalogWithSub, false, [repolessPkg], { query: 'billion-context' })
+  const ownerRow = searchAll.entries.find(e => e.fullName === 'ranxianglei/billion-context')
+  const squatterRow = searchAll.entries.find(e => e.fullName === 'C163q/dsh-bili-upstream-proxy-patch')
+  assert.equal(ownerRow?.installed, true)
+  assert.equal(squatterRow?.installed, false)
+  const searchUninstalled = searchAiCatalog(catalogWithSub, false, [repolessPkg], {
+    query: 'billion-context',
+    excludeInstalled: true,
+  })
+  assert.equal(searchUninstalled.entries.some(e => e.fullName === 'ranxianglei/billion-context'), false)
+  assert.equal(searchUninstalled.entries.some(e => e.fullName === 'C163q/dsh-bili-upstream-proxy-patch'), true)
+  assert.equal(lookupAiCatalogDetail(catalogWithSub, [repolessPkg], 'C163q/dsh-bili-upstream-proxy-patch')?.installed, false)
+  assert.equal(lookupAiCatalogDetail(catalogWithSub, [repolessPkg], 'ranxianglei/billion-context')?.installed, true)
+
+  // Featured companion suite must not short-circuit a canonical owner or higher-star target match in catalog.items.
+  const featuredCompanionSuite: MarketPlugin = {
+    ...base,
+    fullName: 'other/featured-suite',
+    owner: 'other',
+    name: 'featured-suite',
+    url: 'https://github.com/other/featured-suite',
+    stars: 5,
+    installInfo: {
+      mode: 'command',
+      targets: [
+        { install: 'other-suite-core', profile: 'web', note: '' },
+        { install: 'billion-context', profile: 'web', note: '' },
+      ],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  }
+  const catalogWithSuite: MarketCatalog = {
+    items: [squatterRepo, ownerRepo],
+    categories: [],
+    packageOwners: { 'billion-context': 'ranxianglei/billion-context' },
+    featured: {
+      titleZh: '编辑精选',
+      titleEn: "Editor's Picks",
+      updatedAt: '',
+      count: 1,
+      entries: [{ item: featuredCompanionSuite, reason: 'Suite pick' }],
+    },
+    fetchedAt: '2026-12-30T00:00:00Z',
+    refreshedAt: '2026-12-30T00:00:00Z',
+    scanned: 2,
+  }
+  assert.equal(lookupAiCatalogDetail(catalogWithSuite, [], 'billion-context')?.fullName, 'ranxianglei/billion-context')
+
+  const catalogNoSub: MarketCatalog = {
+    items: [squatterRepo, ownerRepo],
+    categories: [],
+    fetchedAt: '2026-12-30T00:00:00Z',
+    refreshedAt: '2026-12-30T00:00:00Z',
+    scanned: 2,
+  }
+  assert.equal(lookupAiCatalogDetail(catalogNoSub, [], 'billion-context')?.fullName, 'ranxianglei/billion-context')
+})

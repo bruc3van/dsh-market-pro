@@ -31,7 +31,7 @@ import {
   mergeFavorites,
   removeFavoriteById,
 } from '../src/favorites.ts'
-import { ownedIndexOf } from '../src/ownedMatch.ts'
+import { catalogIndexForInstalled, ownedIndexOf, subscriptionOwnersOf } from '../src/ownedMatch.ts'
 import {
   adoptFavoritesDomainState,
   initialDomainState,
@@ -305,6 +305,200 @@ test('live hydration resolves catalog items, installed state, and query filterin
   assert.equal(matchesFavoriteQuery(fav, resolvedCatalog, undefined, '开发效率 demo'), true)
   assert.equal(matchesFavoriteQuery(fav, resolvedCatalog, undefined, 'nonexistent'), false)
   assert.deepEqual(removeFavoriteById([fav], fav.id), [])
+})
+
+test('shared install target collisions keep favorites, lastVersion, and catalog lookup on the canonical repository', async () => {
+  const ownerRepo = sampleCatalogPlugin({
+    fullName: 'ranxianglei/billion-context',
+    owner: 'ranxianglei',
+    name: 'billion-context',
+    url: 'https://github.com/ranxianglei/billion-context',
+    stars: 9900,
+    icon: undefined,
+    installInfo: {
+      mode: 'command',
+      targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+      tasks: [],
+      requirements: [],
+    },
+  })
+  const squatterRepo = sampleCatalogPlugin({
+    fullName: 'C163q/dsh-bili-upstream-proxy-patch',
+    owner: 'C163q',
+    name: 'dsh-bili-upstream-proxy-patch',
+    url: 'https://github.com/C163q/dsh-bili-upstream-proxy-patch',
+    stars: 0,
+    icon: 'https://cdn.example.com/squatter.svg',
+    installInfo: {
+      mode: 'command',
+      targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+      tasks: [],
+      requirements: [],
+    },
+  })
+  const subOwner: MarketPlugin = {
+    ...ownerRepo,
+    packageName: 'billion-context',
+    titleZh: 'Billion Context',
+  }
+  const catalogWithSub: MarketCatalog = {
+    items: [squatterRepo, ownerRepo],
+    categories: [],
+    featured: { titleZh: '精选', titleEn: 'Featured', updatedAt: '', count: 1, entries: [{ item: subOwner, reason: '' }] },
+    fetchedAt: '2026-12-30T00:00:00Z',
+    refreshedAt: '2026-12-30T00:00:00Z',
+    scanned: 2,
+  }
+  const ownerRepoByPackage = subscriptionOwnersOf(catalogWithSub)
+
+  // Star-on-uninstall flow: favorite and "lastVersion" land on ranxianglei/billion-context, not C163q.
+  const installedOwner = sampleInstalledPackage({
+    packageName: 'billion-context',
+    version: '0.1.219',
+    repository: 'ranxianglei/billion-context',
+  })
+  const matchedWithRepo = catalogIndexForInstalled(
+    [installedOwner],
+    [squatterRepo, ownerRepo, subOwner],
+    { ownerRepoByPackage },
+  ).get('billion-context')
+  const favFromUninstall = buildFavoriteFromInstalled(installedOwner, {
+    matched: matchedWithRepo,
+    starredAt: '2026-12-31T00:00:00Z',
+  })!
+  assert.equal(favFromUninstall.repository, 'ranxianglei/billion-context')
+  assert.equal(favFromUninstall.snapshot.url, 'https://github.com/ranxianglei/billion-context')
+  assert.equal(favFromUninstall.snapshot.lastVersion, '0.1.219')
+
+  // Same when installed package omits repository metadata.
+  const installedRepoless = sampleInstalledPackage({
+    packageName: 'billion-context',
+    version: '0.1.219',
+    repository: '',
+  })
+  const matchedRepoless = catalogIndexForInstalled(
+    [installedRepoless],
+    [squatterRepo, ownerRepo, subOwner],
+    { ownerRepoByPackage },
+  ).get('billion-context')
+  const favRepoless = buildFavoriteFromInstalled(installedRepoless, {
+    matched: matchedRepoless,
+    starredAt: '2026-12-31T00:00:00Z',
+  })!
+  assert.equal(favRepoless.repository, 'ranxianglei/billion-context')
+  assert.equal(favRepoless.snapshot.lastVersion, '0.1.219')
+
+  // buildCatalogLookupForFavorites favors subscription owner over a competing repo with an icon.
+  const lookupWithSub = buildCatalogLookupForFavorites(catalogWithSub)
+  assert.equal(
+    findCatalogItemForFavorite(lookupWithSub, { ...favFromUninstall, repository: undefined })?.fullName,
+    'ranxianglei/billion-context',
+  )
+  // Explicit favorite.repository wins even when byPackage holds a different repo.
+  const syntheticLookup = {
+    byPackage: new Map([['billion-context', squatterRepo]]),
+    byRepoPath: new Map<string, MarketPlugin>(),
+    byRepo: new Map([
+      ['ranxianglei/billion-context', ownerRepo],
+      ['c163q/dsh-bili-upstream-proxy-patch', squatterRepo],
+    ]),
+  }
+  assert.equal(findCatalogItemForFavorite(syntheticLookup, favFromUninstall)?.fullName, 'ranxianglei/billion-context')
+  // A favorite pinned to an absent repo does not degrade onto an unrelated repo card.
+  assert.equal(
+    findCatalogItemForFavorite(lookupWithSub, { ...favFromUninstall, repository: 'gone/other-repo' }),
+    undefined,
+  )
+
+  // Without subscription metadata, stars and first appearance prevent last-write-wins overwrite.
+  const catalogNoSub: MarketCatalog = {
+    items: [ownerRepo, squatterRepo],
+    categories: [],
+    fetchedAt: '2026-12-30T00:00:00Z',
+    refreshedAt: '2026-12-30T00:00:00Z',
+    scanned: 2,
+  }
+  assert.equal(
+    findCatalogItemForFavorite(buildCatalogLookupForFavorites(catalogNoSub), { ...favFromUninstall, repository: undefined })?.fullName,
+    'ranxianglei/billion-context',
+  )
+  const catalogTieNoSub: MarketCatalog = {
+    items: [{ ...ownerRepo, stars: 0 }, { ...squatterRepo, stars: 0 }],
+    categories: [],
+    fetchedAt: '2026-12-30T00:00:00Z',
+    refreshedAt: '2026-12-30T00:00:00Z',
+    scanned: 2,
+  }
+  assert.equal(
+    findCatalogItemForFavorite(buildCatalogLookupForFavorites(catalogTieNoSub), { ...favFromUninstall, repository: undefined })?.fullName,
+    'ranxianglei/billion-context',
+  )
+
+  // Starring the owner repo must not light up the competing repo card in catalog lookup.
+  const favIndex = indexFavorites([favFromUninstall])
+  assert.equal(findFavoriteForCatalog(favIndex, ownerRepo, { ownerRepoByPackage })?.id, 'package:billion-context')
+  assert.equal(findFavoriteForCatalog(favIndex, squatterRepo, { ownerRepoByPackage }), undefined)
+  const repolessFavIndex = indexFavorites([{ ...favFromUninstall, repository: undefined }])
+  assert.equal(findFavoriteForCatalog(repolessFavIndex, ownerRepo, { ownerRepoByPackage })?.id, 'package:billion-context')
+  assert.equal(findFavoriteForCatalog(repolessFavIndex, squatterRepo, { ownerRepoByPackage }), undefined)
+
+  // Installed package from owner repo must not attach to a favorite pinned to the competing repo.
+  const squatterFav = buildFavoriteFromCatalog(squatterRepo, {
+    owned: installedOwner,
+    ownerRepoByPackage,
+    starredAt: '2026-12-31T00:00:00Z',
+  })!
+  assert.equal(squatterFav.id, 'repo:c163q/dsh-bili-upstream-proxy-patch')
+  assert.equal(squatterFav.packageName, undefined)
+  assert.equal(squatterFav.snapshot.lastVersion, undefined)
+  assert.equal(squatterFav.repository, 'C163q/dsh-bili-upstream-proxy-patch')
+  assert.equal(findInstalledForFavorite(ownedIndexOf([installedOwner]), squatterFav, squatterRepo, { ownerRepoByPackage }), undefined)
+  assert.equal(findInstalledForFavorite(ownedIndexOf([installedRepoless]), squatterFav, squatterRepo, { ownerRepoByPackage }), undefined)
+
+  // Legacy competing favorite carrying colliding packageName must not falsely star the canonical installed package.
+  const legacyCollidingFav: MarketFavoritePlugin = {
+    id: 'package:billion-context',
+    packageName: 'billion-context',
+    repository: 'C163q/dsh-bili-upstream-proxy-patch',
+    source: 'catalog',
+    starredAt: '2026-12-30T00:00:00Z',
+    snapshot: { name: 'dsh-bili-upstream-proxy-patch', installSpec: 'billion-context' },
+  }
+  assert.equal(findFavoriteForInstalled(indexFavorites([legacyCollidingFav]), installedOwner), undefined)
+
+  // Starring the competing repo card when canonical owner is already starred keeps both entries isolated.
+  let backing: readonly MarketFavoritePlugin[] = [favFromUninstall]
+  const controller = createFavoritesController({
+    list: async () => ({ favorites: backing, durable: true }),
+    upsert: async ({ items }) => {
+      backing = mergeFavorites(backing, items)
+      return { favorites: backing, durable: true }
+    },
+    remove: async ({ id }) => {
+      backing = removeFavoriteById(backing, id)
+      return { favorites: backing, durable: true }
+    },
+  })
+  await controller.load()
+  const starSquatter = await controller.toggle(
+    squatterFav,
+    index => findFavoriteForCatalog(index, squatterRepo, { ownerRepoByPackage }),
+  )
+  assert.equal(starSquatter.ok, true)
+  assert.equal(starSquatter.starred, true)
+  assert.equal(controller.getSnapshot().favorites.length, 2)
+  assert.equal(
+    findFavoriteForCatalog(controller.getSnapshot().index, ownerRepo, { ownerRepoByPackage })?.id,
+    'package:billion-context',
+  )
+  assert.equal(
+    findFavoriteForCatalog(controller.getSnapshot().index, squatterRepo, { ownerRepoByPackage })?.id,
+    'repo:c163q/dsh-bili-upstream-proxy-patch',
+  )
+  assert.equal(
+    controller.getSnapshot().favorites.find(entry => entry.id === 'package:billion-context')?.snapshot.lastVersion,
+    '0.1.219',
+  )
 })
 
 test('favorites domain schema validates wire bounds, defaults empty, and adopts stored records safely', () => {

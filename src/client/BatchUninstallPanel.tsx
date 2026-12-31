@@ -17,7 +17,7 @@ import type { FavoritesController } from './favoritesController.ts'
 import { MarketButton } from './MarketButton.tsx'
 import { useBusyModalGuard } from './modalGuard.ts'
 import type { NotificationCenter } from './notifications.ts'
-import { allCatalogPlugins, catalogIndexForInstalled, shortName } from './owned.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, shortName, subscriptionOwnersOf } from './owned.ts'
 
 const NOOP_FAVORITES_SUBSCRIBE = () => () => {}
 const NULL_FAVORITES_SNAPSHOT = () => null
@@ -176,7 +176,7 @@ export function BatchUninstallPanel({ open, state, uninstaller, packages, catalo
     if (busy || starring || chosenTargets.length === 0) return
     if (starBeforeUninstall && favorites !== undefined && unstarredChosenPackages.length > 0) {
       const catalogIndex = catalog !== null
-        ? catalogIndexForInstalled(unstarredChosenPackages, allCatalogPlugins(catalog))
+        ? catalogIndexForInstalled(unstarredChosenPackages, allCatalogPlugins(catalog), { ownerRepoByPackage: subscriptionOwnersOf(catalog) })
         : new Map()
       const starredAt = new Date().toISOString()
       const records = unstarredChosenPackages

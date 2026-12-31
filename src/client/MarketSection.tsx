@@ -93,7 +93,7 @@ import {
 } from '../favorites.ts'
 import { FEATURED_CATEGORY, PACKAGE_NAME, SUBSCRIPTION_CATEGORY, isSafeVersion } from '../shapes.ts'
 import type { MarketLocale } from './copy.ts'
-import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, hasRemainingTargets, ownedBy, ownedIndexOf, shortName } from './owned.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, hasRemainingTargets, ownedBy, ownedIndexOf, shortName, subscriptionOwnersOf } from './owned.ts'
 import {
   FAVORITES_FILTER, INSTALLED_FILTER, OFFICIAL_EXPERIMENTAL_FILTER, SELF_CARD_KEY, allCatalogMatchCount, featuredRows, installedReviewCardKey, isCompatibleCatalogItem, isNpmCatalogItem, lastMonthCatalogWindow, marketKey, marketRows, matches, nextFeaturedShuffleSeed, pageOf, shuffleFeaturedEntries, sortFeaturedEntries, sortMarketRows, starCount, stateOf, type FeaturedSort, type MarketSort,
 } from './rows.ts'
@@ -1297,10 +1297,11 @@ const InstalledCards = memo(function InstalledCards({ t, installed, needle, inst
   const loadError = state.status === 'ready'
     ? (state.refresh?.status === 'error' ? state.refresh.message : undefined)
     : state.status === 'error' ? state.message : undefined
+  const ownerRepoByPackage = useMemo(() => subscriptionOwnersOf(catalog), [catalog])
   const catalogByPackage = useMemo(() => {
     if (catalog === null) return new Map<string, MarketPlugin>()
-    return catalogIndexForInstalled(installedPackages, allCatalogPlugins(catalog))
-  }, [installedPackages, catalog])
+    return catalogIndexForInstalled(installedPackages, allCatalogPlugins(catalog), { ownerRepoByPackage })
+  }, [installedPackages, catalog, ownerRepoByPackage])
   const featuredReasonByKey = useMemo(() => {
     const map = new Map<string, string>()
     if (catalog?.featured === undefined) return map
@@ -1982,6 +1983,7 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
   }, [enabled, load])
 
   const catalog = state.status === 'ready' ? state.catalog : null
+  const ownerRepoByPackage = useMemo(() => subscriptionOwnersOf(catalog), [catalog])
   const deferredQuery = useDeferredValue(query)
   const needle = deferredQuery.trim().toLocaleLowerCase()
   const showFeatured = catalog === null || catalog.featured !== undefined
@@ -2275,12 +2277,12 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
 
   const toggleCatalogFavorite = (item: MarketPlugin, owned?: MarketInstalledPackage): void => {
     if (favorites === undefined || favoritesState === null) return
-    const existing = findFavoriteForCatalog(favoritesState.index, item)
-    const candidate = buildFavoriteFromCatalog(item, { owned, starredAt: new Date().toISOString() })
+    const existing = findFavoriteForCatalog(favoritesState.index, item, { ownerRepoByPackage })
+    const candidate = buildFavoriteFromCatalog(item, { owned, ownerRepoByPackage, starredAt: new Date().toISOString() })
     if (candidate === null && existing === undefined) return
     const label = (english ? item.titleEn : item.titleZh) || item.name
     const target = candidate ?? existing!
-    void favorites.toggle(target, index => findFavoriteForCatalog(index, item)).then(outcome => notifyFavoriteOutcome({
+    void favorites.toggle(target, index => findFavoriteForCatalog(index, item, { ownerRepoByPackage })).then(outcome => notifyFavoriteOutcome({
       notifications,
       favorites,
       t,
@@ -2791,7 +2793,7 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
       {!installedSelected && !officialSelected && !favoritesSelected && shown.length > 0 && (
         <ul className="dsh_market_cards dsh_market_cardsUniform">
           {paged.items.map(({ item, reason }) => {
-            const owned = ownedBy(ownedIndex, item)
+            const owned = ownedBy(ownedIndex, item, { ownerRepoByPackage })
             const moreTargets = owned !== undefined && hasRemainingTargets(ownedIndex, item)
             const remainingCompat = moreTargets
               ? remainingTargetsCompatibility(ownedIndex, item, snapshot.dshVersion)
@@ -2802,7 +2804,7 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
             const canInstallMore = moreTargets && remainingCompat === undefined
             const description = english ? item.descriptionEn || item.description : item.description
             const displayTitle = (english ? item.titleEn : item.titleZh) || item.name
-            const starred = favoritesState !== null && findFavoriteForCatalog(favoritesState.index, item) !== undefined
+            const starred = favoritesState !== null && findFavoriteForCatalog(favoritesState.index, item, { ownerRepoByPackage }) !== undefined
             const showGitHubStars = reason === undefined && item.category !== FEATURED_CATEGORY && item.category !== SUBSCRIPTION_CATEGORY
             const primaryInstallSpec = item.installInfo?.mode === 'command' && item.installInfo.targets.length > 0
               ? installChoices(item.installInfo.targets)[0]?.install ?? ''
@@ -3114,13 +3116,14 @@ export function MarketSection({
   }, [directInstaller, isMutationBlocked])
   const toggleDirectItemFavorite = useCallback((item: MarketPlugin) => {
     if (!favorites || !favoritesState) return
-    const existing = findFavoriteForCatalog(favoritesState.index, item)
-    const owned = ownedBy(ownedIndex, item)
-    const candidate = buildFavoriteFromCatalog(item, { owned, starredAt: new Date().toISOString() })
+    const ownerRepoByPackage = subscriptionOwnersOf(peekCatalog?.()?.catalog ?? null)
+    const existing = findFavoriteForCatalog(favoritesState.index, item, { ownerRepoByPackage })
+    const owned = ownedBy(ownedIndex, item, { ownerRepoByPackage })
+    const candidate = buildFavoriteFromCatalog(item, { owned, ownerRepoByPackage, starredAt: new Date().toISOString() })
     if (candidate === null && existing === undefined) return
     const label = (english ? item.titleEn : item.titleZh) || item.name
     const target = candidate ?? existing!
-    void favorites.toggle(target, index => findFavoriteForCatalog(index, item)).then(outcome => notifyFavoriteOutcome({
+    void favorites.toggle(target, index => findFavoriteForCatalog(index, item, { ownerRepoByPackage })).then(outcome => notifyFavoriteOutcome({
       notifications,
       favorites,
       t,
@@ -3128,7 +3131,7 @@ export function MarketSection({
       id: target.id,
       outcome,
     }))
-  }, [favorites, favoritesState, ownedIndex, english, notifications, t])
+  }, [favorites, favoritesState, ownedIndex, english, notifications, peekCatalog, t])
   const refreshInstalled = useCallback(() => setInstalledRevision(value => value + 1), [])
   const handleManualInstalled = useCallback(() => {
     refreshInstalled()
@@ -3826,7 +3829,7 @@ export function MarketSection({
       </div>
       <p className="dsh_market_subtitle">{t('intro.slogan')}</p>
       {directInstaller && <DirectInstallPanel open={overlay.kind === 'direct-install'} item={directItem} installer={directInstaller} ownedIndex={ownedIndex} dshVersion={snapshot.dshVersion}
-        starred={directItem !== null && favoritesState !== null && findFavoriteForCatalog(favoritesState.index, directItem) !== undefined}
+        starred={directItem !== null && favoritesState !== null && findFavoriteForCatalog(favoritesState.index, directItem, { ownerRepoByPackage: subscriptionOwnersOf(peekCatalog?.()?.catalog ?? null) }) !== undefined}
         onToggleFavorite={favorites ? toggleDirectItemFavorite : undefined}
         resolveNpmFallback={resolveNpmFallback}
         t={t}

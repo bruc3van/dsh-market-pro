@@ -245,7 +245,9 @@ export function createFavoritesController(remote: FavoritesRemoteFace): Favorite
     resolveExisting?: FavoriteExistingResolver,
   ): Promise<ToggleFavoriteResult> => {
     return await enqueueMutation(async () => {
-      const target = resolveExisting?.(state.index) ?? state.index.byId.get(candidate.id.toLowerCase())
+      const target = resolveExisting !== undefined
+        ? resolveExisting(state.index)
+        : state.index.byId.get(candidate.id.toLowerCase())
       if (target !== undefined) {
         const outcome = await runRemove(target.id)
         return {

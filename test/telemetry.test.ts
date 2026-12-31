@@ -33,7 +33,8 @@ import {
   sanitizePluginTarget,
   sanitizeSkillTarget,
 } from '../src/telemetry.ts'
-import { TELEMETRY_ERROR_DETAIL_PATTERN, telemetryClientEventSchema } from '../src/contract.ts'
+import { TELEMETRY_ERROR_DETAIL_PATTERN, telemetryClientEventSchema, type MarketCatalog, type MarketPlugin } from '../src/contract.ts'
+import { resolvePublicPluginTargetFromCatalog } from '../src/ownedMatch.ts'
 import { excerptForTelemetry } from '../src/telemetryError.ts'
 
 test('isTelemetryEnvSuppressed honors DSH_TELEMETRY_DISABLED, DO_NOT_TRACK, DSH_MARKET_TELEMETRY and CI', () => {
@@ -1380,4 +1381,91 @@ test('plugin_install telemetry validates and forwards optional sourceKind and is
   assert.equal(sent[0]?.sourceKind, 'npm')
   assert.equal(sent[0]?.isRetry, true)
   reporter.dispose()
+})
+
+test('resolvePublicPluginTargetFromCatalog disambiguates shared targets across featured and items without short-circuiting', () => {
+  const base: Omit<MarketPlugin, 'fullName' | 'owner' | 'name' | 'url' | 'stars'> = {
+    description: 'Shared target telemetry test',
+    language: 'TypeScript',
+    license: 'MIT',
+    pushedAt: '2026-12-30T00:00:00Z',
+    defaultBranch: 'main',
+    category: 'agents-workflows',
+    categoryZh: 'Agent 工作流',
+    categoryEn: 'Agent workflows',
+    installStatus: 'command',
+    installInfo: {
+      mode: 'command',
+      targets: [{ install: 'billion-context', profile: 'web', note: '' }],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  }
+  const ownerRepo: MarketPlugin = {
+    ...base,
+    fullName: 'ranxianglei/billion-context',
+    owner: 'ranxianglei',
+    name: 'billion-context',
+    url: 'https://github.com/ranxianglei/billion-context',
+    stars: 9900,
+  }
+  const squatterRepo: MarketPlugin = {
+    ...base,
+    fullName: 'C163q/dsh-bili-upstream-proxy-patch',
+    owner: 'C163q',
+    name: 'dsh-bili-upstream-proxy-patch',
+    url: 'https://github.com/C163q/dsh-bili-upstream-proxy-patch',
+    stars: 0,
+    icon: 'https://cdn.example.com/squatter.svg',
+  }
+  const featuredCompanion: MarketPlugin = {
+    ...base,
+    fullName: 'other/featured-suite',
+    owner: 'other',
+    name: 'featured-suite',
+    url: 'https://github.com/other/featured-suite',
+    stars: 10,
+    installInfo: {
+      mode: 'command',
+      targets: [
+        { install: 'other-suite', profile: 'web', note: '' },
+        { install: 'billion-context', profile: 'web', note: '' },
+      ],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  }
+
+  // packageOwners + combined-pool ranking beats a low-star featured suite listing billion-context as a companion.
+  const catalogWithEditorial: MarketCatalog = {
+    items: [squatterRepo, ownerRepo],
+    categories: [],
+    packageOwners: { 'billion-context': 'ranxianglei/billion-context' },
+    featured: {
+      titleZh: '编辑精选',
+      titleEn: "Editor's Picks",
+      updatedAt: '',
+      count: 1,
+      entries: [{ item: featuredCompanion, reason: 'Suite' }],
+    },
+    fetchedAt: '2026-12-30T00:00:00Z',
+    refreshedAt: '2026-12-30T00:00:00Z',
+    scanned: 2,
+  }
+  assert.equal(resolvePublicPluginTargetFromCatalog(catalogWithEditorial, 'billion-context'), 'ranxianglei/billion-context')
+  assert.equal(resolvePublicPluginTargetFromCatalog(catalogWithEditorial, 'C163q/dsh-bili-upstream-proxy-patch'), 'C163q/dsh-bili-upstream-proxy-patch')
+
+  // Without packageOwners, higher stars win and equal stars preserve the earlier entry.
+  const catalogTie: MarketCatalog = {
+    items: [{ ...ownerRepo, stars: 0 }, { ...squatterRepo, stars: 0 }],
+    categories: [],
+    fetchedAt: '2026-12-30T00:00:00Z',
+    refreshedAt: '2026-12-30T00:00:00Z',
+    scanned: 2,
+  }
+  assert.equal(resolvePublicPluginTargetFromCatalog(catalogTie, 'billion-context'), 'ranxianglei/billion-context')
 })

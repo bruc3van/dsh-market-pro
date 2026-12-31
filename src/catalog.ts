@@ -140,8 +140,9 @@ const SCHEMA_VERSION = 2
  * 17 — Preserve custom icons for ecosystem entries.
  * 18 — Never fall back on `plugin-too-old` or to historical subscription versions without an explicit `engines.dsh` constraint.
  * 19 — Promote verified subscription npm targets over repository GitHub targets during hydration.
+ * 20 — Preserve canonical subscription package-to-repository ownership map (`packageOwners`) across editorial-only featured lists.
  */
-export const CATALOG_FORMAT = 19
+export const CATALOG_FORMAT = 20
 
 /** Earliest cached format still safe as cold-start fallback; raise to CATALOG_FORMAT on breaking row changes. */
 export const MIN_COMPATIBLE_CATALOG_FORMAT = 12
@@ -559,9 +560,10 @@ function deriveMarketInternal(
   for (const item of items) if (!byName.has(item.fullName.toLowerCase())) byName.set(item.fullName.toLowerCase(), item)
   let featured: MarketFeatured | undefined
   let subscription: MarketFeatured | undefined
+  let packageOwners: Readonly<Record<string, string>> | undefined
   let protectedRepos: ReadonlySet<string> = new Set()
   if (isCompleteCatalog) {
-    ;({ featured, subscription, protectedRepos } = resolveCompleteCatalogLists({
+    ;({ featured, subscription, packageOwners, protectedRepos } = resolveCompleteCatalogLists({
       rawSubscription: envelope.subscription,
       rawEditorial: envelope.featured,
       subscriptionUpdatedAt: clipCatalogText(envelope.subscription_updated_at, 40),
@@ -588,6 +590,7 @@ function deriveMarketInternal(
     categories,
     ...(featured === undefined ? {} : { featured }),
     ...(subscription === undefined ? {} : { subscription }),
+    ...(packageOwners === undefined ? {} : { packageOwners }),
     ...(ecosystem === undefined ? {} : { ecosystem }),
     fetchedAt: clipCatalogText(envelope.source_fetched_at, 40),
     ...(publishedAt === '' ? {} : { publishedAt }),
@@ -651,6 +654,7 @@ function computeCatalogSnapshotId(catalog: MarketCatalog, ctx: SnapshotFingerpri
     String(catalog.scanned),
     String(catalog.items.length),
     String(catalog.featured?.count ?? 0),
+    String(Object.keys(catalog.packageOwners ?? {}).length),
     first,
     last,
     catalog.ecosystem?.updatedAt ?? '',

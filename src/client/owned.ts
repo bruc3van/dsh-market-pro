@@ -11,7 +11,7 @@
  */
 import { isSafeVersion } from '../shapes.ts'
 import type { MarketCatalog, MarketInstalledPackage, MarketPlugin } from '../contract.ts'
-export { allCatalogPlugins, catalogIndexForInstalled, hasRemainingTargets, ownedBy, ownedByTarget, ownedIndexOf, shortName } from '../ownedMatch.ts'
+export { allCatalogPlugins, catalogIndexForInstalled, hasRemainingTargets, ownedBy, ownedByTarget, ownedIndexOf, shortName, subscriptionOwnersOf } from '../ownedMatch.ts'
 
 /** Return the non-empty editorial reason for a matched plugin when it appears in featured entries. */
 export function findFeaturedReason(

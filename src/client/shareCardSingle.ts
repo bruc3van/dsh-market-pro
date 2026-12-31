@@ -9,7 +9,7 @@ import { ownerAvatarUrl } from './avatar.ts'
 import { installChoices } from './installTargets.ts'
 import type { HostBundleInfo } from './officialBundles.ts'
 import { officialBundleDisplay } from './officialBundles.ts'
-import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, shortName } from './owned.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, findFeaturedReason, shortName, subscriptionOwnersOf } from './owned.ts'
 import {
   buildCardGuidePrompt,
   buildPlainTextSharePrompt,
@@ -409,7 +409,7 @@ export function resolveSingleSharePluginForPackage(
   if (catalog === null) {
     return buildSingleSharePluginFromInstalled(pkg, { english })
   }
-  const matched = catalogIndexForInstalled([pkg], allCatalogPlugins(catalog)).get(pkg.packageName)
+  const matched = catalogIndexForInstalled([pkg], allCatalogPlugins(catalog), { ownerRepoByPackage: subscriptionOwnersOf(catalog) }).get(pkg.packageName)
   const reason = findFeaturedReason(catalog, matched)
   return buildSingleSharePluginFromInstalled(pkg, {
     ...(matched !== undefined ? { matched } : {}),

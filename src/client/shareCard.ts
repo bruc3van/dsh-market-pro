@@ -14,7 +14,7 @@ import type {
 import { isInstallSpec, packageNameFromInstallSpec } from '../installInfo.ts'
 import { PACKAGE_NAME } from '../shapes.ts'
 import { ownerAvatarUrl } from './avatar.ts'
-import { allCatalogPlugins, catalogIndexForInstalled, ownedByTarget, ownedIndexOf, shortName } from './owned.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, ownedByTarget, ownedIndexOf, shortName, subscriptionOwnersOf } from './owned.ts'
 
 export const SHARE_CARD_THEMES = ['whale-chibi', 'whale-portrait', 'light'] as const
 export type ShareCardTheme = typeof SHARE_CARD_THEMES[number]
@@ -166,7 +166,7 @@ export function collectShareablePlugins(
   if (installedPackages.length === 0) {
     return { shareable: [], skippedCount: 0 }
   }
-  const matchedMap = catalogIndexForInstalled(installedPackages, allCatalogPlugins(catalog))
+  const matchedMap = catalogIndexForInstalled(installedPackages, allCatalogPlugins(catalog), { ownerRepoByPackage: subscriptionOwnersOf(catalog) })
   const shareable: ShareCardPlugin[] = []
   let skippedCount = 0
 

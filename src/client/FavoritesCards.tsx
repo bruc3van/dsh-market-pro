@@ -26,7 +26,7 @@ import type { FavoritesState } from './favoritesController.ts'
 import { MarketButton } from './MarketButton.tsx'
 import { MarketDescription } from './MarketDescription.tsx'
 import { officialBundleDisplay, type HostBundleInfo } from './officialBundles.ts'
-import { findFeaturedReason, hasRemainingTargets, shortName } from './owned.ts'
+import { findFeaturedReason, hasRemainingTargets, shortName, subscriptionOwnersOf } from './owned.ts'
 import { PluginLogo } from './PluginLogo.tsx'
 import { starCount, stateOf } from './rows.ts'
 import { WeeklyDownloadsBadge } from './WeeklyDownloadsBadge.tsx'
@@ -134,11 +134,12 @@ export function resolveFavoriteCards(options: {
   const { favorites, catalog, ownedIndex, officialBundles, dshVersion, english } = options
   if (favorites.length === 0) return []
   const catalogLookup = buildCatalogLookupForFavorites(catalog)
+  const ownerRepoByPackage = subscriptionOwnersOf(catalog)
   const officialByPackage = new Map(officialBundles.map(bundle => [bundle.name.toLowerCase(), bundle] as const))
 
   return favorites.map((favorite) => {
     const catalogItem = findCatalogItemForFavorite(catalogLookup, favorite)
-    const installed = findInstalledForFavorite(ownedIndex, favorite, catalogItem)
+    const installed = findInstalledForFavorite(ownedIndex, favorite, catalogItem, { ownerRepoByPackage })
     const official = favorite.packageName ? officialByPackage.get(favorite.packageName.toLowerCase()) : undefined
     const officialDisplay = official !== undefined ? officialBundleDisplay(official, english) : undefined
     const officialInstalled = official !== undefined && officialDisplay !== undefined && !officialDisplay.notInstalled

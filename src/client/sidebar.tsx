@@ -6,7 +6,7 @@ import { ShareSinglePluginPanel } from './ShareSinglePluginPanel.tsx'
 import { officialBundleDisplay, type HostBundleInfo } from './officialBundles.ts'
 import { buildSingleSharePluginFromOfficial, resolveSingleSharePluginForPackage, type SingleSharePlugin } from './shareCardSingle.ts'
 import { buildFavoriteFromInstalled, buildFavoriteFromOfficial, findFavoriteForPackageName } from '../favorites.ts'
-import { allCatalogPlugins, catalogIndexForInstalled, shortName } from './owned.ts'
+import { allCatalogPlugins, catalogIndexForInstalled, shortName, subscriptionOwnersOf } from './owned.ts'
 import { buildReviewPrompt } from './reviewPrompt.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots'
@@ -159,7 +159,7 @@ export function MarketDetailActions({ subject, useScope, t, stageReview, close, 
           if (pkg !== undefined) {
             const catalog = peekCatalog?.()?.catalog ?? null
             const matched = catalog !== null
-              ? catalogIndexForInstalled([pkg], allCatalogPlugins(catalog)).get(pkg.packageName)
+              ? catalogIndexForInstalled([pkg], allCatalogPlugins(catalog), { ownerRepoByPackage: subscriptionOwnersOf(catalog) }).get(pkg.packageName)
               : undefined
             candidate = buildFavoriteFromInstalled(pkg, { matched, starredAt })
           }
