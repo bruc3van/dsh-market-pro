@@ -24,10 +24,46 @@ export function normalizeRepoDirectory(raw: string): string {
   return normalized.length <= MAX_REPO_DIRECTORY_LENGTH ? normalized : ''
 }
 
+const SAFE_NPM_PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+
 /** Extract the npm package name from an npm install spec (`@scope/pkg@1.2.3` → `@scope/pkg`), or `''`. */
 export function packageNameFromInstallSpec(spec: string): string {
   const match = NPM_INSTALL_SPEC_PATTERN.exec(spec.trim())
   return match?.[1] ?? ''
+}
+
+/** Validate a lowercase npm package name with length and path-segment bounds. */
+export function isSafeNpmPackageName(name: string): boolean {
+  if (name.length === 0 || name.length > 214) return false
+  if (!SAFE_NPM_PACKAGE_NAME_PATTERN.test(name)) return false
+  const segments = name.split('/')
+  return !segments.some(seg => seg === '.' || seg === '..' || seg.startsWith('..') || seg === '@.' || seg === '@..')
+}
+
+export type InstallSourceKind = 'npm' | 'github' | 'gitee' | 'tarball' | 'other'
+
+/** Deduplicate targets by exact install spec and stably place npm targets ahead of non-npm targets. */
+export function orderInstallTargets<T extends { readonly install: string }>(targets: readonly T[]): T[] {
+  const deduped = targets.filter((entry, i) => targets.findIndex(other => other.install === entry.install) === i)
+  const npmTargets: T[] = []
+  const otherTargets: T[] = []
+  for (const entry of deduped) {
+    if (packageNameFromInstallSpec(entry.install) !== '') npmTargets.push(entry)
+    else otherTargets.push(entry)
+  }
+  return [...npmTargets, ...otherTargets]
+}
+
+/** Classify a plugin install spec into a closed transport source category. */
+export function classifyInstallSourceKind(spec: string): InstallSourceKind {
+  const trimmed = spec.trim()
+  if (trimmed === '') return 'other'
+  if (packageNameFromInstallSpec(trimmed) !== '') return 'npm'
+  const base = trimmed.split(/[#?]/, 1)[0] ?? trimmed
+  if (/\.(?:tgz|tar\.gz)$/i.test(base)) return 'tarball'
+  if (parseGitHubRepoSlug(base, { allowCodeload: true }) !== '') return 'github'
+  if (/^(?:git\+)?https:\/\/gitee\.com\//i.test(base)) return 'gitee'
+  return 'other'
 }
 
 export function expectedNpmTarget(spec: string): { name: string; version: string } | undefined {

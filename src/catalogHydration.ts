@@ -4,7 +4,12 @@
  */
 import { extractDshEngineFromRequirements } from './compatibility.ts'
 import type { MarketFeatured, MarketPlugin } from './contract.ts'
-import { packageNameFromInstallSpec, parseGitHubInstallSpec, type InstallTargetInfo } from './installInfo.ts'
+import {
+  normalizeRepoDirectory,
+  packageNameFromInstallSpec,
+  parseGitHubInstallSpec,
+  type InstallTargetInfo,
+} from './installInfo.ts'
 import { clipCatalogText, mergeUniqueKeywords, repositorySlug } from './selectionMeta.ts'
 import { deriveSubscription } from './subscription.ts'
 
@@ -23,6 +28,21 @@ export function readCategoryTable(rawTable: unknown): Array<[string, string, str
   return table
 }
 
+function extractSubscriptionRepoDirectories(rawSubscription: unknown): Map<string, string> {
+  const dirs = new Map<string, string>()
+  const plugins = (rawSubscription as { plugins?: unknown } | undefined)?.plugins
+  if (!Array.isArray(plugins)) return dirs
+  for (const raw of plugins) {
+    if (raw === null || typeof raw !== 'object') continue
+    const plugin = raw as { name?: unknown; repository?: { path?: unknown } }
+    if (typeof plugin.name !== 'string' || plugin.name.trim() === '') continue
+    const rawPath = typeof plugin.repository?.path === 'string' ? plugin.repository.path : ''
+    const dir = rawPath !== '' ? normalizeRepoDirectory(rawPath).toLowerCase() : ''
+    if (dir !== '') dirs.set(plugin.name.trim().toLowerCase(), dir)
+  }
+  return dirs
+}
+
 /**
  * Copy deduplicated artwork, search terms, and DSH compatibility targets from derived
  * subscription packages onto the corresponding `items` repository cards.
@@ -31,23 +51,27 @@ export function hydrateRepositoriesFromSubscription(
   items: MarketPlugin[],
   byName: Map<string, MarketPlugin>,
   subscription: MarketFeatured,
+  subDirByPackage?: ReadonlyMap<string, string>,
 ): void {
   const subIconByRepo = new Map<string, string>()
   const subKeywordsByRepo = new Map<string, string[]>()
   const subDownloadsByRepo = new Map<string, number>()
   const subTargetByPackage = new Map<string, InstallTargetInfo>()
   const subTargetByGitLocator = new Map<string, InstallTargetInfo>()
+  const subTargetByRepoDir = new Map<string, InstallTargetInfo | null>()
   const subRepoCount = new Map<string, number>()
-  const subSingleTargetByRepo = new Map<string, InstallTargetInfo>()
+  const subSingleTargetByRepo = new Map<string, { readonly target: InstallTargetInfo; readonly directory: string }>()
 
   for (const entry of subscription.entries) {
     const subTarget = entry.item.installInfo?.targets[0]
+    let pkgName = ''
+    let gitLoc: ReturnType<typeof parseGitHubInstallSpec> = null
     if (subTarget !== undefined) {
-      const pkgName = entry.item.packageName?.toLowerCase() ?? packageNameFromInstallSpec(subTarget.install).toLowerCase()
+      pkgName = entry.item.packageName?.toLowerCase() ?? packageNameFromInstallSpec(subTarget.install).toLowerCase()
       if (pkgName !== '' && !subTargetByPackage.has(pkgName)) {
         subTargetByPackage.set(pkgName, subTarget)
       }
-      const gitLoc = parseGitHubInstallSpec(subTarget.install)
+      gitLoc = parseGitHubInstallSpec(subTarget.install)
       if (gitLoc !== null) {
         const gitKey = `${gitLoc.repository.toLowerCase()}::${gitLoc.directory.toLowerCase()}`
         if (!subTargetByGitLocator.has(gitKey)) subTargetByGitLocator.set(gitKey, subTarget)
@@ -55,10 +79,19 @@ export function hydrateRepositoriesFromSubscription(
     }
     const key = entry.item.fullName.toLowerCase()
     if (key === '') continue
+    const entryDir = (gitLoc?.directory || (pkgName !== '' ? subDirByPackage?.get(pkgName) : '') || '').toLowerCase()
+    if (subTarget !== undefined && entryDir !== '') {
+      const repoDirKey = `${key}::${entryDir}`
+      if (!subTargetByRepoDir.has(repoDirKey)) subTargetByRepoDir.set(repoDirKey, subTarget)
+      else subTargetByRepoDir.set(repoDirKey, null)
+    }
     const nextCount = (subRepoCount.get(key) ?? 0) + 1
     subRepoCount.set(key, nextCount)
-    if (nextCount === 1 && subTarget !== undefined) subSingleTargetByRepo.set(key, subTarget)
-    else subSingleTargetByRepo.delete(key)
+    if (nextCount === 1 && subTarget !== undefined) {
+      subSingleTargetByRepo.set(key, { target: subTarget, directory: entryDir })
+    } else {
+      subSingleTargetByRepo.delete(key)
+    }
     if (entry.item.icon && !subIconByRepo.has(key)) subIconByRepo.set(key, entry.item.icon)
     if (entry.item.npmWeeklyDownloads !== undefined) {
       const previousDownloads = subDownloadsByRepo.get(key)
@@ -81,49 +114,81 @@ export function hydrateRepositoriesFromSubscription(
     let nextInstallInfo = item.installInfo
     if (item.installInfo?.mode === 'command' && item.installInfo.targets.length > 0) {
       let targetsChanged = false
-      let anyFallbackApplied = false
-      const nextTargets = item.installInfo.targets.map((target) => {
+      let anyCompatReplaced = false
+      const originalNpmSpecs = new Set(
+        item.installInfo.targets
+          .filter(target => packageNameFromInstallSpec(target.install) !== '')
+          .map(target => target.install),
+      )
+      const mappedTargets: InstallTargetInfo[] = []
+      for (const target of item.installInfo.targets) {
         const pkgName = packageNameFromInstallSpec(target.install).toLowerCase()
+        const gitLoc = parseGitHubInstallSpec(target.install)
+        const sameRepo = gitLoc === null || gitLoc.repository.toLowerCase() === key
         let matched = pkgName !== '' ? subTargetByPackage.get(pkgName) : undefined
-        if (matched === undefined) {
-          const gitLoc = parseGitHubInstallSpec(target.install)
-          if (gitLoc !== null) {
-            matched = subTargetByGitLocator.get(`${gitLoc.repository.toLowerCase()}::${gitLoc.directory.toLowerCase()}`)
+        if (matched === undefined && gitLoc !== null) {
+          matched = subTargetByGitLocator.get(`${gitLoc.repository.toLowerCase()}::${gitLoc.directory.toLowerCase()}`)
+        }
+        if (matched === undefined && gitLoc !== null && sameRepo && gitLoc.directory !== '') {
+          matched = subTargetByRepoDir.get(`${key}::${gitLoc.directory.toLowerCase()}`) ?? undefined
+        }
+        if (matched === undefined && sameRepo && subRepoCount.get(key) === 1) {
+          const single = subSingleTargetByRepo.get(key)
+          if (single !== undefined) {
+            const targetDir = gitLoc !== null ? gitLoc.directory.toLowerCase() : ''
+            const singleTargetCard = item.installInfo!.targets.length === 1
+            const redundantRootGit = gitLoc !== null && gitLoc.directory === '' && originalNpmSpecs.has(single.target.install)
+            if (targetDir === single.directory && (singleTargetCard || redundantRootGit)) {
+              matched = single.target
+            }
           }
         }
-        if (matched === undefined && item.installInfo!.targets.length === 1 && subRepoCount.get(key) === 1) {
-          matched = subSingleTargetByRepo.get(key)
+        if (matched === undefined) {
+          mappedTargets.push(target)
+          continue
         }
-        if (matched === undefined) return target
+        const upgradeGitToNpm = packageNameFromInstallSpec(target.install) === ''
+          && packageNameFromInstallSpec(matched.install) !== ''
+        if (upgradeGitToNpm && originalNpmSpecs.has(matched.install)) {
+          targetsChanged = true
+          continue
+        }
         const useFallback = !target.compatFallback && matched.compatFallback !== undefined
-        const install = useFallback ? matched.install : target.install
-        const dshEngine = useFallback ? matched.dshEngine : (target.dshEngine ?? matched.dshEngine)
-        const compatFallback = useFallback ? matched.compatFallback : target.compatFallback
-        if (useFallback) anyFallbackApplied = true
+        const useMatchedInstall = useFallback || upgradeGitToNpm
+        const replaceEngine = useFallback || (upgradeGitToNpm && matched.dshEngine !== undefined)
+        const install = useMatchedInstall ? matched.install : target.install
+        const dshEngine = replaceEngine ? matched.dshEngine : (target.dshEngine ?? matched.dshEngine)
+        const compatFallback = useMatchedInstall ? matched.compatFallback : target.compatFallback
+        if (replaceEngine) anyCompatReplaced = true
         if (install === target.install && dshEngine === target.dshEngine && compatFallback === target.compatFallback) {
-          return target
+          mappedTargets.push(target)
+          continue
         }
         targetsChanged = true
         const { dshEngine: _prevEngine, compatFallback: _prevFallback, ...baseTarget } = target
-        return {
+        mappedTargets.push({
           ...baseTarget,
           install,
           ...(dshEngine !== undefined ? { dshEngine } : {}),
           ...(compatFallback !== undefined ? { compatFallback } : {}),
-        }
-      })
+        })
+      }
+      const nextTargets = mappedTargets.filter(
+        (entry, index) => mappedTargets.findIndex(other => other.install === entry.install) === index,
+      )
+      if (nextTargets.length !== mappedTargets.length) targetsChanged = true
       if (targetsChanged) {
         // When falling back to a compatible older subscription release, drop stale
         // single-target `DSH ...` requirement lines from the incompatible latest version
         // and replace them with the selected compatible version's constraint.
-        const baseRequirements = anyFallbackApplied && nextTargets.length === 1
+        const baseRequirements = anyCompatReplaced && nextTargets.length === 1
           ? item.installInfo.requirements.filter(req => extractDshEngineFromRequirements([req]) === undefined)
           : item.installInfo.requirements
-        const sharedEngine = nextTargets[0]!.dshEngine
+        const sharedEngine = nextTargets[0]?.dshEngine
         const allShareEngine = Boolean(sharedEngine) && nextTargets.every(t => t.dshEngine === sharedEngine)
         const shouldAttachShared = allShareEngine
           && sharedEngine !== undefined
-          && (baseRequirements.length === 0 || (anyFallbackApplied && nextTargets.length === 1))
+          && (baseRequirements.length === 0 || (anyCompatReplaced && nextTargets.length === 1))
         const nextRequirements = shouldAttachShared
           ? [...baseRequirements, `DSH ${sharedEngine}`]
           : baseRequirements
@@ -172,7 +237,7 @@ export function resolveCompleteCatalogLists(options: {
 }): { readonly featured: MarketFeatured; readonly subscription: undefined; readonly protectedRepos: ReadonlySet<string> } {
   const { rawSubscription, rawEditorial, subscriptionUpdatedAt, items, byName, dshVersion, descriptionLimit, deriveFeatured } = options
   const subscription = deriveSubscription(rawSubscription, subscriptionUpdatedAt, byName, dshVersion)
-  hydrateRepositoriesFromSubscription(items, byName, subscription)
+  hydrateRepositoriesFromSubscription(items, byName, subscription, extractSubscriptionRepoDirectories(rawSubscription))
   const protectedRepos = new Set<string>()
   const subRepoCount = new Map<string, number>()
   for (const entry of subscription.entries) {

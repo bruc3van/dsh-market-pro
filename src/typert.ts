@@ -149,6 +149,16 @@ export const TYPERT_MANIFEST: TypertContribution = {
             name: 'getFeaturedSkills',
             signature: 'getFeaturedSkills(): Promise<FeaturedSkillsCatalogResult>',
           },
+          {
+            kind: 'method',
+            name: 'resolvePreferredRegistry',
+            signature: 'resolvePreferredRegistry(signal: AbortSignal): Promise<PreferredRegistryResult>',
+          },
+          {
+            kind: 'method',
+            name: 'resolveNpmFallback',
+            signature: 'resolveNpmFallback(request: ResolveNpmFallbackRequest, signal: AbortSignal): Promise<VerifiedNpmFallbackResult>',
+          },
         ],
         types: [],
       },

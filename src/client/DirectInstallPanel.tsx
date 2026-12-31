@@ -3,7 +3,14 @@ import { FavoriteStarIcon } from './FavoritesCards.tsx'
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { IconCloseOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import { evaluateTargetsCompatibility } from '../compatibility.ts'
-import type { MarketInstalledPackage, MarketPlugin } from '../contract.ts'
+import type {
+  MarketInstalledPackage,
+  MarketPlugin,
+  ResolveNpmFallbackRequest,
+  VerifiedNpmFallbackResult,
+} from '../contract.ts'
+import { packageNameFromInstallSpec, parseGitHubInstallSpec } from '../installInfo.ts'
+import { isPublicNpmRegistryUrl } from '../registryPolicy.ts'
 import { isSafeVersion } from '../shapes.ts'
 import type { MarketLocale } from './copy.ts'
 import {
@@ -27,19 +34,21 @@ import {
   OFFICIAL_NPM_REGISTRY,
   isNpmmirrorRegistryUrl,
   readStoredRegistry,
+  resolveStoredRegistryRunOptions,
   writeStoredRegistry,
 } from './registryMemory.ts'
 import { installedReviewTargets, type ReviewTarget } from './reviewPrompt.ts'
 import { PluginLogo } from './PluginLogo.tsx'
 
 /** One shared installation remains observable if the recommendation page remounts. */
-export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex, dshVersion, starred = false, onToggleFavorite, t, onClose, onBackground, onInstalled, onReview, onAgentInstall, reviewBusy, reviewAvailable, reviewMessage }: {
+export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex, dshVersion, starred = false, onToggleFavorite, resolveNpmFallback, t, onClose, onBackground, onInstalled, onReview, onAgentInstall, reviewBusy, reviewAvailable, reviewMessage }: {
   open?: boolean
   item: MarketPlugin | null; installer: DirectInstaller
   ownedIndex?: ReadonlyMap<string, MarketInstalledPackage>
   dshVersion?: string
   starred?: boolean
   onToggleFavorite?: (item: MarketPlugin) => void
+  resolveNpmFallback?: (request: ResolveNpmFallbackRequest, signal?: AbortSignal) => Promise<VerifiedNpmFallbackResult>
   t: MarketLocale
   onClose: () => void; onBackground?: () => void; onInstalled: () => void
   onReview: (targets: ReviewTarget[]) => Promise<boolean>
@@ -50,6 +59,7 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
   const [selected, setSelected] = useState<number[]>([0])
   const [submitted, setSubmitted] = useState(false)
   const [dismissed, setDismissed] = useState(false)
+  const [npmFallback, setNpmFallback] = useState<Extract<VerifiedNpmFallbackResult, { status: 'found' }> | null>(null)
   const ownedIndexRef = useRef(ownedIndex)
   ownedIndexRef.current = ownedIndex
   const dshVersionRef = useRef(dshVersion)
@@ -61,12 +71,20 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
     : !dismissed && (item !== null || (state.phase !== 'idle' && state.origin !== 'manual'))
   const busy = ['checking', 'installing', 'cancelling', 'unknown'].includes(state.phase)
   const itemTargets = installChoices(item?.installInfo?.targets ?? [])
+  const itemPackageLower = item?.packageName?.toLowerCase() ?? ''
+  const matchesItemSpec = (spec: string): boolean =>
+    spec !== '' && (
+      itemTargets.some(target => target.install === spec)
+      || (itemPackageLower !== '' && packageNameFromInstallSpec(spec).toLowerCase() === itemPackageLower)
+    )
   const catalogStateMatchesItem = state.origin !== 'manual'
     && state.phase !== 'idle'
     && item !== null
     && (
-      (state.spec !== '' && itemTargets.some(target => target.install === state.spec))
-      || state.queue.some(entry => itemTargets.some(target => target.install === entry.spec))
+      matchesItemSpec(state.spec)
+      || state.queue.some(entry =>
+        matchesItemSpec(entry.spec)
+        || (entry.originalSpec !== undefined && matchesItemSpec(entry.originalSpec)))
     )
   const visibleItem = busy && !submitted && !catalogStateMatchesItem ? null : item
   const dismiss = () => { setDismissed(true); installer.reset(); onClose() }
@@ -136,18 +154,38 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
   const start = () => {
     if (!chosen.length) return
     setSubmitted(true)
-    const remembered = readStoredRegistry()
-    const registryOption = remembered?.kind === 'offered' && remembered.registry === null
-      ? { registry: null }
-      : typeof remembered?.registry === 'string' && remembered.registry.trim() !== ''
-        ? { registry: remembered.registry.trim() }
-        : undefined
-    const autoFallbackRegistry = remembered === null || remembered.kind === 'offered'
-    void installer.start(chosen.map(target => target.install), {
-      ...registryOption,
-      ...(autoFallbackRegistry ? { autoFallbackRegistry: true } : {}),
-    })
+    setNpmFallback(null)
+    void installer.start(chosen.map(target => target.install), resolveStoredRegistryRunOptions())
   }
+  const canProbeNpmFallback = open
+    && showResult
+    && state.phase === 'failed'
+    && (failureHint === 'git-network' || failureHint === 'git-missing')
+    && parseGitHubInstallSpec(state.spec) !== null
+    && resolveNpmFallback !== undefined
+  const fallbackPackageName = visibleItem?.packageName
+  useEffect(() => {
+    if (!canProbeNpmFallback) {
+      setNpmFallback(null)
+      return
+    }
+    const controller = new AbortController()
+    let active = true
+    setNpmFallback(null)
+    void resolveNpmFallback({
+      spec: state.spec,
+      ...(fallbackPackageName ? { packageName: fallbackPackageName } : {}),
+    }, controller.signal).then((result) => {
+      if (!active || controller.signal.aborted) return
+      setNpmFallback(result.status === 'found' ? result : null)
+    }).catch(() => {
+      if (active) setNpmFallback(null)
+    })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [canProbeNpmFallback, state.spec, fallbackPackageName, resolveNpmFallback])
   const reviewTargets = showResult && !busy ? installedReviewTargets(state) : []
   const showAgentFallback = showResult
     && state.phase === 'failed'
@@ -220,8 +258,22 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
         t={t}
       />
     )}
+    {npmFallback !== null && showResult && state.phase === 'failed' && (
+      <div className="dsh_market_compatBanner" data-tone="info" role="status">
+        <strong>{t('direct.npmFallbackTitle')}</strong>
+        <p>
+          {npmFallback.versionDiffers && npmFallback.expectedVersion
+            ? t('direct.npmFallbackVersionDiff', {
+              spec: npmFallback.spec,
+              version: npmFallback.version,
+              expected: npmFallback.expectedVersion,
+            })
+            : t('direct.npmFallbackFound', { spec: npmFallback.spec })}
+        </p>
+      </div>
+    )}
     {showResult && state.queue.length > 1 && <ul className="dsh_market_installQueue" aria-label={t('direct.progress')}>
-      {state.queue.map(entry => <li key={entry.spec}>
+      {state.queue.map(entry => <li key={entry.originalSpec ?? entry.spec}>
         <span>{installLabel(entry.spec)}</span>
         <small>{entry.phase === 'idle' ? t('direct.notStarted') : entry.application && entry.application !== 'failed'
           ? t(`direct.${entry.application as 'applied' | 'restart-required' | 'overridden' | 'cancelled'}`) : t(`direct.${entry.phase}`)}</small>
@@ -268,7 +320,20 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
     {visibleItem && showDetails && <details className="dsh_market_installDetails" key={visibleItem.packageName || visibleItem.fullName} open={available}>
       <summary>{t('direct.more')}<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></summary>
       <div className="dsh_market_installDetailsBody">
-        {detailTargets.map(target => <div key={target.install} className="dsh_market_installTarget"><code>{target.install}</code>{target.note && <p>{target.note}</p>}</div>)}
+        {detailTargets.map(target => {
+          const sourceLabel = packageNameFromInstallSpec(target.install) !== ''
+            ? t('direct.source.npm')
+            : parseGitHubInstallSpec(target.install) !== null
+              ? t('direct.source.github')
+              : ''
+          return (
+            <div key={target.install} className="dsh_market_installTarget">
+              <code>{target.install}</code>
+              {sourceLabel !== '' && <p>{sourceLabel}</p>}
+              {target.note && <p>{target.note}</p>}
+            </div>
+          )
+        })}
         {info?.requirements.length ? <ul className="dsh_market_installRequirements">{info.requirements.map((r, i) => <li key={i}>{r}</li>)}</ul> : null}
         {info?.note && <p>{info.note}</p>}
         {manual && <p>{manual}</p>}
@@ -351,8 +416,40 @@ export function DirectInstallPanel({ open: openProp, item, installer, ownedIndex
               {reviewBusy ? t('installing') : t('direct.agentInstall')}
             </MarketButton>
           )}
+          {npmFallback !== null && showResult && state.phase === 'failed' && !isIncompatFailure && (
+            <MarketButton
+              size="md"
+              intent="primary"
+              onClick={() => {
+                const candidate = npmFallback
+                const stored = readStoredRegistry()
+                setNpmFallback(null)
+                void installer.retry({
+                  spec: candidate.spec,
+                  registry: candidate.registry,
+                  autoFallbackRegistry: stored?.kind !== 'custom' && isPublicNpmRegistryUrl(candidate.registry),
+                }).then(() => {
+                  const latest = installer.getSnapshot()
+                  if (
+                    latest.origin !== 'manual'
+                    && latest.phase === 'done'
+                    && (latest.application === 'applied' || latest.application === 'restart-required')
+                  ) {
+                    const settledRegistry = typeof latest.registry === 'string' && latest.registry.trim() !== ''
+                      ? latest.registry.trim()
+                      : candidate.registry
+                    if (readStoredRegistry()?.kind !== 'custom' && isPublicNpmRegistryUrl(settledRegistry)) {
+                      writeStoredRegistry({ kind: 'offered', registry: settledRegistry })
+                    }
+                  }
+                })
+              }}
+            >
+              {t('direct.retryNpmFallback')}
+            </MarketButton>
+          )}
           {!isIncompatFailure && !allRemainingIncompatible && (
-            <MarketButton size="md" intent="primary" disabled={!chosen.length && !showResult} onClick={showResult && state.phase === 'failed' ? () => { void installer.retry() } : start}>{showResult && state.phase === 'failed' ? t('direct.retry') : `${t('direct.confirm')}${chosen.length > 1 ? ` (${chosen.length})` : ''}`}</MarketButton>
+            <MarketButton size="md" intent={npmFallback !== null && showResult && state.phase === 'failed' ? 'secondary' : 'primary'} disabled={!chosen.length && !showResult} onClick={showResult && state.phase === 'failed' ? () => { void installer.retry() } : start}>{showResult && state.phase === 'failed' ? t('direct.retry') : `${t('direct.confirm')}${chosen.length > 1 ? ` (${chosen.length})` : ''}`}</MarketButton>
           )}
         </>
         : <>

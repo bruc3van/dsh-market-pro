@@ -36,8 +36,10 @@ import type {
   PluginReleaseNotesReader,
   PluginReleaseNotesRequest,
   PluginReleaseNotesResult,
+  PreferredRegistryResult,
   RecentNpmVersionsResult,
   RemoveFavoriteRequest,
+  ResolveNpmFallbackRequest,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   SetInstalledEnabledUpdate,
@@ -48,6 +50,7 @@ import type {
   TelemetryClientEvent,
   UninstallInstalledUpdate,
   UpsertFavoritesRequest,
+  VerifiedNpmFallbackResult,
 } from './contract.ts'
 
 /** Market service: the reduced catalog, the plugin's durable settings, and the installed-panel verbs. */
@@ -87,6 +90,10 @@ export class SafeMarketRuntime extends TypertRemoteService {
       readonly getShareCardArt: (request: ShareCardArtRequest) => Promise<ShareCardArtResult>
       readonly getFeaturedMcp: () => Promise<FeaturedMcpCatalogResult>
       readonly getFeaturedSkills: () => Promise<FeaturedSkillsCatalogResult>
+    },
+    private readonly installSupport?: {
+      readonly resolvePreferredRegistry?: (signal: AbortSignal) => Promise<PreferredRegistryResult>
+      readonly resolveNpmFallback?: (request: ResolveNpmFallbackRequest, signal: AbortSignal) => Promise<VerifiedNpmFallbackResult>
     },
   ) {
     super(ctx, 'dshMarketPro')
@@ -360,5 +367,21 @@ export class SafeMarketRuntime extends TypertRemoteService {
   async getFeaturedSkills(): Promise<FeaturedSkillsCatalogResult> {
     if (this.assets === undefined) return { items: [], ownerAvatarIds: {} }
     return await this.assets.getFeaturedSkills()
+  }
+
+  /** Probe whether the public npmmirror registry should be tried ahead of npmjs for unconfigured hosts. */
+  @Remote
+  async resolvePreferredRegistry(signal: AbortSignal): Promise<PreferredRegistryResult> {
+    if (this.installSupport?.resolvePreferredRegistry === undefined) return { registry: null }
+    return await this.installSupport.resolvePreferredRegistry(signal)
+  }
+
+  /** Resolve a repository-verified npm bundle alternative for a GitHub install target. */
+  @Remote
+  async resolveNpmFallback(request: ResolveNpmFallbackRequest, signal: AbortSignal): Promise<VerifiedNpmFallbackResult> {
+    if (this.installSupport?.resolveNpmFallback === undefined) {
+      return { status: 'none', reason: 'network' }
+    }
+    return await this.installSupport.resolveNpmFallback(request, signal)
   }
 }

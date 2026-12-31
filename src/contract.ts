@@ -12,7 +12,7 @@
  */
 import { z } from 'zod'
 import { boundDshEngineRange, isDshVersionRequirementKey } from './compatibility.ts'
-import { isInstallSpec, MAX_REPO_DIRECTORY_LENGTH, normalizeRepoDirectory, type InstallInfo } from './installInfo.ts'
+import { isInstallSpec, isSafeNpmPackageName, MAX_REPO_DIRECTORY_LENGTH, normalizeRepoDirectory, type InstallInfo } from './installInfo.ts'
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol'
 import { FEATURED_MCP_CATEGORIES, type FeaturedMcpServer } from './mcpFeaturedLogic.ts'
 import { FEATURED_SKILL_CATEGORIES, type FeaturedSkill } from './skillsFeaturedLogic.ts'
@@ -365,6 +365,7 @@ export type TelemetryShareCardTheme = 'postcard' | 'light' | 'dark' | 'whale-chi
 export type TelemetryShareCardMode = 'stack' | 'single'
 export type TelemetryShareCardResult = 'ok' | 'failed'
 export type TelemetryEcosystemLinkKind = 'github' | 'homepage'
+export type TelemetryInstallSourceKind = 'npm' | 'github' | 'gitee' | 'tarball' | 'other'
 export type TelemetryErrorCode =
   | 'compat'
   | 'unsupported_platform'
@@ -405,6 +406,8 @@ export type TelemetryClientEvent =
     readonly result: 'ok' | 'failed'
     readonly errorCode?: TelemetryErrorCode
     readonly errorDetail?: string
+    readonly sourceKind?: TelemetryInstallSourceKind
+    readonly isRetry?: boolean
   }
   | {
     readonly kind: 'mcp_install'
@@ -589,6 +592,31 @@ export type RecentNpmVersionsResult =
     readonly packageName: string
     readonly problem: 'not-downgradable' | 'not-npm' | 'not-found' | 'network' | 'unknown'
     readonly reason: string
+  }
+
+export interface PreferredRegistryResult {
+  readonly registry: string | null
+}
+
+export interface ResolveNpmFallbackRequest {
+  readonly spec: string
+  readonly packageName?: string
+  readonly expectedVersion?: string
+}
+
+export type VerifiedNpmFallbackResult =
+  | {
+    readonly status: 'found'
+    readonly packageName: string
+    readonly version: string
+    readonly spec: string
+    readonly registry: string
+    readonly expectedVersion?: string
+    readonly versionDiffers: boolean
+  }
+  | {
+    readonly status: 'none'
+    readonly reason: 'not-github' | 'no-candidate-package' | 'not-found' | 'not-bundle' | 'repository-mismatch' | 'incompatible' | 'network'
   }
 
 const compatFallbackSchema = z.object({
@@ -895,6 +923,7 @@ const telemetryErrorCodeSchema = z.enum([
 ])
 
 const telemetryErrorDetailSchema = z.string().regex(TELEMETRY_ERROR_DETAIL_PATTERN)
+export const telemetryInstallSourceKindSchema = z.enum(['npm', 'github', 'gitee', 'tarball', 'other'])
 
 /** Strict wire codec for client-reported anonymous telemetry events. */
 export const telemetryClientEventSchema = z.discriminatedUnion('kind', [
@@ -910,6 +939,8 @@ export const telemetryClientEventSchema = z.discriminatedUnion('kind', [
     result: z.enum(['ok', 'failed']),
     errorCode: telemetryErrorCodeSchema.optional(),
     errorDetail: telemetryErrorDetailSchema.optional(),
+    sourceKind: telemetryInstallSourceKindSchema.optional(),
+    isRetry: z.boolean().optional(),
   }).readonly(),
   z.object({
     kind: z.literal('mcp_install'),
@@ -1329,6 +1360,42 @@ const pluginReleaseNotesRequestSchema = z.object({
   packageName: packageNameSchema,
   version: z.string().refine(isSafeVersion),
 }).readonly()
+
+export const preferredRegistryResultSchema = z.object({
+  registry: z.union([z.string().max(512), z.null()]),
+}).readonly()
+
+const safeNpmPackageNameSchema = z.string().max(214).refine(isSafeNpmPackageName)
+
+export const resolveNpmFallbackRequestSchema = z.object({
+  spec: z.string().min(1).max(2048),
+  packageName: safeNpmPackageNameSchema.optional(),
+  expectedVersion: z.string().max(80).optional(),
+}).readonly()
+
+export const verifiedNpmFallbackResultSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('found'),
+    packageName: safeNpmPackageNameSchema,
+    version: z.string().max(80),
+    spec: z.string().max(320),
+    registry: z.string().max(512),
+    expectedVersion: z.string().max(80).optional(),
+    versionDiffers: z.boolean(),
+  }).readonly(),
+  z.object({
+    status: z.literal('none'),
+    reason: z.enum([
+      'not-github',
+      'no-candidate-package',
+      'not-found',
+      'not-bundle',
+      'repository-mismatch',
+      'incompatible',
+      'network',
+    ]),
+  }).readonly(),
+])
 
 const pluginReleaseNotesResultSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('ready'), text: z.string().max(32_000), url: z.string().max(512).refine(isSafeGitHubReleaseUrl) }),
@@ -2084,6 +2151,45 @@ export const SAFE_MARKET_INVOCATIONS: readonly InvocationDescriptor[] = [
       mode: 'strict',
       typeSymbol: 'dsh-market-pro#FeaturedSkillsCatalogResult',
       create: () => featuredSkillsCatalogResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/resolvePreferredRegistry',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'resolvePreferredRegistry',
+    invocation: { kind: 'direct' },
+    parameters: [],
+    cancellation: { parameter: 'signal' },
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#PreferredRegistryResult',
+      create: () => preferredRegistryResultSchema,
+    },
+  },
+  {
+    id: 'dsh-market-pro#dshMarketPro/resolveNpmFallback',
+    service: 'dshMarketPro',
+    namespace: 'dshMarketPro',
+    method: 'resolveNpmFallback',
+    invocation: { kind: 'direct' },
+    parameters: [
+      {
+        name: 'request',
+        wire: 'request',
+        source: 'json',
+        codec: {
+          mode: 'strict',
+          typeSymbol: 'dsh-market-pro#ResolveNpmFallbackRequest',
+          create: () => resolveNpmFallbackRequestSchema,
+        },
+      },
+    ],
+    cancellation: { parameter: 'signal' },
+    result: {
+      mode: 'strict',
+      typeSymbol: 'dsh-market-pro#VerifiedNpmFallbackResult',
+      create: () => verifiedNpmFallbackResultSchema,
     },
   },
 ]

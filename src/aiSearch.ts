@@ -21,7 +21,7 @@ import { activeHeatScore, daysInMonth, effectiveWeeklyDownloads, isAnomalousDown
 import { clip, INVISIBLE_INJECTION_PATTERN, sanitizeUntrustedText } from './aiSanitize.ts'
 import type { AiOfficialConnectorsReport } from './aiConnectors.ts'
 import { buildAiEnvironment, type AiEnvironmentResult } from './aiEnvironment.ts'
-import { packageNameFromInstallSpec } from './installInfo.ts'
+import { orderInstallTargets, packageNameFromInstallSpec } from './installInfo.ts'
 import { ownedBy, ownedIndexOf } from './ownedMatch.ts'
 import { FEATURED_CATEGORY, SUBSCRIPTION_CATEGORY } from './shapes.ts'
 
@@ -237,7 +237,7 @@ function toSummary(
   const status = installStatusOf(item)
   const owned = matchInstalled(lookup, item)
   const targets = status === 'command' && item.installInfo !== undefined
-    ? item.installInfo.targets.slice(0, maxTargets).map(target => {
+    ? orderInstallTargets(item.installInfo.targets).slice(0, maxTargets).map(target => {
       const note = clip(target.note, 100)
       return note === '' ? { install: target.install } : { install: target.install, note }
     })

@@ -27,6 +27,7 @@ import type {
   TelemetryEcosystemLinkKind,
   TelemetryErrorCode,
   TelemetryHostKind,
+  TelemetryInstallSourceKind,
   TelemetryLocale,
   TelemetryOs,
   TelemetryShareCardAction,
@@ -60,6 +61,7 @@ const SHARE_EXECUTION_ACTIONS = new Set<TelemetryShareCardAction>([
   'copy_text',
 ])
 const ECOSYSTEM_LINK_KINDS = new Set<TelemetryEcosystemLinkKind>(['github', 'homepage'])
+const INSTALL_SOURCE_KINDS = new Set<TelemetryInstallSourceKind>(['npm', 'github', 'gitee', 'tarball', 'other'])
 
 export interface TelemetryStoragePort {
   read(): {
@@ -110,6 +112,8 @@ export interface TelemetryReporter {
     readonly result: 'ok' | 'failed'
     readonly errorCode?: TelemetryErrorCode
     readonly errorDetail?: string
+    readonly sourceKind?: TelemetryInstallSourceKind
+    readonly isRetry?: boolean
   }): void
   reportMcpInstall(input: {
     readonly target: string
@@ -509,6 +513,8 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     result: 'ok' | 'failed',
     errorCode?: TelemetryErrorCode,
     errorDetail?: string,
+    sourceKind?: TelemetryInstallSourceKind,
+    isRetry?: boolean,
   ): Promise<void> => enqueueFeedback(async () => {
     if (options.storage.ready !== undefined) {
       await options.storage.ready.catch(() => undefined)
@@ -526,6 +532,12 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       && TELEMETRY_ERROR_DETAIL_PATTERN.test(errorDetail)
       ? errorDetail
       : undefined
+    const safeSourceKind = event === 'plugin_install'
+      && sourceKind !== undefined
+      && INSTALL_SOURCE_KINDS.has(sourceKind)
+      ? sourceKind
+      : undefined
+    const safeIsRetry = event === 'plugin_install' && isRetry === true ? true : undefined
     await dispatchEvent('feedback', {
       v: 1,
       event,
@@ -538,6 +550,8 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       target,
       mode,
       result,
+      ...(safeSourceKind !== undefined ? { sourceKind: safeSourceKind } : {}),
+      ...(safeIsRetry === true ? { isRetry: true } : {}),
       ...(result === 'failed' ? { errorCode: errorCode ?? 'unknown' } : {}),
       ...(safeErrorDetail !== undefined ? { errorDetail: safeErrorDetail } : {}),
     })
@@ -642,7 +656,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
       if (event.kind === 'plugin_install') {
         const cleanTarget = sanitizePluginTarget(event.target, pluginTargetResolver)
         if (cleanTarget === 'custom') return
-        void sendFeedback('plugin_install', cleanTarget, event.mode, event.result, event.errorCode, event.errorDetail)
+        void sendFeedback('plugin_install', cleanTarget, event.mode, event.result, event.errorCode, event.errorDetail, event.sourceKind, event.isRetry)
         return
       }
       if (event.kind === 'mcp_install') {
@@ -671,7 +685,7 @@ export function createTelemetryReporter(options: TelemetryOptions): TelemetryRep
     reportPluginInstall(input) {
       const cleanTarget = sanitizePluginTarget(input.target, pluginTargetResolver)
       if (cleanTarget === 'custom') return
-      void sendFeedback('plugin_install', cleanTarget, input.mode, input.result, input.errorCode, input.errorDetail)
+      void sendFeedback('plugin_install', cleanTarget, input.mode, input.result, input.errorCode, input.errorDetail, input.sourceKind, input.isRetry)
     },
 
     reportMcpInstall(input) {

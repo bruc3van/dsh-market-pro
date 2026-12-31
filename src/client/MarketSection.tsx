@@ -71,10 +71,15 @@ import type {
   MarketPlugin,
   MarketSkillsResult,
   PluginReleaseNotesReader,
+  ResolveNpmFallbackRequest,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   TelemetryEcosystemLinkKind,
+  VerifiedNpmFallbackResult,
 } from '../contract.ts'
+import { packageNameFromInstallSpec, parseGitHubInstallSpec } from '../installInfo.ts'
+import { installChoices } from './installTargets.ts'
+import { resolveStoredRegistryRunOptions } from './registryMemory.ts'
 import {
   buildFavoriteFromCatalog,
   buildFavoriteFromInstalled,
@@ -172,6 +177,7 @@ export type MarketTaskTarget =
 /** Injected business face: the live source and the section's verbs. */
 export interface MarketSectionInjected {
   directInstaller?: DirectInstaller
+  resolveNpmFallback?: (request: ResolveNpmFallbackRequest, signal?: AbortSignal) => Promise<VerifiedNpmFallbackResult>
   officialBundles?: OfficialBundlesController
   officialConnectors?: OfficialConnectorsController
   connectorAccounts?: ConnectorAccountsController
@@ -2798,6 +2804,16 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
             const displayTitle = (english ? item.titleEn : item.titleZh) || item.name
             const starred = favoritesState !== null && findFavoriteForCatalog(favoritesState.index, item) !== undefined
             const showGitHubStars = reason === undefined && item.category !== FEATURED_CATEGORY && item.category !== SUBSCRIPTION_CATEGORY
+            const primaryInstallSpec = item.installInfo?.mode === 'command' && item.installInfo.targets.length > 0
+              ? installChoices(item.installInfo.targets)[0]?.install ?? ''
+              : ''
+            const cardSourceKind = primaryInstallSpec === ''
+              ? undefined
+              : packageNameFromInstallSpec(primaryInstallSpec) !== ''
+                ? 'npm'
+                : parseGitHubInstallSpec(primaryInstallSpec) !== null
+                  ? 'github'
+                  : undefined
             return (
               <li key={marketKey(item)} className="dsh_market_card dsh_market_catalogCard">
                 <div className="dsh_market_head">
@@ -2826,6 +2842,14 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
                 </div>
                 <p className="dsh_market_meta">
                   <span className="dsh_market_categoryTag">{english ? item.categoryEn : item.categoryZh}</span>
+                  {cardSourceKind !== undefined && (
+                    <span
+                      className="dsh_market_categoryTag"
+                      title={t(cardSourceKind === 'npm' ? 'card.source.npmHint' : 'card.source.githubHint')}
+                    >
+                      {t(cardSourceKind === 'npm' ? 'card.source.npm' : 'card.source.github')}
+                    </span>
+                  )}
                   {showGitHubStars && (
                     <span className="dsh_market_categoryTag dsh_market_metaStarTag" title={`${String(item.stars)} ${t('stars')}`}>
                       {`★ ${starCount(item.stars)}`}
@@ -2974,7 +2998,7 @@ const MIN_BATCH_UPDATE_COUNT = 2
 
 export function MarketSection({
   useScope, updateSettings, retrySettings, loadCatalog, peekCatalog, getPluginReleaseNotes, listSkills, skillsSession, installFeaturedSkill, deleteInstalledSkill, canOpenFolder, openFolder, install, installIntoNewWorkspace, chooseWorkspace, directoryBrowser, workspaceReadiness,
-  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, officialBundles, officialConnectors, connectorAccounts, pluginUpdater, pluginDowngrader, batchUninstaller, skillInstaller, favorites, notifications, subscribeTaskFocus, reportShareCard, reportEcosystemClick, getShareNickname, mcp, close, t,
+  listInstalled, subscribeInstalledChanges, setInstalledEnabled, uninstallInstalled, directInstaller, resolveNpmFallback, officialBundles, officialConnectors, connectorAccounts, pluginUpdater, pluginDowngrader, batchUninstaller, skillInstaller, favorites, notifications, subscribeTaskFocus, reportShareCard, reportEcosystemClick, getShareNickname, mcp, close, t,
 }: MarketSectionProps): ReactElement {
   const snapshot = useScope(value => value)
   // The slot props carry a translate function, not a locale tag; the
@@ -3053,6 +3077,7 @@ export function MarketSection({
     const { title } = officialBundleDisplay(bundle, english)
     setOverlay({ kind: 'manual-install' })
     void directInstaller.startManual(bundle.installTarget.spec, {
+      ...resolveStoredRegistryRunOptions(),
       saveExact: !bundle.installTarget.spec.startsWith('link:'),
       enabled,
       title,
@@ -3063,6 +3088,7 @@ export function MarketSection({
     const title = english ? row.entry.titleEn : row.entry.titleZh
     setOverlay({ kind: 'manual-install' })
     void directInstaller.startManual(row.installSpec, {
+      ...resolveStoredRegistryRunOptions(),
       saveExact: true,
       enabled,
       title,
@@ -3080,6 +3106,7 @@ export function MarketSection({
     if (!directInstaller || isMutationBlocked('manual-install')) return
     setOverlay({ kind: 'manual-install' })
     void directInstaller.startManual(spec, {
+      ...resolveStoredRegistryRunOptions(),
       saveExact: !spec.startsWith('link:'),
       enabled: true,
       title,
@@ -3801,6 +3828,7 @@ export function MarketSection({
       {directInstaller && <DirectInstallPanel open={overlay.kind === 'direct-install'} item={directItem} installer={directInstaller} ownedIndex={ownedIndex} dshVersion={snapshot.dshVersion}
         starred={directItem !== null && favoritesState !== null && findFavoriteForCatalog(favoritesState.index, directItem) !== undefined}
         onToggleFavorite={favorites ? toggleDirectItemFavorite : undefined}
+        resolveNpmFallback={resolveNpmFallback}
         t={t}
         onClose={closeInstallPanel}
         onBackground={() => {

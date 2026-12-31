@@ -11,6 +11,11 @@ import {
   shouldRefreshInstalledAfterDirect,
   type InstallHost,
 } from '../src/client/directInstall.ts'
+import {
+  REGISTRY_MEMORY_KEY,
+  resolveStoredRegistryRunOptions,
+  writeStoredRegistry,
+} from '../src/client/registryMemory.ts'
 import { installChoices } from '../src/client/installTargets.ts'
 import { ownedIndexOf } from '../src/client/owned.ts'
 import { parseInstallInfo, isInstallSpec } from '../src/installInfo.ts'
@@ -384,7 +389,7 @@ test('directInstaller does not report build-approval pauses as failed outcomes',
   assert.deepEqual(outcomes, [])
   await installer.approve()
   assert.equal(installer.getSnapshot().phase, 'done')
-  assert.deepEqual(outcomes, [{ spec: 'demo-native-plugin', result: 'ok', message: '' }])
+  assert.deepEqual(outcomes, [{ spec: 'demo-native-plugin', result: 'ok', message: '', sourceKind: 'npm' }])
 })
 
 test('directInstaller surfaces structured inspectProblem and packageResult failure hints to onOutcome', async () => {
@@ -802,4 +807,408 @@ test('autoFallbackRegistry retries npm inspect against alternate registry on net
   assert.equal(throwingFallbackInstaller.getSnapshot().inspectError?.problem, 'timeout')
   assert.equal(throwingFallbackInstaller.getSnapshot().inspectError?.reason, 'ETIMEDOUT')
   assert.equal(outcomes[0]?.inspectProblem, 'timeout')
+})
+
+test('resolvePreferredRegistry fast-path applies to default catalog/manual installs and preserves explicit registries', async () => {
+  const inspectedRegistries: Array<string | null | undefined> = []
+  const installer = createDirectInstaller(
+    () => host({
+      inspect: async (_spec, options) => {
+        inspectedRegistries.push(options.registry)
+        return {
+          ok: true,
+          value: { status: 'accepted', kind: 'registry', bundle: true, registry: options.registry ?? 'https://registry.npmjs.org/' },
+        }
+      },
+    }),
+    undefined,
+    { resolvePreferredRegistry: async () => 'https://registry.npmmirror.com/' },
+  )
+
+  await installer.start('demo-pkg', { autoFallbackRegistry: true })
+  assert.deepEqual(inspectedRegistries, ['https://registry.npmmirror.com/'])
+
+  inspectedRegistries.length = 0
+  await installer.startManual('demo-pkg', { autoFallbackRegistry: true })
+  assert.deepEqual(inspectedRegistries, ['https://registry.npmmirror.com/'])
+
+  // Explicit registry: null or concrete URL must NOT be overridden by resolvePreferredRegistry.
+  inspectedRegistries.length = 0
+  await installer.startManual('demo-pkg', { registry: null, autoFallbackRegistry: true })
+  assert.deepEqual(inspectedRegistries, [null])
+
+  inspectedRegistries.length = 0
+  await installer.startManual('demo-pkg', { registry: 'https://registry.npmjs.org/', autoFallbackRegistry: true })
+  assert.deepEqual(inspectedRegistries, ['https://registry.npmjs.org/'])
+
+  inspectedRegistries.length = 0
+  await installer.startManual('demo-pkg', { registry: 'https://private.corp.example/npm/', autoFallbackRegistry: false })
+  assert.deepEqual(inspectedRegistries, ['https://private.corp.example/npm/'])
+})
+
+test('install-stage single-shot alternate-registry auto-retry recovers registry timeouts and skips non-registry failures', async () => {
+  const installRegistries: Array<string | null | undefined> = []
+  const recovered: string[] = []
+  const outcomes: Array<Record<string, unknown>> = []
+
+  const retryingInstaller = createDirectInstaller(
+    () => host({
+      inspect: async (_spec, options) => ({
+        ok: true,
+        value: { status: 'accepted', kind: 'registry', bundle: true, registry: options.registry ?? 'https://registry.npmjs.org/' },
+      }),
+      installBundle: async (_spec, options) => {
+        installRegistries.push(options?.registry)
+        if (options?.registry === 'https://registry.npmmirror.com/') {
+          return { ok: true, value: { application: 'applied' } }
+        }
+        return {
+          ok: true,
+          value: {
+            application: 'failed',
+            stage: 'install',
+            registries: ['https://registry.npmjs.org/'],
+            packageResult: {
+              kind: 'package-manager-error',
+              timedOut: true,
+              output: 'PNPM_IDLE_TIMEOUT',
+            },
+          },
+        }
+      },
+    }),
+    outcome => { outcomes.push(outcome as unknown as Record<string, unknown>) },
+    { onRegistryRecovered: registry => { recovered.push(registry) } },
+  )
+
+  await retryingInstaller.start('demo-pkg', { autoFallbackRegistry: true })
+  assert.equal(retryingInstaller.getSnapshot().phase, 'done')
+  assert.deepEqual(installRegistries, ['https://registry.npmjs.org/', 'https://registry.npmmirror.com/'])
+  assert.deepEqual(recovered, ['https://registry.npmmirror.com/'])
+  assert.equal(outcomes.length, 1)
+  assert.equal(outcomes[0]?.result, 'ok')
+  assert.equal(outcomes[0]?.sourceKind, 'npm')
+
+  // Git spec failing at transitive registry dependency resolution also retries alternate registry once.
+  const gitRegistries: Array<string | null | undefined> = []
+  const gitInstaller = createDirectInstaller(
+    () => host({
+      inspect: async () => ({
+        ok: true,
+        value: { status: 'accepted', kind: 'git', bundle: true, registry: null },
+      }),
+      installBundle: async (_spec, options) => {
+        gitRegistries.push(options?.registry)
+        if (options?.registry === 'https://registry.npmmirror.com/') {
+          return { ok: true, value: { application: 'applied' } }
+        }
+        return {
+          ok: true,
+          value: {
+            application: 'failed',
+            stage: 'install',
+            failedAt: 'registry',
+            registries: ['https://registry.npmjs.org/'],
+            packageResult: {
+              kind: 'network-error',
+              output: 'ETIMEDOUT',
+            },
+          },
+        }
+      },
+    }),
+  )
+  await gitInstaller.start('https://github.com/owner/repo#a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2', { autoFallbackRegistry: true })
+  assert.equal(gitInstaller.getSnapshot().phase, 'done')
+  assert.deepEqual(gitRegistries, [null, 'https://registry.npmmirror.com/'])
+
+  // Non-retryable failures must not retry a second registry.
+  for (const failureValue of [
+    {
+      application: 'failed' as const,
+      stage: 'install' as const,
+      failedAt: 'spec-host' as const,
+      packageResult: { kind: 'network-error', output: 'GITHUB_CHECK_TIMEOUT' },
+    },
+    {
+      application: 'failed' as const,
+      stage: 'enable' as const,
+      error: { code: 'network', diagnostic: 'ETIMEDOUT' },
+    },
+    {
+      application: 'failed' as const,
+      stage: 'install' as const,
+      error: { code: 'incompatible-version', incompatible: [{ name: 'demo', version: '1.0.0', requirements: { 'engines.dsh': '>=0.3.0' } }] },
+    },
+    {
+      application: 'failed' as const,
+      stage: 'install' as const,
+      pendingBuilds: ['esbuild'],
+      packageResult: { kind: 'build-approval-required' },
+    },
+  ]) {
+    let attempts = 0
+    const nonRetryInstaller = createDirectInstaller(() => host({
+      inspect: async () => ({
+        ok: true,
+        value: { status: 'accepted', kind: 'registry', bundle: true, registry: 'https://registry.npmjs.org/' },
+      }),
+      installBundle: async () => {
+        attempts += 1
+        return { ok: true, value: failureValue }
+      },
+    }))
+    await nonRetryInstaller.start('demo-pkg', { autoFallbackRegistry: true })
+    assert.equal(attempts, 1)
+    assert.equal(nonRetryInstaller.getSnapshot().phase, 'failed')
+  }
+})
+
+test('retry({ spec, registry }) switches failed GitHub target to verified npm spec and marks telemetry as retry', async () => {
+  const outcomes: Array<Record<string, unknown>> = []
+  const seenSpecs: string[] = []
+  const gitSpec = 'https://github.com/owner/demo#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  const installer = createDirectInstaller(
+    () => host({
+      inspect: async (spec) => {
+        seenSpecs.push(spec)
+        if (spec === gitSpec) {
+          return { ok: true, value: { status: 'refused', problem: 'timeout', reason: 'GITHUB_CHECK_TIMEOUT' } }
+        }
+        return { ok: true, value: { status: 'accepted', kind: 'registry', bundle: true, registry: 'https://registry.npmmirror.com/' } }
+      },
+      installBundle: async () => ({ ok: true, value: { application: 'applied' } }),
+    }),
+    outcome => { outcomes.push(outcome as unknown as Record<string, unknown>) },
+  )
+
+  await installer.start(gitSpec)
+  assert.equal(installer.getSnapshot().phase, 'failed')
+  assert.equal(outcomes.length, 1)
+  assert.equal(outcomes[0]?.sourceKind, 'github')
+  assert.equal(outcomes[0]?.isRetry, undefined)
+
+  await installer.retry({ spec: 'demo-pkg@1.2.3', registry: 'https://registry.npmmirror.com/' })
+  assert.equal(installer.getSnapshot().phase, 'done')
+  assert.equal(installer.getSnapshot().spec, 'demo-pkg@1.2.3')
+  assert.deepEqual(seenSpecs, [gitSpec, 'demo-pkg@1.2.3'])
+  assert.equal(outcomes.length, 2)
+  assert.equal(outcomes[1]?.result, 'ok')
+  assert.equal(outcomes[1]?.sourceKind, 'npm')
+  assert.equal(outcomes[1]?.isRetry, true)
+  assert.equal(installer.getSnapshot().queue[0]?.originalSpec, gitSpec)
+})
+
+test('directInstaller retry safety: cancel during retryInspect, attempt #2 transport recovery, approvedBuilds omission, private isolation, and dedup', async () => {
+  // 1. Cancelling during retryInspect cannot deadlock in phase: 'installing'.
+  let releaseRetryInspect!: () => void
+  let inspectCall = 0
+  let cancelCalls = 0
+  let installCalls = 0
+  const cancelInstaller = createDirectInstaller(() => host({
+    inspect: async (_spec, options) => {
+      inspectCall += 1
+      if (inspectCall === 2) {
+        await new Promise<void>(resolve => { releaseRetryInspect = resolve })
+      }
+      return { ok: true, value: { status: 'accepted', kind: 'registry', bundle: true, registry: options.registry ?? 'https://registry.npmjs.org/' } }
+    },
+    installBundle: async () => {
+      installCalls += 1
+      return {
+        ok: true,
+        value: {
+          application: 'failed',
+          stage: 'install',
+          registries: ['https://registry.npmjs.org/'],
+          packageResult: { kind: 'timeout', timedOut: true, output: 'PNPM_IDLE_TIMEOUT' },
+        },
+      }
+    },
+    cancelInstall: async () => {
+      cancelCalls += 1
+      return { ok: true, value: { status: 'not-running' } }
+    },
+  }))
+  const runPromise = cancelInstaller.start('demo-pkg', { autoFallbackRegistry: true })
+  await new Promise(resolve => setTimeout(resolve, 15))
+  assert.equal(cancelInstaller.getSnapshot().phase, 'checking')
+  // cancel() is ignored during checking (requestId cleared), preventing stale cancelInstall calls.
+  await cancelInstaller.cancel()
+  assert.equal(cancelCalls, 0)
+  releaseRetryInspect()
+  await runPromise
+  assert.equal(cancelInstaller.getSnapshot().phase, 'failed')
+  assert.equal(installCalls, 2)
+
+  // 2. Attempt #2 transport throw enters phase: 'unknown' with attempt #2 requestId intact for recover().
+  const seenRequestIds: string[] = []
+  let waitCalledWith: string | undefined
+  const recoverInstaller = createDirectInstaller(() => host({
+    inspect: async (_spec, options) => ({
+      ok: true,
+      value: { status: 'accepted', kind: 'registry', bundle: true, registry: options.registry ?? 'https://registry.npmjs.org/' },
+    }),
+    installBundle: async (_spec, options) => {
+      if (options?.requestId) seenRequestIds.push(options.requestId)
+      if (seenRequestIds.length === 1) {
+        return {
+          ok: true,
+          value: {
+            application: 'failed',
+            stage: 'install',
+            registries: ['https://registry.npmjs.org/'],
+            packageResult: { kind: 'timeout', timedOut: true, output: 'PNPM_IDLE_TIMEOUT' },
+          },
+        }
+      }
+      throw new Error('Disconnected')
+    },
+    waitForInstall: async (reqId) => {
+      waitCalledWith = reqId
+      return { ok: true, value: { application: 'applied' } }
+    },
+  }))
+  await recoverInstaller.start('demo-pkg', { autoFallbackRegistry: true })
+  assert.equal(recoverInstaller.getSnapshot().phase, 'unknown')
+  assert.equal(seenRequestIds.length, 2)
+  await recoverInstaller.recover()
+  assert.equal(waitCalledWith, seenRequestIds[1])
+  assert.equal(recoverInstaller.getSnapshot().phase, 'done')
+
+  // 3. Attempt #2 after approve() does NOT re-send approvedBuilds (avoids Host stale-approval).
+  const approvalPayloads: Array<string[] | undefined> = []
+  let buildRun = 0
+  const approveInstaller = createDirectInstaller(() => host({
+    inspect: async (_spec, options) => ({
+      ok: true,
+      value: { status: 'accepted', kind: 'registry', bundle: true, registry: options.registry ?? 'https://registry.npmjs.org/' },
+    }),
+    installBundle: async (_spec, options) => {
+      buildRun += 1
+      approvalPayloads.push(options?.approvedBuilds)
+      if (buildRun === 1) {
+        return { ok: true, value: { application: 'failed', pendingBuilds: ['esbuild'], error: { code: 'build-approval-required' } } }
+      }
+      if (buildRun === 2) {
+        return {
+          ok: true,
+          value: {
+            application: 'failed',
+            stage: 'install',
+            registries: ['https://registry.npmjs.org/'],
+            packageResult: { kind: 'timeout', timedOut: true, output: 'PNPM_IDLE_TIMEOUT' },
+          },
+        }
+      }
+      return { ok: true, value: { application: 'applied' } }
+    },
+  }))
+  await approveInstaller.start('native-pkg', { autoFallbackRegistry: true })
+  await approveInstaller.approve()
+  assert.equal(approveInstaller.getSnapshot().phase, 'done')
+  assert.deepEqual(approvalPayloads, [undefined, ['esbuild'], undefined])
+
+  // 4. Corporate registry never auto-falls back to public npmmirror, and Host [null, npmmirror] timeout does not duplicate retry.
+  const corpInspects: Array<string | null | undefined> = []
+  const corpInstaller = createDirectInstaller(() => host({
+    registries: async () => ({
+      ok: true,
+      value: { registry: null, fallbackRegistries: ['https://registry.npmmirror.com/'], resolved: 'https://npm.corp.internal/' },
+    }),
+    inspect: async (_spec, options) => {
+      corpInspects.push(options.registry)
+      return { ok: true, value: { status: 'refused', problem: 'timeout', reason: 'ETIMEDOUT', registries: ['https://npm.corp.internal/'] } }
+    },
+  }))
+  await corpInstaller.start('corp-pkg', { autoFallbackRegistry: true })
+  assert.deepEqual(corpInspects, [undefined])
+
+  let hostAlreadyTriedCount = 0
+  const dedupInstaller = createDirectInstaller(() => host({
+    registries: async () => ({
+      ok: true,
+      value: { registry: null, fallbackRegistries: ['https://registry.npmmirror.com/'], resolved: 'https://registry.npmjs.org/' },
+    }),
+    inspect: async () => ({ ok: true, value: { status: 'accepted', kind: 'registry', bundle: true, registry: null } }),
+    installBundle: async () => {
+      hostAlreadyTriedCount += 1
+      return {
+        ok: true,
+        value: {
+          application: 'failed',
+          stage: 'install',
+          registries: [null, 'https://registry.npmmirror.com/'],
+          packageResult: { kind: 'timeout', timedOut: true, output: 'PNPM_IDLE_TIMEOUT' },
+        },
+      }
+    },
+  }))
+  await dedupInstaller.start('demo-pkg', { autoFallbackRegistry: true })
+  assert.equal(hostAlreadyTriedCount, 1)
+
+  // 5. state.registry records preferredRegistry even when inspect fails with RPC error.
+  const rpcFailInstaller = createDirectInstaller(
+    () => host({
+      inspect: async () => ({ ok: false, error: { code: 'RPC_TIMEOUT', message: 'timeout' } }),
+    }),
+    undefined,
+    { resolvePreferredRegistry: async () => 'https://registry.npmmirror.com/' },
+  )
+  await rpcFailInstaller.start('demo-pkg', { autoFallbackRegistry: true })
+  assert.equal(rpcFailInstaller.getSnapshot().phase, 'failed')
+  assert.equal(rpcFailInstaller.getSnapshot().registry, 'https://registry.npmmirror.com/')
+
+  // 6. retry({ spec }) deduplicates when targetSpec already exists as an idle queue entry.
+  const gitA = 'https://github.com/owner/demo#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  let multiAttempt = 0
+  const multiInstaller = createDirectInstaller(() => host({
+    inspect: async (spec) => {
+      multiAttempt += 1
+      if (multiAttempt === 1 && spec === gitA) {
+        return { ok: true, value: { status: 'refused', problem: 'timeout', reason: 'GITHUB_CHECK_TIMEOUT' } }
+      }
+      return { ok: true, value: { status: 'accepted', kind: 'registry', bundle: true, registry: 'https://registry.npmmirror.com/' } }
+    },
+    installBundle: async () => ({ ok: true, value: { application: 'applied' } }),
+  }))
+  await multiInstaller.start([gitA, 'demo-pkg@1.0.0'])
+  assert.equal(multiInstaller.getSnapshot().phase, 'failed')
+  await multiInstaller.retry({ spec: 'demo-pkg@1.0.0', registry: 'https://registry.npmmirror.com/' })
+  assert.equal(multiInstaller.getSnapshot().phase, 'done')
+  assert.equal(multiInstaller.getSnapshot().queue.length, 1)
+  assert.equal(multiInstaller.getSnapshot().queue[0]?.originalSpec, gitA)
+})
+
+test('resolveStoredRegistryRunOptions handles unconfigured, offered-null, explicit official, and custom memory', () => {
+  const store = new Map<string, string>()
+  const prevWindow = (globalThis as { window?: unknown }).window
+  ;(globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v) },
+    },
+  }
+  try {
+    assert.deepEqual(resolveStoredRegistryRunOptions(), { autoFallbackRegistry: true })
+
+    writeStoredRegistry({ kind: 'offered', registry: null })
+    assert.deepEqual(resolveStoredRegistryRunOptions(), { autoFallbackRegistry: true })
+
+    writeStoredRegistry({ kind: 'offered', registry: 'https://registry.npmjs.org/' })
+    assert.deepEqual(resolveStoredRegistryRunOptions(), {
+      registry: 'https://registry.npmjs.org/',
+      autoFallbackRegistry: true,
+    })
+
+    writeStoredRegistry({ kind: 'custom', registry: 'https://npm.corp.internal/' })
+    assert.deepEqual(resolveStoredRegistryRunOptions(), {
+      registry: 'https://npm.corp.internal/',
+      autoFallbackRegistry: false,
+    })
+    assert.ok(store.has(REGISTRY_MEMORY_KEY))
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window
+    else (globalThis as { window?: unknown }).window = prevWindow
+  }
 })

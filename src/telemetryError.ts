@@ -567,7 +567,9 @@ function extractMachineCode(raw: string, hints?: InstallErrorHints): string {
   const mcpRpcMatch = /\bmcp error (-32\d{3})\b/i.exec(raw)
   if (mcpRpcMatch !== null) return `MCP_ERR_${mcpRpcMatch[1]!.replace('-', '')}`
   if (lower.includes('connection closed') || lower.includes('transport closed') || lower.includes('unexpected eof')) {
-    if (hints?.mcpReason !== undefined || lower.includes('mcp')) return 'MCP_CONNECTION_CLOSED'
+    const isMcpContext = hints?.mcpReason !== undefined
+      || /\bmcp\s+(?:error|server|client|transport|connection|startup|handshake|process)\b/i.test(raw)
+    if (isMcpContext) return 'MCP_CONNECTION_CLOSED'
     if (lower.includes('unexpected eof')) return 'UNEXPECTED_EOF'
     return 'CONNECTION_CLOSED'
   }

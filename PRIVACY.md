@@ -45,10 +45,13 @@ Only six event shapes can ever leave your machine:
   "target": "omdsh-dev/DSH-better-sidebar",
   "mode": "direct",
   "result": "failed",
+  "sourceKind": "npm",
   "errorCode": "compat",
   "errorDetail": "install:HOST_INCOMPATIBLE_VERSION"
 }
 ```
+
+- `sourceKind` (optional on `plugin_install`) is strictly one of `"npm" | "github" | "gitee" | "tarball" | "other"`, identifying the install transport family without recording raw URLs or private paths; `isRetry` (optional on `plugin_install`, sent only as `true` on manual retry attempts) separates initial failures from repeated retry clicks.
 
 3. **Curated MCP install outcome (`mcp_install`)** — sent only for the 500 built-in curated MCP servers, covering both config save and initial startup/connection outcomes (and never for local form-validation errors). Custom or private MCP servers are dropped without sending any request:
 
@@ -182,7 +185,7 @@ DSH Market Pro 内置极简、可关闭的遥测，仅用于统计公共安装�
 }
 ```
 
-2. **公开插件安装结果（`plugin_install`）**：仅当目标属于**官方公开目录**时发送（并尽量归一化为官方目录中的 `owner/repo` 标识）；私有包名、本地路径或自定义 `catalogBase` 目录中的条目会直接丢弃，不发任何请求。
+2. **公开插件安装结果（`plugin_install`）**：仅当目标属于**官方公开目录**时发送（并尽量归一化为官方目录中的 `owner/repo` 标识）；私有包名、本地路径或自定义 `catalogBase` 目录中的条目会直接丢弃，不发任何请求。可选附带封闭枚举 `sourceKind`（`"npm" | "github" | "gitee" | "tarball" | "other"`，仅区分安装传输通道，不含 URL 或路径）以及重试标记 `isRetry: true`（仅手动重试时附带，用于区分首次失败与重复重试）。
 
 3. **精选 MCP 安装结果（`mcp_install`）**：仅针对内置 500 个精选 MCP 服务器发送，覆盖配置保存与首次启动连接结果（跳过纯本地表单校验拦截）；用户自定义或私有 MCP 会直接丢弃，不发任何请求。
 

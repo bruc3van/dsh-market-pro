@@ -1311,3 +1311,73 @@ test('applyMarket honors DSH 0.4 ProfileContext.runtimeVersion and telemetryMode
     }
   }
 })
+
+test('extractInstallErrorDetail does not mislabel plugin package names containing mcp as MCP_CONNECTION_CLOSED', () => {
+  assert.equal(
+    extractInstallErrorDetail('Installing dsh-plugin-mcp-demo failed: unexpected eof while unpacking tarball', { stage: 'install' }),
+    'install:UNEXPECTED_EOF',
+  )
+  assert.equal(
+    extractInstallErrorDetail('mcp server connection closed unexpectedly', { stage: 'install' }),
+    'install:MCP_CONNECTION_CLOSED',
+  )
+  assert.equal(
+    extractInstallErrorDetail('connection closed', { stage: 'install', mcpReason: 'closed' }),
+    'install:MCP_CONNECTION_CLOSED',
+  )
+})
+
+test('plugin_install telemetry validates and forwards optional sourceKind and isRetry fields', async () => {
+  assert.equal(telemetryClientEventSchema.safeParse({
+    kind: 'plugin_install',
+    target: 'demo-pkg@1.0.0',
+    mode: 'direct',
+    result: 'ok',
+    sourceKind: 'npm',
+    isRetry: true,
+  }).success, true)
+  assert.equal(telemetryClientEventSchema.safeParse({
+    kind: 'plugin_install',
+    target: 'demo-pkg@1.0.0',
+    mode: 'direct',
+    result: 'ok',
+    sourceKind: 'invalid-source',
+  }).success, false)
+
+  const sent: Array<Record<string, unknown>> = []
+  let storageState = { telemetryId: '550e8400-e29b-41d4-a716-446655440000', telemetryLastPingDay: '2026-12-30', telemetryLastPingKind: 'desktop' }
+  const reporter = createTelemetryReporter({
+    endpoint: 'https://dsh-market-pro.com/api/telemetry',
+    pluginVersion: '1.33.0',
+    dshVersion: '0.2.2-rc.5',
+    hostKind: 'desktop',
+    os: 'win32',
+    env: {},
+    isEnabled: () => true,
+    isPublicPluginTarget: () => true,
+    storage: {
+      read: () => storageState,
+      write: (patch) => { storageState = { ...storageState, ...patch } },
+    },
+    now: () => new Date('2026-12-30T02:00:00Z'),
+    fetcher: (async (_url: string | URL | Request, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+      return new Response(JSON.stringify({ ok: true }), { status: 202 })
+    }) as typeof fetch,
+  })
+
+  reporter.handleClientEvent({
+    kind: 'plugin_install',
+    target: 'demo-pkg@1.0.0',
+    mode: 'direct',
+    result: 'ok',
+    sourceKind: 'npm',
+    isRetry: true,
+  })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0]?.event, 'plugin_install')
+  assert.equal(sent[0]?.sourceKind, 'npm')
+  assert.equal(sent[0]?.isRetry, true)
+  reporter.dispose()
+})

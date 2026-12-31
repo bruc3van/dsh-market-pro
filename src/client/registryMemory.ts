@@ -43,3 +43,22 @@ export function isNpmmirrorRegistryUrl(registry: string | null | undefined): boo
     return registry.toLowerCase().includes('registry.npmmirror.com')
   }
 }
+
+export function resolveStoredRegistryRunOptions(): {
+  readonly registry?: string | null
+  readonly autoFallbackRegistry: boolean
+} {
+  const remembered = readStoredRegistry()
+  if (remembered === null) return { autoFallbackRegistry: true }
+  if (remembered.kind === 'custom') {
+    const trimmed = typeof remembered.registry === 'string' ? remembered.registry.trim() : ''
+    return trimmed !== ''
+      ? { registry: trimmed, autoFallbackRegistry: false }
+      : { autoFallbackRegistry: true }
+  }
+  if (remembered.registry === null) return { autoFallbackRegistry: true }
+  const trimmed = remembered.registry.trim()
+  return trimmed !== ''
+    ? { registry: trimmed, autoFallbackRegistry: true }
+    : { autoFallbackRegistry: true }
+}

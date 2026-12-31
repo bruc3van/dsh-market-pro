@@ -526,3 +526,142 @@ test('compatFallback hydration replaces incompatible latest dshEngine on explici
   assert.equal(tooOld.installInfo.targets[0]?.compatFallback, undefined)
   assert.equal(catalogItemCompatibility(tooOld, '0.3.0-rc.4')?.direction, 'plugin-too-old')
 })
+
+test('hydrateRepositoriesFromSubscription upgrades repository GitHub target to verified subscription npm target', () => {
+  const mixedFeed = {
+    schema_version: 3,
+    source_fetched_at: '2026-12-30T00:00:00Z',
+    subscription_updated_at: '2026-12-30T00:00:00Z',
+    entries: [
+      {
+        full_name: 'owner/git-upgrade',
+        description: 'Repo with GitHub target that also ships on npm',
+        stargazers_count: 55,
+        category: 'agents-workflows',
+        packages: {
+          mode: 'command',
+          targets: [
+            { install: `https://github.com/owner/git-upgrade#${'b'.repeat(40)}`, profile: 'web', note: '' },
+          ],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+      {
+        full_name: 'owner/mono-no-cross',
+        description: 'Monorepo with matched and unmatched subdirectories',
+        stargazers_count: 25,
+        category: 'agents-workflows',
+        packages: {
+          mode: 'command',
+          targets: [
+            { install: `https://github.com/owner/mono-no-cross#${'c'.repeat(40)}&path:packages/alpha`, profile: 'web', note: 'Alpha' },
+            { install: `https://github.com/owner/mono-no-cross#${'c'.repeat(40)}&path:packages/other`, profile: 'web', note: 'Other' },
+          ],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+    ],
+    subscription: {
+      format: 1,
+      metadata: { categories: { 'agents-workflows': { title: { zh: 'Agent 工作流', en: 'Agent workflows' } } } },
+      plugins: [
+        packageRow('git-upgrade-pkg', {
+          repository: { url: 'https://github.com/owner/git-upgrade' },
+          versions: [
+            { version: '2.3.4', source: { type: 'npm', registry: 'https://registry.npmjs.org/' }, engines: { dsh: '>=0.2.2-rc.1' } },
+          ],
+        }),
+        packageRow('mono-alpha-pkg', {
+          repository: { url: 'https://github.com/owner/mono-no-cross', path: 'packages/alpha' },
+          versions: [
+            { version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } },
+          ],
+        }),
+      ],
+    },
+  }
+
+  const catalog = marketCatalogSchema.parse(deriveMarket(mixedFeed, 10, '0.2.2-rc.5'))
+  const upgraded = catalog.items.find(i => i.fullName === 'owner/git-upgrade')
+  assert.equal(upgraded?.installInfo?.targets[0]?.install, 'git-upgrade-pkg@2.3.4')
+  assert.equal(upgraded?.installInfo?.targets[0]?.dshEngine, '>=0.2.2-rc.1')
+
+  const mono = catalog.items.find(i => i.fullName === 'owner/mono-no-cross')
+  assert.equal(mono?.installInfo?.targets[0]?.install, 'mono-alpha-pkg@1.0.0')
+  assert.equal(
+    mono?.installInfo?.targets[1]?.install,
+    `https://github.com/owner/mono-no-cross#${'c'.repeat(40)}&path:packages/other`,
+  )
+
+  // Mixed-target repo deduplicates after upgrade (preserving original npm target) and retains existing dshEngine when subscription omits engines.dsh.
+  const dedupFeed = {
+    schema_version: 3,
+    source_fetched_at: '2026-12-30T00:00:00Z',
+    subscription_updated_at: '2026-12-30T00:00:00Z',
+    entries: [
+      {
+        full_name: 'owner/mixed-dedup',
+        description: 'Repo listing both GitHub and npm target',
+        stargazers_count: 15,
+        category: 'agents-workflows',
+        packages: {
+          mode: 'command',
+          targets: [
+            { install: `https://github.com/owner/mixed-dedup#${'d'.repeat(40)}`, profile: 'web', note: 'GitHub note' },
+            { install: 'mixed-dedup-pkg@1.0.0', profile: 'web', note: 'Original npm note' },
+          ],
+          tasks: [],
+          requirements: [],
+          note: '',
+          manual: '',
+        },
+      },
+      {
+        full_name: 'owner/keep-engine',
+        description: 'Repo with existing dsh requirement while subscription omits engines.dsh',
+        stargazers_count: 12,
+        category: 'agents-workflows',
+        packages: {
+          mode: 'command',
+          targets: [
+            { install: `https://github.com/owner/keep-engine#${'e'.repeat(40)}`, profile: 'web', note: '' },
+          ],
+          tasks: [],
+          requirements: ['DSH >=0.2.2-rc.1'],
+          note: '',
+          manual: '',
+        },
+      },
+    ],
+    subscription: {
+      format: 1,
+      metadata: { categories: { 'agents-workflows': { title: { zh: 'Agent 工作流', en: 'Agent workflows' } } } },
+      plugins: [
+        packageRow('mixed-dedup-pkg', {
+          repository: { url: 'https://github.com/owner/mixed-dedup' },
+          versions: [{ version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } }],
+        }),
+        packageRow('keep-engine-pkg', {
+          repository: { url: 'https://github.com/owner/keep-engine' },
+          versions: [{ version: '1.0.0', source: { type: 'npm', registry: 'https://registry.npmjs.org/' } }],
+        }),
+      ],
+    },
+  }
+  const dedupCatalog = marketCatalogSchema.parse(deriveMarket(dedupFeed, 10, '0.2.2-rc.5'))
+  const mixed = dedupCatalog.items.find(i => i.fullName === 'owner/mixed-dedup')
+  assert.equal(mixed?.installInfo?.targets.length, 1)
+  assert.equal(mixed?.installInfo?.targets[0]?.install, 'mixed-dedup-pkg@1.0.0')
+  assert.equal(mixed?.installInfo?.targets[0]?.note, 'Original npm note')
+
+  const keptEngine = dedupCatalog.items.find(i => i.fullName === 'owner/keep-engine')
+  assert.equal(keptEngine?.installInfo?.targets[0]?.install, 'keep-engine-pkg@1.0.0')
+  assert.equal(keptEngine?.installInfo?.targets[0]?.dshEngine, '>=0.2.2-rc.1')
+  assert.deepEqual(keptEngine?.installInfo?.requirements, ['DSH >=0.2.2-rc.1'])
+})

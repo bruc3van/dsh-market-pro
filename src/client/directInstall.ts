@@ -1,8 +1,19 @@
 import { createInstallRequestId } from './installRequestId.ts'
 import { evaluateTargetsCompatibility, type IncompatibleRequirementItem } from '../compatibility.ts'
-import { expectedNpmTarget, isInstallSpec, packageNameFromInstallSpec, type InstallInfo } from '../installInfo.ts'
-import type { MarketIncompatiblePlugin, MarketInstalledPackage } from '../contract.ts'
+import {
+  classifyInstallSourceKind,
+  expectedNpmTarget,
+  isInstallSpec,
+  packageNameFromInstallSpec,
+  type InstallInfo,
+} from '../installInfo.ts'
+import type {
+  MarketIncompatiblePlugin,
+  MarketInstalledPackage,
+  TelemetryInstallSourceKind,
+} from '../contract.ts'
 import { excerptForTelemetry } from '../telemetryError.ts'
+import { resolvePublicAlternateRegistry } from '../registryPolicy.ts'
 import { ownedByTarget } from './owned.ts'
 import { isNpmmirrorRegistryUrl, NPMMIRROR_REGISTRY, OFFICIAL_NPM_REGISTRY } from './registryMemory.ts'
 
@@ -14,6 +25,7 @@ interface InstallResult {
   application: 'applied' | 'restart-required' | 'overridden' | 'failed' | 'cancelled'
   stage?: string
   failedAt?: 'registry' | 'spec-host'
+  registries?: readonly (string | null)[]
   pendingBuilds?: string[]
   warnings?: string[]
   error?: { code: string; diagnostic?: string; incompatible?: readonly IncompatibleRequirementItem[] }
@@ -76,7 +88,7 @@ export interface DirectState {
   pendingBuilds: string[]
   /** True while `recover()` is polling the Host for an interrupted install's outcome. */
   recovering: boolean
-  queue: { spec: string; phase: DirectState['phase']; application?: string; message: string }[]
+  queue: { spec: string; originalSpec?: string; phase: DirectState['phase']; application?: string; message: string }[]
 }
 const IDLE_DIRECT_STATE: DirectState = {
   phase: 'idle',
@@ -98,6 +110,8 @@ export interface DirectInstallOutcome {
   readonly result: 'ok' | 'failed'
   readonly message: string
   readonly manual?: boolean
+  readonly sourceKind?: TelemetryInstallSourceKind
+  readonly isRetry?: boolean
   readonly inspectProblem?: string
   readonly errorCode?: string
   readonly packageKind?: string
@@ -111,9 +125,15 @@ export interface DirectInstallOutcome {
 
 export interface ManualInstallOptions {
   readonly registry?: string | null
+  readonly autoFallbackRegistry?: boolean
   readonly saveExact?: boolean
   readonly enabled?: boolean
   readonly title?: string
+}
+
+export interface DirectInstallerOptions {
+  readonly resolvePreferredRegistry?: () => Promise<string | null | undefined>
+  readonly onRegistryRecovered?: (registry: string) => void
 }
 
 interface RunOptions {
@@ -123,6 +143,7 @@ interface RunOptions {
   readonly saveExact?: boolean
   readonly enabled: boolean
   readonly manualTitle?: string
+  readonly isRetry?: boolean
 }
 
 const DEFAULT_RUN_OPTIONS: RunOptions = { origin: 'catalog', enabled: true }
@@ -228,21 +249,76 @@ export function installRegistryLabel(
   return { kind: 'host', host }
 }
 
+const NON_RETRYABLE_INSTALL_ERROR_CODES = new Set([
+  'incompatible-version',
+  'unsupported-platform',
+  'not-bundle',
+  'already-installed',
+  'invalid-spec',
+  'stale-approval',
+  'lock-timeout',
+  'busy',
+  'management-required',
+  'unaddressable',
+])
+
+function shouldAutoRetryInstallRegistry(
+  spec: string,
+  value: InstallResult,
+): boolean {
+  if (value.application !== 'failed') return false
+  if ((value.pendingBuilds?.length ?? 0) > 0) return false
+  if (value.stage === 'enable' || value.failedAt === 'spec-host') return false
+  if (value.error?.code !== undefined && NON_RETRYABLE_INSTALL_ERROR_CODES.has(value.error.code)) {
+    return false
+  }
+  const timedOut = value.packageResult?.timedOut === true
+  const isNpmSpec = packageNameFromInstallSpec(spec) !== ''
+  const diagnosticText = [
+    value.error?.code,
+    value.error?.diagnostic,
+    value.packageResult?.output,
+  ].filter(Boolean).join('\n')
+  return value.failedAt === 'registry'
+    || (isNpmSpec && (
+      timedOut
+      || value.packageResult?.kind === 'timeout'
+      || value.packageResult?.kind === 'network'
+      || classifyDirectFailureHint({
+        phase: 'failed',
+        spec,
+        message: diagnosticText,
+        errorCode: value.error?.code,
+        pendingBuilds: [],
+      }) === 'npm-network'
+    ))
+}
+
 export function createDirectInstaller(
   host: () => InstallHost | undefined,
   onOutcome?: (outcome: DirectInstallOutcome) => void,
+  installerOptions?: DirectInstallerOptions,
 ) {
   let state: DirectState = IDLE_DIRECT_STATE
   let requestId: RequestId
+  let activeQueueIndex = -1
   let cancellation: { status: 'none' } | { status: 'requested'; decision: Promise<void> } | { status: 'accepted' } = { status: 'none' }
+  const isCancellationNone = (): boolean => cancellation.status === 'none'
+  const waitForPendingCancellation = async (): Promise<void> => {
+    if (cancellation.status === 'requested') await cancellation.decision
+  }
   let runOptions: RunOptions = DEFAULT_RUN_OPTIONS
   const listeners = new Set<() => void>()
   const set = (patch: Partial<DirectState>) => {
     const next = { ...state, ...patch }
     state = {
       ...next,
-      queue: next.queue.map(entry => entry.spec === next.spec
-        ? { spec: next.spec, phase: next.phase, application: next.application, message: next.message }
+      queue: next.queue.map((entry, idx) => (
+        activeQueueIndex >= 0 && activeQueueIndex < next.queue.length
+          ? idx === activeQueueIndex
+          : entry.spec === next.spec
+      )
+        ? { ...entry, spec: next.spec, phase: next.phase, application: next.application, message: next.message }
         : entry),
     }
     for (const fn of listeners) fn()
@@ -267,6 +343,8 @@ export function createDirectInstaller(
     ].filter(Boolean).join('\n')
     const spec = state.spec
     const manual = runOptions.origin === 'manual'
+    const sourceKind = classifyInstallSourceKind(spec)
+    const isRetry = runOptions.isRetry === true
     set({ phase: value.application === 'failed' ? 'failed' : 'done', application: value.application,
       recovering: false,
       pendingBuilds: value.pendingBuilds ?? [],
@@ -274,13 +352,22 @@ export function createDirectInstaller(
       incompatible: value.application === 'failed' ? incompatible : undefined,
       message: summary })
     if (value.application === 'applied' || value.application === 'restart-required') {
-      onOutcome?.({ spec, result: 'ok', message: '', ...(manual ? { manual: true } : {}) })
+      onOutcome?.({
+        spec,
+        result: 'ok',
+        message: '',
+        sourceKind,
+        ...(isRetry ? { isRetry: true } : {}),
+        ...(manual ? { manual: true } : {}),
+      })
     } else if (value.application === 'failed' && (value.pendingBuilds?.length ?? 0) === 0) {
       onOutcome?.({
         spec,
         result: 'failed',
         message: telemetryMessage,
         stage: value.stage ?? 'install',
+        sourceKind,
+        ...(isRetry ? { isRetry: true } : {}),
         ...(manual ? { manual: true } : {}),
         ...(value.error?.code !== undefined ? { errorCode: value.error.code } : {}),
         ...(value.failedAt !== undefined ? { failedAt: value.failedAt } : {}),
@@ -292,8 +379,11 @@ export function createDirectInstaller(
       })
     }
     if (cancellation.status === 'none' && (value.application === 'applied' || value.application === 'restart-required')) {
-      const next = state.queue.find(entry => entry.phase === 'idle')
-      if (next) await run(next.spec, [], undefined, runOptions)
+      const nextIndex = state.queue.findIndex(entry => entry.phase === 'idle')
+      if (nextIndex >= 0) {
+        activeQueueIndex = nextIndex
+        await run(state.queue[nextIndex]!.spec, [], undefined, { ...runOptions, isRetry: false })
+      }
     }
   }
   const run = async (
@@ -344,29 +434,60 @@ export function createDirectInstaller(
     let inspectRpcCode: string | undefined
     try {
       const api = manager()
-      // The strict Remote counts every business parameter, even optional ones.
-      let inspection = await api.inspect(spec, options.registry !== undefined ? { registry: options.registry } : {})
+      let cachedHostRegistries: { readonly hasApi: boolean; readonly value: PluginRegistriesSnapshot | null | undefined } | undefined
+      const getHostRegistries = async () => {
+        if (cachedHostRegistries !== undefined) return cachedHostRegistries
+        if (typeof api.registries !== 'function') {
+          cachedHostRegistries = { hasApi: false, value: undefined }
+          return cachedHostRegistries
+        }
+        try {
+          const reply = await api.registries()
+          cachedHostRegistries = { hasApi: true, value: reply.ok ? reply.value : null }
+        } catch {
+          cachedHostRegistries = { hasApi: true, value: null }
+        }
+        return cachedHostRegistries
+      }
+      let effectiveRegistry = options.registry
       if (
-        options.origin === 'catalog'
+        effectiveRegistry === undefined
         && options.autoFallbackRegistry === true
+        && installerOptions?.resolvePreferredRegistry !== undefined
+      ) {
+        try {
+          const preferred = await installerOptions.resolvePreferredRegistry()
+          if (typeof preferred === 'string' && preferred.trim() !== '') {
+            effectiveRegistry = preferred.trim()
+            set({ registry: effectiveRegistry })
+          }
+        } catch {
+          // Defer to the Host default registry when probing fails.
+        }
+      }
+      // The strict Remote counts every business parameter, even optional ones.
+      let inspection = await api.inspect(spec, effectiveRegistry !== undefined ? { registry: effectiveRegistry } : {})
+      let switchedRegistryOnInspect: string | undefined
+      if (
+        options.autoFallbackRegistry === true
         && packageNameFromInstallSpec(spec) !== ''
         && inspection.ok
         && inspection.value.status === 'refused'
         && (inspection.value.problem === 'network' || inspection.value.problem === 'timeout')
       ) {
-        const failedRegistry = options.registry ?? inspection.value.registries?.[0]
-        const fallbackRegistry = isNpmmirrorRegistryUrl(failedRegistry) ? OFFICIAL_NPM_REGISTRY : NPMMIRROR_REGISTRY
-        const fallbackKey = registryCompareKey(fallbackRegistry, null)
-        const triedKeys = new Set(
-          [options.registry, ...(inspection.value.registries ?? [])]
-            .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
-            .map(entry => registryCompareKey(entry, null)),
-        )
-        if (!triedKeys.has(fallbackKey)) {
+        const hostReg = await getHostRegistries()
+        const fallbackRegistry = resolvePublicAlternateRegistry({
+          hostRegistries: hostReg.value,
+          hasHostRegistriesApi: hostReg.hasApi,
+          usedRegistry: effectiveRegistry,
+          triedRegistries: inspection.value.registries,
+        })
+        if (fallbackRegistry !== null) {
           try {
             const retried = await api.inspect(spec, { registry: fallbackRegistry })
             if (retried.ok && retried.value.status === 'accepted') {
               inspection = retried
+              switchedRegistryOnInspect = fallbackRegistry
             }
           } catch {
             // Preserve the structured initial refusal when fallback inspect throws.
@@ -391,7 +512,7 @@ export function createDirectInstaller(
       set({ phase: 'installing', registry: inspection.value.registry, inspectError: undefined })
       try {
         const expected = expectedNpmTarget(spec)
-        const result = await api.installBundle(spec, {
+        let result = await api.installBundle(spec, {
           ...(expected && { expected }),
           requestId,
           registry: inspection.value.registry,
@@ -400,10 +521,75 @@ export function createDirectInstaller(
           ...(builds.length ? { approvedBuilds: builds } : {}),
         })
         // Decide whether to advance only after the Host answers a concurrent cancellation.
-        if (cancellation.status === 'requested') await cancellation.decision
+        await waitForPendingCancellation()
+        let recoveredRegistry = switchedRegistryOnInspect
+        if (
+          options.autoFallbackRegistry === true
+          && isCancellationNone()
+          && result.ok
+          && result.value.application === 'failed'
+          && shouldAutoRetryInstallRegistry(spec, result.value)
+        ) {
+          const hostReg = await getHostRegistries()
+          const alternateRegistry = resolvePublicAlternateRegistry({
+            hostRegistries: hostReg.value,
+            hasHostRegistriesApi: hostReg.hasApi,
+            usedRegistry: inspection.value.registry ?? effectiveRegistry,
+            triedRegistries: result.value.registries,
+          })
+          if (alternateRegistry !== null) {
+            let canProceed = true
+            let retryRegistry: string | null = alternateRegistry
+            if (packageNameFromInstallSpec(spec) !== '') {
+              // Clear settled attempt #1 requestId so cancel() cannot target a dead install during re-inspection.
+              requestId = undefined
+              set({ phase: 'checking', registry: alternateRegistry })
+              try {
+                const retryInspect = await api.inspect(spec, { registry: alternateRegistry })
+                if (retryInspect.ok && retryInspect.value.status === 'accepted') {
+                  retryRegistry = retryInspect.value.registry ?? alternateRegistry
+                } else {
+                  canProceed = false
+                }
+              } catch {
+                canProceed = false
+              }
+            }
+            if (canProceed && isCancellationNone()) {
+              requestId = createInstallRequestId() as RequestId
+              set({ phase: 'installing', registry: retryRegistry })
+              // Do not re-send approvedBuilds: attempt #1 already persisted them before pnpm add.
+              const retryResult = await api.installBundle(spec, {
+                ...(expected && { expected }),
+                requestId,
+                registry: retryRegistry,
+                enabled: options.enabled,
+                ...(options.saveExact ? { saveExact: true } : {}),
+              })
+              await waitForPendingCancellation()
+              result = retryResult
+              if (
+                retryResult.ok
+                && (retryResult.value.application === 'applied' || retryResult.value.application === 'restart-required')
+              ) {
+                recoveredRegistry = typeof retryRegistry === 'string' && retryRegistry.trim() !== ''
+                  ? retryRegistry
+                  : alternateRegistry
+              }
+            }
+          }
+        }
+        await waitForPendingCancellation()
+        if (
+          recoveredRegistry !== undefined
+          && result.ok
+          && (result.value.application === 'applied' || result.value.application === 'restart-required')
+        ) {
+          installerOptions?.onRegistryRecovered?.(recoveredRegistry)
+        }
         await settle(result, specKind)
       } catch (error) {
-        if (cancellation.status === 'requested') await cancellation.decision
+        await waitForPendingCancellation()
         set({ phase: 'unknown', recovering: false, message: String(error) })
       }
     } catch (error) {
@@ -415,6 +601,8 @@ export function createDirectInstaller(
         result: 'failed',
         message: errMsg,
         stage: 'inspect',
+        sourceKind: classifyInstallSourceKind(spec),
+        ...(options.isRetry === true ? { isRetry: true } : {}),
         ...(manual ? { manual: true } : {}),
         ...(inspectRpcCode !== undefined ? { errorCode: inspectRpcCode } : {}),
         ...(inspectError !== undefined ? { inspectProblem: inspectError.problem } : {}),
@@ -429,6 +617,7 @@ export function createDirectInstaller(
       const specs = [...new Set(typeof input === 'string' ? [input] : input)]
       if (!specs.length || specs.some(spec => !isInstallSpec(spec))) return
       cancellation = { status: 'none' }
+      activeQueueIndex = 0
       const queue = specs.map(spec => ({ spec, phase: 'idle' as const, message: '' }))
       await run(specs[0]!, [], queue, {
         origin: 'catalog',
@@ -444,14 +633,17 @@ export function createDirectInstaller(
       const opts: RunOptions = {
         origin: 'manual',
         registry: options.registry,
+        ...(options.autoFallbackRegistry !== undefined ? { autoFallbackRegistry: options.autoFallbackRegistry } : {}),
         saveExact: options.saveExact,
         enabled: options.enabled ?? true,
         manualTitle: options.title,
       }
       if (!isManualInstallInputValid(trimmed)) {
+        activeQueueIndex = -1
         await run(trimmed, [], undefined, opts)
         return
       }
+      activeQueueIndex = 0
       const queue = [{ spec: trimmed, phase: 'idle' as const, message: '' }]
       await run(trimmed, [], queue, opts)
     },
@@ -468,17 +660,54 @@ export function createDirectInstaller(
     // The Host writes each approval into allowBuilds and refuses a name that is
     // no longer pending ('stale-approval'): a retry carries no approvals, and an
     // approval names only what the failed run left pending.
-    async retry(overrides?: { readonly registry?: string | null }) {
+    async retry(overrides?: {
+      readonly spec?: string
+      readonly registry?: string | null
+      readonly autoFallbackRegistry?: boolean
+    }) {
       if (state.phase === 'failed' && !state.pendingBuilds.length) {
-        const nextOptions = overrides?.registry !== undefined
-          ? { ...runOptions, registry: overrides.registry, autoFallbackRegistry: false }
-          : runOptions
-        await run(state.spec, [], undefined, nextOptions)
+        const targetSpec = overrides?.spec !== undefined ? overrides.spec.trim() : state.spec
+        if (overrides?.spec !== undefined && !isInstallSpec(targetSpec)) return
+        let nextQueue: DirectState['queue'] | undefined
+        if (overrides?.spec !== undefined && targetSpec !== state.spec) {
+          const targetIdx = activeQueueIndex >= 0 && activeQueueIndex < state.queue.length
+            ? activeQueueIndex
+            : state.queue.findIndex(entry => entry.spec === state.spec)
+          const rebuilt: DirectState['queue'] = []
+          let rewrittenIndex = -1
+          for (let i = 0; i < state.queue.length; i += 1) {
+            const entry = state.queue[i]!
+            if (i === targetIdx) {
+              rewrittenIndex = rebuilt.length
+              rebuilt.push({
+                spec: targetSpec,
+                originalSpec: entry.originalSpec ?? entry.spec,
+                phase: 'idle' as const,
+                message: '',
+              })
+              continue
+            }
+            // Drop any redundant idle entry matching the replacement spec to avoid duplicate queue keys.
+            if (entry.spec === targetSpec && entry.phase === 'idle') continue
+            rebuilt.push(entry)
+          }
+          nextQueue = rebuilt
+          activeQueueIndex = rewrittenIndex
+        }
+        const nextOptions: RunOptions = {
+          ...runOptions,
+          ...(overrides?.registry !== undefined ? { registry: overrides.registry } : {}),
+          autoFallbackRegistry: overrides?.autoFallbackRegistry
+            ?? (overrides?.registry !== undefined ? false : runOptions.autoFallbackRegistry),
+          isRetry: true,
+        }
+        await run(targetSpec, [], nextQueue, nextOptions)
       }
     },
     reset() {
       if (!busy()) {
         requestId = undefined
+        activeQueueIndex = -1
         cancellation = { status: 'none' }
         runOptions = DEFAULT_RUN_OPTIONS
         set(IDLE_DIRECT_STATE)
@@ -503,7 +732,9 @@ export function createDirectInstaller(
           message = String(error)
         }
         cancellation = { status: 'none' }
-        set({ phase: 'installing', message })
+        if (requestId === cancellingRequest && state.phase === 'cancelling') {
+          set({ phase: 'installing', message })
+        }
       })
       cancellation = { status: 'requested', decision }
       set({ phase: 'cancelling' })

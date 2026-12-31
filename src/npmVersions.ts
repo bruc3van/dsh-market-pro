@@ -86,7 +86,7 @@ function clipText(raw: string, maxLength: number): string {
   return normalized.length <= maxLength ? normalized : normalized.slice(0, maxLength)
 }
 
-function checkVersionCompatibility(
+export function checkVersionCompatibility(
   meta: Record<string, unknown>,
   dshVersion: string | undefined,
 ): RecentNpmVersion['incompatible'] {

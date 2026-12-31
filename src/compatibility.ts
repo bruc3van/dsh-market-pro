@@ -816,7 +816,7 @@ export function evaluateTargetsCompatibility(
   }
 }
 
-function hasExplicitDshConstraint(range: string | undefined): boolean {
+export function hasExplicitDshConstraint(range: string | undefined): boolean {
   if (typeof range !== 'string') return false
   const trimmed = range.trim()
   if (trimmed === '') return false

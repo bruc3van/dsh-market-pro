@@ -61,7 +61,8 @@ import {
 import { FEATURED_MCP_SERVERS } from './mcpFeatured.ts'
 import { FEATURED_SKILLS, FEATURED_SKILL_OWNER_AVATAR_IDS } from './skillsFeatured.ts'
 import { mergeFavorites, removeFavoriteById } from './favorites.ts'
-import { packageNameFromInstallSpec, parseGitHubRepoSlug } from './installInfo.ts'
+import { classifyInstallSourceKind, packageNameFromInstallSpec, parseGitHubRepoSlug } from './installInfo.ts'
+import { createPreferredRegistryResolver, createVerifiedNpmFallbackResolver, type HostRegistriesProvider } from './installFallback.ts'
 import { isValidSemver } from './compatibility.ts'
 import { detectDshVersion } from './hostRuntime.ts'
 import { classifyInstallError, createTelemetryReporter, extractInstallErrorDetail, isTelemetryEnvSuppressed, isTelemetryModeProductDisabled } from './telemetry.ts'
@@ -628,6 +629,18 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
       return undefined
     }
   }
+  const preferredRegistryResolver = createPreferredRegistryResolver({
+    pluginManager: () => safeGet<HostRegistriesProvider>('pluginManager'),
+    catalogActiveBase: () => seat.data.activeBase,
+    disposeSignal: disposeController.signal,
+  })
+  const npmFallbackResolver = createVerifiedNpmFallbackResolver({
+    ...(dshVersion !== '' ? { dshVersion } : {}),
+    publicCatalog: () => isOfficialCatalogBase(resolved.catalogBase) ? cache.read().catalog : null,
+    pluginManager: () => safeGet<HostRegistriesProvider>('pluginManager'),
+    preferredRegistry: signal => preferredRegistryResolver.resolve(signal),
+    disposeSignal: disposeController.signal,
+  })
   const aiTool = registerMarketAiTool(ctx, {
     profile: profile.name,
     ...(dshVersion !== '' ? { dshVersion } : {}),
@@ -644,6 +657,8 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     pluginManager: () => safeGet<HostPluginManagerUpdateFace>('pluginManager'),
     pluginMarket: () => safeGet<HostPluginMarketUpdateFace>('pluginMarket'),
     getApprover: () => safeGet<MarketApprovalServiceFace>('approval'),
+    resolvePreferredRegistry: signal => preferredRegistryResolver.resolve(signal),
+    resolveNpmFallback: (request, signal) => npmFallbackResolver.resolve(request, signal),
     onInstallOutcome: outcome => {
       const errorCode = outcome.result === 'failed' ? classifyInstallError(outcome.message, outcome) : undefined
       const errorDetail = outcome.result === 'failed' ? extractInstallErrorDetail(outcome.message, outcome) : undefined
@@ -651,6 +666,8 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
         target: outcome.spec,
         mode: 'ai',
         result: outcome.result,
+        sourceKind: outcome.sourceKind ?? classifyInstallSourceKind(outcome.spec),
+        ...(outcome.isRetry === true ? { isRetry: true } : {}),
         ...(errorCode !== undefined ? { errorCode } : {}),
         ...(errorDetail !== undefined ? { errorDetail } : {}),
       })
@@ -814,6 +831,10 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
         getFeaturedSkills: async () => ({ items: FEATURED_SKILLS, ownerAvatarIds: FEATURED_SKILL_OWNER_AVATAR_IDS }),
       }
     })(),
+    {
+      resolvePreferredRegistry: async signal => ({ registry: await preferredRegistryResolver.resolve(signal) }),
+      resolveNpmFallback: (request, signal) => npmFallbackResolver.resolve(request, signal),
+    },
   )
 
   // Strict endpoint registration: the gateway resolves the market's calls

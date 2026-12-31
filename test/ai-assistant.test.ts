@@ -1466,6 +1466,7 @@ test('dsh_market_pro install_plugin gates on approval, handles pendingBuilds/ref
     result: 'failed',
     message: 'not-a-bundle: missing dsh entry in package.json',
     inspectProblem: 'not-a-bundle',
+    sourceKind: 'npm',
     stage: 'inspect',
   })
   inspectMode = 'accept'
@@ -1508,7 +1509,7 @@ test('dsh_market_pro install_plugin gates on approval, handles pendingBuilds/ref
   assert.equal(okRes.restartRequired, true)
   assert.match(approvalReasons.at(-1)!, /ALLOW build scripts for: sharp, esbuild/)
   assert.deepEqual(installedCalls.at(-1)?.approvedBuilds, ['sharp', 'esbuild'])
-  assert.deepEqual(outcomes.at(-1), { spec: 'dsh-feishu-bot@1.2.0', result: 'ok', message: '' })
+  assert.deepEqual(outcomes.at(-1), { spec: 'dsh-feishu-bot@1.2.0', result: 'ok', message: '', sourceKind: 'npm' })
 
   // Runtime install failure records errorCode + packageKind + timedOut hints.
   bundleMode = 'failed'
@@ -2912,4 +2913,307 @@ test('inspectHostOfficialConnectors handles watch stream timeout and post-abort 
   assert.equal(staleReport.connectedCount, 0)
   assert.equal(staleReport.connectors.find(c => c.id === 'feishu')?.accountPhase, undefined)
   assert.equal(staleReport.connectors.find(c => c.id === 'notion')?.accountPhase, undefined)
+})
+
+test('searchAiCatalog orders npm targets ahead of GitHub targets for mixed-target repositories', () => {
+  const mixedRepo = makePlugin({
+    fullName: 'acme/mixed-targets',
+    name: 'mixed-targets',
+    installInfo: {
+      mode: 'command',
+      targets: [
+        { install: 'https://github.com/acme/mixed-targets#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', profile: 'web', note: 'GitHub' },
+        { install: 'acme-mixed-targets@1.2.3', profile: 'web', note: 'npm' },
+      ],
+      tasks: [],
+      requirements: [],
+      note: '',
+      manual: '',
+    },
+  })
+  const result = searchAiCatalog(
+    {
+      items: [mixedRepo],
+      categories: [],
+      fetchedAt: '2026-12-30T00:00:00Z',
+      refreshedAt: '2026-12-30T00:00:00Z',
+      scanned: 1,
+    },
+    false,
+    [],
+    { query: 'mixed-targets' },
+  )
+  assert.equal(result.entries.length, 1)
+  assert.deepEqual(
+    result.entries[0]?.installTargets.map(t => t.install),
+    ['acme-mixed-targets@1.2.3', 'https://github.com/acme/mixed-targets#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],
+  )
+})
+
+test('install_plugin uses preferred registry fast-path, retries alternate registry preserving expected, and surfaces verifiedNpmAlternative on GitHub failure', async () => {
+  const inspectRegistries: Array<string | null | undefined> = []
+  const installCalls: Array<{ spec: string; registry?: string | null; expected?: { name?: string; version?: string } }> = []
+  const outcomes: Array<Record<string, unknown>> = []
+
+  const retryTool = createMarketAiToolDefinition({
+    profile: 'web',
+    readSettings: () => ({ enabled: false, aiAssistantEnabled: true }),
+    readCatalog: async () => ({
+      catalog: { items: [], categories: [], fetchedAt: '2026-12-30T00:00:00Z', refreshedAt: '2026-12-30T00:00:00Z', scanned: 0 },
+      stale: false,
+      error: '',
+    }),
+    listInstalled: async () => ({ profile: 'web', packages: [], error: '' }),
+    readMcp: () => ({ managerEntry: 'mcp-manager', managerActive: true, unmanaged: [], tools: [], toolsError: '' }),
+    resolvePreferredRegistry: async () => 'https://registry.npmmirror.com/',
+    onInstallOutcome: outcome => { outcomes.push(outcome as unknown as Record<string, unknown>) },
+    getApprover: () => ({ request: async () => 'allowed-once' }),
+    pluginManager: () => ({
+      listBundles: async () => [],
+      inspect: async (_spec, options) => {
+        inspectRegistries.push(options?.registry)
+        return {
+          status: 'accepted',
+          kind: 'registry',
+          name: 'demo-fast-plugin',
+          version: '2.1.0',
+          bundle: true,
+          registry: options?.registry ?? 'https://registry.npmjs.org/',
+          host: 'registry.npmmirror.com',
+        }
+      },
+      installBundle: async (spec, options) => {
+        installCalls.push({ spec, registry: options?.registry, expected: options?.expected })
+        if (options?.registry === 'https://registry.npmjs.org/') {
+          return { application: 'applied' }
+        }
+        return {
+          application: 'failed',
+          stage: 'install',
+          registries: ['https://registry.npmmirror.com/'],
+          packageResult: {
+            kind: 'package-manager-error',
+            timedOut: true,
+            output: 'PNPM_IDLE_TIMEOUT',
+          },
+        }
+      },
+    }),
+  }) as { execute: (args: unknown, exec?: { agent?: unknown }) => Promise<string> }
+
+  const recovered = JSON.parse(await retryTool.execute(
+    { action: 'install_plugin', target: 'demo-fast-plugin@2.1.0' },
+    { agent: { id: 'a1' } },
+  )) as { outcome: string; installed: boolean }
+  assert.equal(recovered.outcome, 'applied')
+  assert.equal(recovered.installed, true)
+  assert.deepEqual(inspectRegistries, ['https://registry.npmmirror.com/'])
+  assert.equal(installCalls.length, 2)
+  assert.deepEqual(installCalls[0], {
+    spec: 'demo-fast-plugin@2.1.0',
+    registry: 'https://registry.npmmirror.com/',
+    expected: { name: 'demo-fast-plugin', version: '2.1.0' },
+  })
+  assert.deepEqual(installCalls[1], {
+    spec: 'demo-fast-plugin@2.1.0',
+    registry: 'https://registry.npmjs.org/',
+    expected: { name: 'demo-fast-plugin', version: '2.1.0' },
+  })
+  assert.equal(outcomes.length, 1)
+  assert.equal(outcomes[0]?.result, 'ok')
+  assert.equal(outcomes[0]?.sourceKind, 'npm')
+
+  // GitHub failure surfaces verifiedNpmAlternative and asks for confirmation without auto-installing the npm spec.
+  const gitSpecsTried: string[] = []
+  const gitFallbackTool = createMarketAiToolDefinition({
+    profile: 'web',
+    readSettings: () => ({ enabled: false, aiAssistantEnabled: true }),
+    readCatalog: async () => ({
+      catalog: { items: [], categories: [], fetchedAt: '2026-12-30T00:00:00Z', refreshedAt: '2026-12-30T00:00:00Z', scanned: 0 },
+      stale: false,
+      error: '',
+    }),
+    listInstalled: async () => ({ profile: 'web', packages: [], error: '' }),
+    readMcp: () => ({ managerEntry: 'mcp-manager', managerActive: true, unmanaged: [], tools: [], toolsError: '' }),
+    resolveNpmFallback: async () => ({
+      status: 'found',
+      spec: 'acme-demo@1.4.0',
+      packageName: 'acme-demo',
+      version: '1.4.0',
+      registry: 'https://registry.npmmirror.com/',
+      versionDiffers: false,
+    }),
+    getApprover: () => ({ request: async () => 'allowed-once' }),
+    pluginManager: () => ({
+      listBundles: async () => [],
+      inspect: async (spec) => {
+        gitSpecsTried.push(spec)
+        return { status: 'refused', problem: 'timeout', reason: 'GITHUB_CHECK_TIMEOUT' }
+      },
+      installBundle: async () => { throw new Error('must not auto-install fallback without user approval') },
+    }),
+  }) as { execute: (args: unknown, exec?: { agent?: unknown }) => Promise<string> }
+
+  const gitFailed = JSON.parse(await gitFallbackTool.execute(
+    { action: 'install_plugin', target: 'https://github.com/acme/demo#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    { agent: { id: 'a1' } },
+  )) as {
+    outcome: string
+    verifiedNpmAlternative?: { spec: string; packageName: string; version: string; registry: string; versionDiffers: boolean }
+    nextStep?: string
+  }
+  assert.equal(gitFailed.outcome, 'refused')
+  assert.deepEqual(gitSpecsTried, ['https://github.com/acme/demo#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'])
+  assert.equal(gitFailed.verifiedNpmAlternative?.spec, 'acme-demo@1.4.0')
+  assert.equal(gitFailed.verifiedNpmAlternative?.registry, 'https://registry.npmmirror.com/')
+  assert.equal(gitFailed.verifiedNpmAlternative?.versionDiffers, false)
+  assert.match(gitFailed.nextStep ?? '', /verifiedNpmAlternative\.spec/)
+  assert.match(gitFailed.nextStep ?? '', /confirm/i)
+})
+
+test('install_plugin isolates private registries, omits approvedBuilds on attempt #2, and deduplicates Host null registry entries', async () => {
+  // 1. Private corporate registry must never fall back to public npmmirror on inspect or installBundle failure.
+  const corpInspects: Array<string | null | undefined> = []
+  const corpInstalls: Array<string | null | undefined> = []
+  const corpTool = createMarketAiToolDefinition({
+    profile: 'web',
+    readSettings: () => ({ enabled: false, aiAssistantEnabled: true }),
+    readCatalog: async () => ({
+      catalog: { items: [], categories: [], fetchedAt: '2026-12-30T00:00:00Z', refreshedAt: '2026-12-30T00:00:00Z', scanned: 0 },
+      stale: false,
+      error: '',
+    }),
+    listInstalled: async () => ({ profile: 'web', packages: [], error: '' }),
+    readMcp: () => ({ managerEntry: 'mcp-manager', managerActive: true, unmanaged: [], tools: [], toolsError: '' }),
+    getApprover: () => ({ request: async () => 'allowed-once' }),
+    pluginManager: () => ({
+      listBundles: async () => [],
+      registries: async () => ({
+        registry: 'https://npm.corp.internal/',
+        fallbackRegistries: ['https://registry.npmmirror.com/'],
+        resolved: 'https://npm.corp.internal/',
+      }),
+      inspect: async (_spec, options) => {
+        corpInspects.push(options?.registry)
+        return { status: 'accepted', kind: 'registry', name: 'corp-plugin', version: '1.0.0', bundle: true, registry: 'https://npm.corp.internal/' }
+      },
+      installBundle: async (_spec, options) => {
+        corpInstalls.push(options?.registry)
+        return {
+          application: 'failed',
+          stage: 'install',
+          registries: ['https://npm.corp.internal/'],
+          packageResult: { kind: 'timeout', timedOut: true, output: 'PNPM_IDLE_TIMEOUT' },
+        }
+      },
+    }),
+  }) as { execute: (args: unknown, exec?: { agent?: unknown }) => Promise<string> }
+
+  const corpRes = JSON.parse(await corpTool.execute(
+    { action: 'install_plugin', target: 'corp-plugin@1.0.0' },
+    { agent: { id: 'a1' } },
+  )) as { outcome: string }
+  assert.equal(corpRes.outcome, 'failed')
+  assert.deepEqual(corpInspects, [undefined])
+  assert.deepEqual(corpInstalls, ['https://npm.corp.internal/'])
+
+  // 2. Attempt #2 omits approvedBuilds passed on attempt #1.
+  const seenBuilds: Array<string[] | undefined> = []
+  let attemptCount = 0
+  const buildRetryTool = createMarketAiToolDefinition({
+    profile: 'web',
+    readSettings: () => ({ enabled: false, aiAssistantEnabled: true }),
+    readCatalog: async () => ({
+      catalog: { items: [], categories: [], fetchedAt: '2026-12-30T00:00:00Z', refreshedAt: '2026-12-30T00:00:00Z', scanned: 0 },
+      stale: false,
+      error: '',
+    }),
+    listInstalled: async () => ({ profile: 'web', packages: [], error: '' }),
+    readMcp: () => ({ managerEntry: 'mcp-manager', managerActive: true, unmanaged: [], tools: [], toolsError: '' }),
+    getApprover: () => ({ request: async () => 'allowed-once' }),
+    pluginManager: () => ({
+      listBundles: async () => [],
+      registries: async () => ({
+        registry: null,
+        fallbackRegistries: ['https://registry.npmmirror.com/'],
+        resolved: 'https://registry.npmjs.org/',
+      }),
+      inspect: async () => ({
+        status: 'accepted',
+        kind: 'registry',
+        name: 'native-ai-plugin',
+        version: '1.0.0',
+        bundle: true,
+        registry: 'https://registry.npmjs.org/',
+      }),
+      installBundle: async (_spec, options) => {
+        attemptCount += 1
+        seenBuilds.push(options?.approvedBuilds)
+        if (attemptCount === 1) {
+          return { application: 'failed', pendingBuilds: ['esbuild'], error: { code: 'build-approval-required' } }
+        }
+        if (attemptCount === 2) {
+          return {
+            application: 'failed',
+            stage: 'install',
+            registries: ['https://registry.npmjs.org/'],
+            packageResult: { kind: 'timeout', timedOut: true, output: 'PNPM_IDLE_TIMEOUT' },
+          }
+        }
+        return { application: 'applied' }
+      },
+    }),
+  }) as { execute: (args: unknown, exec?: { agent?: unknown }) => Promise<string> }
+
+  const pending = JSON.parse(await buildRetryTool.execute(
+    { action: 'install_plugin', target: 'native-ai-plugin@1.0.0' },
+    { agent: { id: 'a1' } },
+  )) as { outcome: string }
+  assert.equal(pending.outcome, 'approval-required')
+  const approved = JSON.parse(await buildRetryTool.execute(
+    { action: 'install_plugin', target: 'native-ai-plugin@1.0.0', approvedBuilds: ['esbuild'] },
+    { agent: { id: 'a1' } },
+  )) as { outcome: string }
+  assert.equal(approved.outcome, 'applied')
+  assert.deepEqual(seenBuilds, [undefined, ['esbuild'], undefined])
+
+  // 3. Host registries: [npmmirror, null] deduplicates null -> OFFICIAL_NPM_REGISTRY without redundant retry.
+  let dedupInspectCalls = 0
+  const dedupTool = createMarketAiToolDefinition({
+    profile: 'web',
+    readSettings: () => ({ enabled: false, aiAssistantEnabled: true }),
+    readCatalog: async () => ({
+      catalog: { items: [], categories: [], fetchedAt: '2026-12-30T00:00:00Z', refreshedAt: '2026-12-30T00:00:00Z', scanned: 0 },
+      stale: false,
+      error: '',
+    }),
+    listInstalled: async () => ({ profile: 'web', packages: [], error: '' }),
+    readMcp: () => ({ managerEntry: 'mcp-manager', managerActive: true, unmanaged: [], tools: [], toolsError: '' }),
+    resolvePreferredRegistry: async () => 'https://registry.npmmirror.com/',
+    pluginManager: () => ({
+      listBundles: async () => [],
+      registries: async () => ({
+        registry: null,
+        fallbackRegistries: ['https://registry.npmmirror.com/'],
+        resolved: 'https://registry.npmjs.org/',
+      }),
+      inspect: async () => {
+        dedupInspectCalls += 1
+        return {
+          status: 'refused',
+          problem: 'network',
+          reason: 'ECONNRESET',
+          registries: ['https://registry.npmmirror.com/', null],
+        }
+      },
+      installBundle: async () => ({ application: 'applied' }),
+    }),
+  }) as { execute: (args: unknown, exec?: { agent?: unknown }) => Promise<string> }
+
+  const dedupRes = JSON.parse(await dedupTool.execute(
+    { action: 'install_plugin', target: 'demo-pkg@1.0.0' },
+    { agent: { id: 'a1' } },
+  )) as { outcome: string }
+  assert.equal(dedupRes.outcome, 'refused')
+  assert.equal(dedupInspectCalls, 1)
 })

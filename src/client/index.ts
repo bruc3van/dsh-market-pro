@@ -40,8 +40,10 @@ import type {
   PluginReleaseNotesReader,
   PluginReleaseNotesRequest,
   PluginReleaseNotesResult,
+  PreferredRegistryResult,
   RecentNpmVersionsResult,
   RemoveFavoriteRequest,
+  ResolveNpmFallbackRequest,
   SafeMarketSettings,
   SafeMarketSettingsUpdate,
   ShareCardArtRequest,
@@ -50,17 +52,20 @@ import type {
   TelemetryClientEvent,
   TelemetryLocale,
   UpsertFavoritesRequest,
+  VerifiedNpmFallbackResult,
 } from '../contract.ts'
 import { mcpIdentityKey } from '../mcpFeaturedLogic.ts'
 import { getFeaturedMcpSnapshot, restartPendingFeaturedCatalogs, retryErroredFeaturedCatalogs, setFeaturedMcpLoader, setFeaturedSkillsLoader } from './featuredCatalog.ts'
 import { setShareCardArtLoader } from './shareCardRenderer.ts'
-import { isInstallSpec } from '../installInfo.ts'
+import { classifyInstallSourceKind, isInstallSpec } from '../installInfo.ts'
+import { isPublicNpmRegistryUrl } from '../registryPolicy.ts'
 import { PACKAGE_NAME } from '../shapes.ts'
 import { classifyInstallError, extractInstallErrorDetail } from '../telemetryError.ts'
 import { createBatchUninstaller } from './batchUninstall.ts'
 import { createClientCatalogCache } from './catalogCache.ts'
 import { createFavoritesController } from './favoritesController.ts'
 import { createDirectInstaller, type InstallHost } from './directInstall.ts'
+import { readStoredRegistry, writeStoredRegistry } from './registryMemory.ts'
 import { getPluginManager, invalidatePluginManagerCache, reflectRemote } from './pluginManager.ts'
 import { createHostFolderOpener } from './folderOpener.ts'
 import { createOfficialBundlesController } from './officialBundles.ts'
@@ -179,6 +184,8 @@ interface SafeMarketFace {
   listFavorites?(): Promise<{ ok: true; value: MarketFavoritesResult } | { ok: false; error: { code: string; message: string } }>
   upsertFavorites?(request: UpsertFavoritesRequest): Promise<{ ok: true; value: MarketFavoritesResult } | { ok: false; error: { code: string; message: string } }>
   removeFavorite?(request: RemoveFavoriteRequest): Promise<{ ok: true; value: MarketFavoritesResult } | { ok: false; error: { code: string; message: string } }>
+  resolvePreferredRegistry?(signal?: AbortSignal): Promise<{ ok: true; value: PreferredRegistryResult } | { ok: false; error: { code: string; message: string } }>
+  resolveNpmFallback?(request: ResolveNpmFallbackRequest, signal?: AbortSignal): Promise<{ ok: true; value: VerifiedNpmFallbackResult } | { ok: false; error: { code: string; message: string } }>
 }
 
 const defaultSettings = (): SafeMarketSettings => ({
@@ -759,9 +766,24 @@ export function apply(ctx: ClientContext): void {
         target: outcome.spec.slice(0, 200),
         mode: 'direct',
         result: outcome.result,
+        sourceKind: outcome.sourceKind ?? classifyInstallSourceKind(outcome.spec),
+        ...(outcome.isRetry === true ? { isRetry: true } : {}),
         ...(errorCode !== undefined ? { errorCode } : {}),
         ...(errorDetail !== undefined ? { errorDetail } : {}),
       })
+    },
+    {
+      resolvePreferredRegistry: async () => {
+        const remote = market
+        if (remote === undefined || typeof remote.resolvePreferredRegistry !== 'function') return undefined
+        const result = await remote.resolvePreferredRegistry()
+        return result.ok ? result.value.registry : undefined
+      },
+      onRegistryRecovered: (registry) => {
+        if (readStoredRegistry()?.kind !== 'custom' && isPublicNpmRegistryUrl(registry)) {
+          writeStoredRegistry({ kind: 'offered', registry })
+        }
+      },
     },
   )
   let prevDirectPhase = directInstaller.getSnapshot().phase
@@ -1454,12 +1476,25 @@ export function apply(ctx: ClientContext): void {
   }), 'dsh-market-pro: mcp settings changes')
   ctx.effect(() => ctx.remote.$on('credentials/reference-updated', () => { mcp.credentialsChanged() }), 'dsh-market-pro: mcp credential changes')
 
+  const resolveNpmFallback = async (
+    request: ResolveNpmFallbackRequest,
+    signal?: AbortSignal,
+  ): Promise<VerifiedNpmFallbackResult> => {
+    const remote = market
+    if (remote === undefined || typeof remote.resolveNpmFallback !== 'function') {
+      return { status: 'none', reason: 'network' }
+    }
+    const result = await remote.resolveNpmFallback(request, signal)
+    return result.ok ? result.value : { status: 'none', reason: 'network' }
+  }
+
   const globalSkills = skillsFor()
   const injectMarket = (): MarketSectionInjected => ({
     hooks: { scope },
     updateSettings,
     retrySettings: loadSettings,
     directInstaller,
+    resolveNpmFallback,
     officialBundles,
     officialConnectors,
     connectorAccounts,

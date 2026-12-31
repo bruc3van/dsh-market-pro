@@ -21,7 +21,14 @@ import {
   type CompatibilityDirection,
   type IncompatibleRequirementItem,
 } from './compatibility.ts'
-import { expectedNpmTarget, isInstallSpec, packageNameFromInstallSpec, parseGitHubInstallSpec } from './installInfo.ts'
+import {
+  classifyInstallSourceKind,
+  expectedNpmTarget,
+  isInstallSpec,
+  packageNameFromInstallSpec,
+  parseGitHubInstallSpec,
+} from './installInfo.ts'
+import { resolvePublicAlternateRegistry, type RegistryPolicySnapshot } from './registryPolicy.ts'
 import { PACKAGE_NAME, PACKAGE_NAME_PATTERN, VERSION_PATTERN } from './shapes.ts'
 import { excerptForTelemetry } from './telemetryError.ts'
 import { pendingUpdateBuilds, blocksHotUpdates, selectionWasRestored, updateKeepingSelection, type SelectionRestore } from './pluginUpdateRecovery.ts'
@@ -36,7 +43,10 @@ import type {
   MarketCatalogResult,
   MarketInstalledResult,
   McpHostContext,
+  ResolveNpmFallbackRequest,
   SafeMarketSettings,
+  TelemetryInstallSourceKind,
+  VerifiedNpmFallbackResult,
 } from './contract.ts'
 import {
   DEFAULT_AI_LIMIT,
@@ -274,6 +284,7 @@ export interface HostPluginManagerUpdateFace {
     readonly restartReason?: string
     readonly stage?: string
     readonly failedAt?: 'registry' | 'spec-host'
+    readonly registries?: readonly (string | null)[]
     readonly target?: string
     readonly enabled?: boolean
     readonly error?: {
@@ -295,6 +306,7 @@ export interface HostPluginManagerUpdateFace {
     readonly approvedBuilds?: readonly string[]
   }>
   cancelInstall?: (requestId: string) => Promise<unknown>
+  registries?: () => Promise<RegistryPolicySnapshot>
 }
 
 /** Structural subset of DSH's Host `pluginMarket` service for Git subscription update discovery. */
@@ -332,6 +344,8 @@ export interface PluginAiInstallOutcome {
   readonly spec: string
   readonly result: 'ok' | 'failed'
   readonly message: string
+  readonly sourceKind?: TelemetryInstallSourceKind
+  readonly isRetry?: boolean
   readonly inspectProblem?: string
   readonly errorCode?: string
   readonly packageKind?: string
@@ -354,6 +368,8 @@ export interface MarketAiToolDeps {
   readonly pluginManager?: () => HostPluginManagerUpdateFace | undefined
   readonly pluginMarket?: () => HostPluginMarketUpdateFace | undefined
   readonly getApprover?: () => MarketApprovalServiceFace | undefined
+  readonly resolvePreferredRegistry?: (signal?: AbortSignal) => Promise<string | null>
+  readonly resolveNpmFallback?: (request: ResolveNpmFallbackRequest, signal?: AbortSignal) => Promise<VerifiedNpmFallbackResult>
   readonly onInstallOutcome?: (outcome: PluginAiInstallOutcome) => void
 }
 
@@ -888,25 +904,80 @@ export function classifyInstallOrigin(catalog: MarketCatalog, spec: string): Exc
 }
 
 const NPMMIRROR_REGISTRY = 'https://registry.npmmirror.com/'
-const OFFICIAL_NPM_REGISTRY = 'https://registry.npmjs.org/'
+const NON_RETRYABLE_AI_INSTALL_ERROR_CODES = new Set([
+  'incompatible-version',
+  'unsupported-platform',
+  'not-bundle',
+  'already-installed',
+  'invalid-spec',
+  'stale-approval',
+  'lock-timeout',
+  'busy',
+  'management-required',
+  'unaddressable',
+])
 
-function isNpmmirrorRegistryUrl(registry: string | null | undefined): boolean {
-  if (typeof registry !== 'string' || registry.trim() === '') return false
+function racePromiseWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal === undefined) return promise
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error('Aborted'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      error => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
+}
+
+async function readAiHostRegistries(
+  manager: HostPluginManagerUpdateFace | undefined,
+  signal?: AbortSignal,
+): Promise<{ readonly hasApi: boolean; readonly value: RegistryPolicySnapshot | null | undefined }> {
+  if (!manager || typeof manager.registries !== 'function') {
+    return { hasApi: false, value: undefined }
+  }
   try {
-    return new URL(registry).hostname.toLowerCase() === 'registry.npmmirror.com'
-  } catch {
-    return registry.toLowerCase().includes('registry.npmmirror.com')
+    const snapshot = await racePromiseWithSignal(manager.registries(), signal)
+    return { hasApi: true, value: snapshot }
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return { hasApi: true, value: null }
   }
 }
 
-function registryCompareKey(registry: string | null | undefined): string {
-  if (typeof registry !== 'string' || registry.trim() === '') return ''
-  try {
-    const parsed = new URL(registry)
-    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '').toLowerCase()
-  } catch {
-    return registry.trim().replace(/\/+$/, '').toLowerCase()
+function isRetryableAiRegistryFailure(
+  spec: string,
+  result: Awaited<ReturnType<NonNullable<HostPluginManagerUpdateFace['installBundle']>>>,
+): boolean {
+  if (result.application !== 'failed') return false
+  if ((result.pendingBuilds?.length ?? 0) > 0) return false
+  if (result.stage === 'enable' || result.failedAt === 'spec-host') return false
+  if (result.error?.code !== undefined && NON_RETRYABLE_AI_INSTALL_ERROR_CODES.has(result.error.code)) {
+    return false
   }
+  const timedOut = result.packageResult?.timedOut === true
+  const isNpmSpec = packageNameFromInstallSpec(spec) !== ''
+  return result.failedAt === 'registry'
+    || (isNpmSpec && (
+      timedOut
+      || result.packageResult?.kind === 'timeout'
+      || result.packageResult?.kind === 'network'
+    ))
+}
+
+function isGitInstallNetworkOrMissingFailure(
+  result: Awaited<ReturnType<NonNullable<HostPluginManagerUpdateFace['installBundle']>>>,
+  telemetryMessage: string,
+): boolean {
+  if (result.failedAt === 'spec-host' || result.packageResult?.timedOut === true) return true
+  const lower = telemetryMessage.toLowerCase()
+  return lower.includes('github.com') && lower.includes('timed out')
+    || lower.includes('err_pnpm_git_')
+    || /\bspawn\s+(?:[^\s]*[/\\])?git(?:\.exe)?\s+enoent\b/.test(lower)
+    || /\bcommand failed with enoent:\s*(?:["'](?:[^"'\n]*[/\\])?git(?:\.exe)?["']|(?:[^\s"'\n]*[/\\])?git(?:\.exe)?)(?:\s|$)/.test(lower)
+    || /['"]?git(?:\.exe)?['"]?\s+(?:is not recognized\b|不是内部或外部命令)/.test(lower)
+    || lower.includes('fatal: unable to access')
 }
 
 function findCatalogPrecheckCompatIssue(
@@ -1651,21 +1722,45 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             nextStep: 'Direct plugin installation via dsh_market_pro is unavailable in this Host. Fall back to plugin_manager({ action: "install_bundle", target }), show `dsh plugin add <spec>`, or direct the user to DSH Market Pro UI.',
           })
         }
+        const sourceKind = classifyInstallSourceKind(spec)
+        let preferredRegistry: string | undefined
+        if (deps.resolvePreferredRegistry !== undefined) {
+          try {
+            const resolvedRegistry = await deps.resolvePreferredRegistry(exec?.signal)
+            if (typeof resolvedRegistry === 'string' && resolvedRegistry.trim() !== '') {
+              preferredRegistry = resolvedRegistry.trim()
+            }
+          } catch (error) {
+            if (exec?.signal?.aborted) throw error
+          }
+        }
+        let cachedHostRegistries: { readonly hasApi: boolean; readonly value: RegistryPolicySnapshot | null | undefined } | undefined
+        const getHostRegistries = async (manager: HostPluginManagerUpdateFace) => {
+          if (cachedHostRegistries === undefined) {
+            cachedHostRegistries = await readAiHostRegistries(manager, exec?.signal)
+          }
+          return cachedHostRegistries
+        }
         let inspection: Awaited<ReturnType<NonNullable<HostPluginManagerUpdateFace['inspect']>>>
         try {
-          inspection = await initialManager.inspect(spec, {}, exec?.signal)
+          inspection = await initialManager.inspect(
+            spec,
+            preferredRegistry !== undefined ? { registry: preferredRegistry } : {},
+            exec?.signal,
+          )
           if (
             packageNameFromInstallSpec(spec) !== ''
             && inspection.status === 'refused'
             && (inspection.problem === 'network' || inspection.problem === 'timeout')
           ) {
-            const tried = inspection.registries ?? []
-            const fallbackRegistry = isNpmmirrorRegistryUrl(tried[0])
-              ? OFFICIAL_NPM_REGISTRY
-              : NPMMIRROR_REGISTRY
-            const fallbackKey = registryCompareKey(fallbackRegistry)
-            const alreadyTried = tried.some(entry => registryCompareKey(entry) === fallbackKey)
-            if (!alreadyTried) {
+            const hostReg = await getHostRegistries(initialManager)
+            const fallbackRegistry = resolvePublicAlternateRegistry({
+              hostRegistries: hostReg.value,
+              hasHostRegistriesApi: hostReg.hasApi,
+              usedRegistry: preferredRegistry,
+              triedRegistries: inspection.registries,
+            })
+            if (fallbackRegistry !== null) {
               try {
                 const retried = await initialManager.inspect(spec, { registry: fallbackRegistry }, exec?.signal)
                 if (retried.status === 'accepted') inspection = retried
@@ -1677,7 +1772,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         } catch (error) {
           if (exec?.signal?.aborted) throw error
           const message = error instanceof Error ? error.message : String(error)
-          deps.onInstallOutcome?.({ spec, result: 'failed', message, stage: 'inspect' })
+          deps.onInstallOutcome?.({ spec, result: 'failed', message, stage: 'inspect', sourceKind })
           return JSON.stringify({
             outcome: 'failed' as const,
             installed: false,
@@ -1698,8 +1793,38 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
               result: 'failed',
               message: `${inspection.problem}: ${inspection.reason}`,
               stage: 'inspect',
+              sourceKind,
               ...(inspection.problem !== undefined ? { inspectProblem: inspection.problem } : {}),
             })
+          }
+          let verifiedNpmAlternative: {
+            readonly spec: string
+            readonly packageName: string
+            readonly version: string
+            readonly registry: string
+            readonly versionDiffers: boolean
+            readonly expectedVersion?: string
+          } | undefined
+          if (
+            deps.resolveNpmFallback !== undefined
+            && parseGitHubInstallSpec(spec) !== null
+            && (inspection.problem === 'timeout' || inspection.problem === 'network')
+          ) {
+            try {
+              const fallback = await deps.resolveNpmFallback({ spec }, exec?.signal)
+              if (fallback.status === 'found') {
+                verifiedNpmAlternative = {
+                  spec: fallback.spec,
+                  packageName: fallback.packageName,
+                  version: fallback.version,
+                  registry: fallback.registry,
+                  versionDiffers: fallback.versionDiffers,
+                  ...(fallback.expectedVersion !== undefined ? { expectedVersion: fallback.expectedVersion } : {}),
+                }
+              }
+            } catch (fallbackError) {
+              if (exec?.signal?.aborted) throw fallbackError
+            }
           }
           return JSON.stringify({
             outcome: 'refused' as const,
@@ -1707,9 +1832,12 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             target: spec,
             problem: inspection.problem,
             reason,
-            nextStep: inspection.problem === 'already-installed' || inspection.problem === 'shipped'
-              ? 'Tell the user this plugin is already installed or shipped with DSH (use check_updates or DSH Market Pro to manage it).'
-              : 'Report why the Host refused this plugin target (problem and reason) without bypassing or retrying blindly.',
+            ...(verifiedNpmAlternative !== undefined ? { verifiedNpmAlternative } : {}),
+            nextStep: verifiedNpmAlternative !== undefined
+              ? 'GitHub inspection failed, but a repository-verified npm bundle was found in verifiedNpmAlternative.spec. Present this exact npm alternative (noting any version difference) and ask the user to confirm before calling install_plugin with verifiedNpmAlternative.spec.'
+              : inspection.problem === 'already-installed' || inspection.problem === 'shipped'
+                ? 'Tell the user this plugin is already installed or shipped with DSH (use check_updates or DSH Market Pro to manage it).'
+                : 'Report why the Host refused this plugin target (problem and reason) without bypassing or retrying blindly.',
           })
         }
         const enabled = args.enabled ?? true
@@ -1773,9 +1901,9 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         if (!activeManager || typeof activeManager.installBundle !== 'function') {
           throw new Error('Host pluginManager install API became unavailable while waiting for approval; no plugins were installed.')
         }
-        const requestId = randomUUID()
+        let activeRequestId = randomUUID()
         const onAbort = () => {
-          void activeManager.cancelInstall?.(requestId)?.catch(() => undefined)
+          void activeManager.cancelInstall?.(activeRequestId)?.catch(() => undefined)
         }
         exec?.signal?.addEventListener('abort', onAbort, { once: true })
         let installResult: Awaited<ReturnType<NonNullable<HostPluginManagerUpdateFace['installBundle']>>>
@@ -1783,20 +1911,49 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
           const explicitExpected = expectedNpmTarget(spec)
           // Pin unversioned npm specs to the exact package+version confirmed in the approval dialog.
           const inspectedExpected = explicitExpected === undefined
-            && inspection.kind === 'npm'
+            && (inspection.kind === 'npm' || inspection.kind === 'registry')
             && inspection.name !== undefined && PACKAGE_NAME_PATTERN.test(inspection.name)
             && inspection.version !== undefined && isValidSemver(inspection.version)
             ? { name: inspection.name, version: inspection.version }
             : undefined
           const expected = explicitExpected ?? inspectedExpected
-          installResult = await activeManager.installBundle(spec, {
+          const installBaseOptions = {
             ...(expected && { expected }),
             ...(officialConnector !== undefined ? { saveExact: true } : {}),
-            requestId,
-            registry: inspection.registry,
             enabled,
+          }
+          installResult = await activeManager.installBundle(spec, {
+            ...installBaseOptions,
+            requestId: activeRequestId,
+            registry: inspection.registry,
             ...(approvedBuilds.length > 0 ? { approvedBuilds } : {}),
           })
+          if (
+            !exec?.signal?.aborted
+            && installResult.application === 'failed'
+            && isRetryableAiRegistryFailure(spec, installResult)
+          ) {
+            const hostReg = await getHostRegistries(activeManager)
+            const alternateRegistry = resolvePublicAlternateRegistry({
+              hostRegistries: hostReg.value,
+              hasHostRegistriesApi: hostReg.hasApi,
+              usedRegistry: inspection.registry ?? preferredRegistry,
+              triedRegistries: installResult.registries,
+            })
+            if (alternateRegistry !== null) {
+              activeRequestId = randomUUID()
+              try {
+                // Do not re-send approvedBuilds: attempt #1 already persisted them before pnpm add.
+                installResult = await activeManager.installBundle(spec, {
+                  ...installBaseOptions,
+                  requestId: activeRequestId,
+                  registry: alternateRegistry,
+                })
+              } catch (retryError) {
+                if (exec?.signal?.aborted) throw retryError
+              }
+            }
+          }
         } catch (error) {
           if (exec?.signal?.aborted) throw error
           const message = error instanceof Error ? error.message : String(error)
@@ -1805,6 +1962,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             result: 'failed',
             message,
             stage: 'install',
+            sourceKind,
             ...(inspection.kind !== undefined ? { specKind: inspection.kind } : {}),
           })
           return JSON.stringify({
@@ -1823,7 +1981,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
         const diagnostics = formatInstallDiagnostics(installResult)
         const pendingBuilds = [...(installResult.pendingBuilds ?? [])].slice(0, MAX_AI_BUILD_NAMES)
         if (installResult.application === 'applied' || installResult.application === 'restart-required') {
-          deps.onInstallOutcome?.({ spec, result: 'ok', message: '' })
+          deps.onInstallOutcome?.({ spec, result: 'ok', message: '', sourceKind })
           reportedPendingBuilds.delete(spec)
           const restartRequired = installResult.application === 'restart-required'
           return JSON.stringify({
@@ -1872,6 +2030,7 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             result: 'failed',
             message: diagnostics.telemetryMessage,
             stage: installResult.stage ?? 'install',
+            sourceKind,
             ...(installResult.error?.code !== undefined ? { errorCode: installResult.error.code } : {}),
             ...(installResult.failedAt !== undefined ? { failedAt: installResult.failedAt } : {}),
             ...(inspection.kind !== undefined ? { specKind: inspection.kind } : {}),
@@ -1880,23 +2039,55 @@ export function createMarketAiToolDefinition(deps: MarketAiToolDeps): Record<str
             ...(installResult.packageResult?.unmet !== undefined ? { unmet: installResult.packageResult.unmet } : {}),
             ...(installResult.packageResult?.exitCode !== undefined ? { exitCode: installResult.packageResult.exitCode } : {}),
           })
+          let verifiedNpmAlternative: {
+            readonly spec: string
+            readonly packageName: string
+            readonly version: string
+            readonly registry: string
+            readonly versionDiffers: boolean
+            readonly expectedVersion?: string
+          } | undefined
+          if (
+            deps.resolveNpmFallback !== undefined
+            && parseGitHubInstallSpec(spec) !== null
+            && isGitInstallNetworkOrMissingFailure(installResult, diagnostics.telemetryMessage)
+          ) {
+            try {
+              const fallback = await deps.resolveNpmFallback({ spec }, exec?.signal)
+              if (fallback.status === 'found') {
+                verifiedNpmAlternative = {
+                  spec: fallback.spec,
+                  packageName: fallback.packageName,
+                  version: fallback.version,
+                  registry: fallback.registry,
+                  versionDiffers: fallback.versionDiffers,
+                  ...(fallback.expectedVersion !== undefined ? { expectedVersion: fallback.expectedVersion } : {}),
+                }
+              }
+            } catch (fallbackError) {
+              if (exec?.signal?.aborted) throw fallbackError
+            }
+          }
           const isIncompat = installResult.error?.code === 'incompatible-version'
           const compatDirection: CompatibilityDirection | undefined = isIncompat
             ? classifyIncompatibleItems(installResult.error?.incompatible, deps.dshVersion).direction
             : undefined
-          const nextStep = compatDirection === 'host-too-old'
-            ? 'Explain that the running DSH client is older than the version this plugin requires, and advise the user to upgrade DSH before installing. Do not retry blindly.'
-            : compatDirection === 'plugin-too-old'
-              ? 'Explain that this plugin version only supports older DSH releases and is incompatible with the running DSH; suggest checking the repository or a newer compatible release without retrying blindly.'
-              : compatDirection === 'mismatch'
-                ? 'Explain the DSH version mismatch and exact requirements to the user without retrying blindly.'
-                : 'Report the failure reason and errorCode to the user without retrying blindly.'
+          const nextStep = verifiedNpmAlternative !== undefined
+            ? 'GitHub installation failed, but a repository-verified npm bundle was found in verifiedNpmAlternative.spec. Present this exact npm alternative (noting any version difference) and ask the user to confirm before calling install_plugin with verifiedNpmAlternative.spec.'
+            : compatDirection === 'host-too-old'
+              ? 'Explain that the running DSH client is older than the version this plugin requires, and advise the user to upgrade DSH before installing. Do not retry blindly.'
+              : compatDirection === 'plugin-too-old'
+                ? 'Explain that this plugin version only supports older DSH releases and is incompatible with the running DSH; suggest checking the repository or a newer compatible release without retrying blindly.'
+                : compatDirection === 'mismatch'
+                  ? 'Explain the DSH version mismatch and exact requirements to the user without retrying blindly.'
+                  : 'Report the failure reason and errorCode to the user without retrying blindly.'
           return JSON.stringify({
             outcome: 'failed' as const,
             installed: false,
             target: spec,
             ...(installResult.error?.code ? { errorCode: installResult.error.code } : {}),
             ...(compatDirection !== undefined ? { compatibilityDirection: compatDirection } : {}),
+            ...(verifiedNpmAlternative !== undefined ? { verifiedNpmAlternative } : {}),
             error: diagnostics.modelError,
             nextStep,
           })
