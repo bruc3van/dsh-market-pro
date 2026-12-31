@@ -162,7 +162,7 @@ export async function readInstalledSkillFeaturedId(
 
 const DEFAULT_HEADER_TIMEOUT_MS = 10_000
 const DEFAULT_IDLE_TIMEOUT_MS = 15_000
-const DEFAULT_TOTAL_TIMEOUT_MS = 60_000
+const DEFAULT_TOTAL_TIMEOUT_MS = 180_000
 const DEFAULT_HEDGE_DELAY_MS = 2_500
 const DEFAULT_BODY_HEDGE_DELAY_MS = 8_000
 const JSDELIVR_DATA_API_BASE = 'https://data.jsdelivr.com/v1/packages/gh'
@@ -174,11 +174,15 @@ const JSDELIVR_FILE_HOSTS = [
 ] as const
 const JSDELIVR_CONCURRENCY = 6
 const MAX_JSDELIVR_MANIFEST_BYTES = 4 * 1024 * 1024
+const GITHUB_API_BASE = 'https://api.github.com'
+const GITHUB_RAW_BASE = 'https://raw.githubusercontent.com'
+const GITHUB_RAW_CONCURRENCY = 6
+const MAX_GITHUB_TREE_BYTES = 4 * 1024 * 1024
 const DEFAULT_EXTRACT_LIMITS: SubdirExtractLimits = {
   maxCompressedBytes: 256 * 1024 * 1024,
   maxDecompressedBytes: 512 * 1024 * 1024,
-  maxExtractedBytes: 48 * 1024 * 1024,
-  maxFileBytes: 4 * 1024 * 1024,
+  maxExtractedBytes: 64 * 1024 * 1024,
+  maxFileBytes: 8 * 1024 * 1024,
   maxFiles: 2_000,
 }
 
@@ -301,6 +305,10 @@ function isTransientLockError(error: unknown): boolean {
   return code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
 }
 
+function isRenameFallbackError(error: unknown): boolean {
+  return isTransientLockError(error) || errorCodeOf(error) === 'EXDEV'
+}
+
 function errorCodeOf(error: unknown): string {
   const code = (error as { code?: unknown } | null | undefined)?.code
   return typeof code === 'string' ? code : ''
@@ -390,20 +398,16 @@ async function rmWithRetry(
   const delays = fsRetryDelays(options.retryDelayMs)
   let lastError: unknown
   for (let attempt = 0; attempt <= delays.length; attempt += 1) {
-    if (options.signal?.aborted) {
-      throw options.signal.reason instanceof Error ? options.signal.reason : new Error('aborted')
-    }
+    if (options.signal?.aborted) throw abortErrorOf(options.signal)
     try {
       await rm(target, { recursive: options.recursive ?? false, force: options.force ?? false })
       return
     } catch (error) {
       lastError = error
+      if (options.signal?.aborted) throw abortErrorOf(options.signal)
       if (!isTransientLockError(error) || attempt === delays.length) throw error
       if (attempt === 0) await makeWritableRecursive(target)
-      await new Promise<void>(resolveDelay => {
-        const timer = setTimeout(resolveDelay, delays[attempt]!)
-        timer.unref?.()
-      })
+      await delayWithSignal(delays[attempt]!, options.signal)
     }
   }
   throw lastError
@@ -427,6 +431,40 @@ async function writeSkillTreeFiles(
   }
   signal.throwIfAborted()
   await writeFile(join(destDir, SKILL_PROVENANCE_FILE), provenance, 'utf8')
+}
+
+async function moveEntryWithExdevFallback(
+  from: string,
+  to: string,
+  options: {
+    readonly retryDelayMs?: number
+    readonly renameFn?: typeof rename
+    readonly signal?: AbortSignal
+    readonly onBackupCopied?: () => void
+  },
+): Promise<void> {
+  try {
+    await renameWithRetry(from, to, options)
+  } catch (error) {
+    if (options.signal?.aborted || errorCodeOf(error) !== 'EXDEV') throw error
+    try {
+      await cp(from, to, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true })
+    } catch (copyError) {
+      await rmWithRetry(to, { recursive: true, force: true, retryDelayMs: options.retryDelayMs }).catch(() => undefined)
+      throw copyError
+    }
+    if (options.signal?.aborted) {
+      await rmWithRetry(to, { recursive: true, force: true, retryDelayMs: options.retryDelayMs }).catch(() => undefined)
+      throw abortErrorOf(options.signal)
+    }
+    options.onBackupCopied?.()
+    await rmWithRetry(from, {
+      recursive: true,
+      force: true,
+      retryDelayMs: options.retryDelayMs,
+      signal: options.signal,
+    })
+  }
 }
 
 export async function copyStageIntoTarget(
@@ -460,6 +498,7 @@ export async function copyStageIntoTarget(
   const copyOptions = { verbatimSymlinks: true, force: false, errorOnExist: true }
   const backup = existing && !isSymlink ? await mkdtemp(join(options.stagingRoot, '.dsh-skill-bak-')) : undefined
   const moved: string[] = []
+  let partialExdevEntry: string | undefined
   let replacedFile = false
   let savedSymlink: { readonly target: string; readonly isDir: boolean } | undefined
   let replacedSymlink = false
@@ -468,7 +507,12 @@ export async function copyStageIntoTarget(
     if (backup && keepRoot) {
       if ((existing.mode & 0o700) !== 0o700) await chmod(targetPath, existing.mode | 0o700)
       for (const name of await readdir(targetPath)) {
-        await renameWithRetry(join(targetPath, name), join(backup, name), { ...renameOptions, signal })
+        await moveEntryWithExdevFallback(join(targetPath, name), join(backup, name), {
+          ...renameOptions,
+          signal,
+          onBackupCopied: () => { partialExdevEntry = name },
+        })
+        partialExdevEntry = undefined
         moved.push(name)
       }
     } else if (backup) {
@@ -513,8 +557,18 @@ export async function copyStageIntoTarget(
     }
     if (backup) {
       let incomplete = false
+      if (partialExdevEntry !== undefined) {
+        const partialTarget = join(targetPath, partialExdevEntry)
+        const partialBackup = join(backup, partialExdevEntry)
+        try {
+          await rmWithRetry(partialTarget, { recursive: true, force: true, retryDelayMs })
+          await moveEntryWithExdevFallback(partialBackup, partialTarget, renameOptions)
+        } catch {
+          incomplete = true
+        }
+      }
       for (const name of moved) {
-        await renameWithRetry(join(backup, name), join(targetPath, name), renameOptions).catch(() => { incomplete = true })
+        await moveEntryWithExdevFallback(join(backup, name), join(targetPath, name), renameOptions).catch(() => { incomplete = true })
       }
       if (replacedFile) {
         const original = join(backup, 'original')
@@ -526,8 +580,14 @@ export async function copyStageIntoTarget(
         }
       }
       // An incomplete rollback must leave the original files available for manual recovery.
+      if (!incomplete) {
+        try {
+          await rmdir(backup)
+        } catch (rmdirError) {
+          if (errorCodeOf(rmdirError) !== 'ENOENT') incomplete = true
+        }
+      }
       if (incomplete) options.onBackupRetained?.(backup)
-      else await rmdir(backup).catch(() => undefined)
     }
     throw error
   }
@@ -556,6 +616,11 @@ export interface InstallFeaturedSkillOptions {
   readonly jsDelivrFallback?: boolean
   readonly jsDelivrDataApiBase?: string
   readonly jsDelivrFileHosts?: readonly string[]
+  readonly preferJsDelivr?: boolean
+  readonly githubRawFallback?: boolean
+  readonly skipKnownOver50mbJsDelivr?: boolean
+  readonly githubApiBase?: string
+  readonly githubRawBase?: string
   readonly retryDelayMs?: number
   readonly renameImpl?: typeof rename
 }
@@ -589,7 +654,10 @@ async function readResponseWithLimit(
       onProgress?.()
       total += value.byteLength
       if (total > maxBytes) {
-        throw new Error(`downloaded file exceeded ${maxBytes} bytes limit`)
+        throw Object.assign(
+          new Error(`downloaded file exceeded ${maxBytes} bytes limit`),
+          { code: 'ERR_SKILL_SIZE_LIMIT' },
+        )
       }
       chunks.push(Buffer.from(value))
     }
@@ -641,8 +709,26 @@ async function readResponseSnippet(
   }
 }
 
-function normalizeSkillSubpath(raw: string): string {
-  return raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+function isSizeLimitError(error: unknown, message: string): boolean {
+  return errorCodeOf(error) === 'ERR_SKILL_SIZE_LIMIT' || message.includes('bytes limit')
+}
+
+function isGitHubRateLimit403(status: number, rateLimitRemaining: string | null, errorBody: string): boolean {
+  if (status !== 403) return false
+  if (rateLimitRemaining === '0') return true
+  const lower = errorBody.toLowerCase()
+  return lower.includes('rate limit') || lower.includes('abuse detection')
+}
+
+function normalizeSkillSubpath(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  if (/[\u0000-\u001f]/.test(trimmed)) return null
+  const normalized = trimmed.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (normalized === '') return ''
+  const segments = normalized.split('/')
+  if (segments.some(seg => seg === '' || seg === '.' || seg === '..' || seg.includes(':'))) return null
+  return normalized
 }
 
 function safeRelativeFromFlatEntry(entryName: string, subdirPrefix: string): string | null {
@@ -651,14 +737,38 @@ function safeRelativeFromFlatEntry(entryName: string, subdirPrefix: string): str
   if (trimmed === '' || trimmed.endsWith('/')) return null
   const segments = trimmed.split('/')
   if (segments.some(seg => seg === '' || seg === '.' || seg === '..' || seg.includes(':'))) return null
-  if (subdirPrefix === '') {
-    if (segments[0] === '.git' || segments[0] === 'node_modules') return null
-    return trimmed
-  }
+  if (segments.some(seg => seg === '.git' || seg === 'node_modules')) return null
+  if (subdirPrefix === '') return trimmed
   const prefix = `${subdirPrefix}/`
   if (!trimmed.startsWith(prefix)) return null
   const rel = trimmed.slice(prefix.length)
   return rel === '' ? null : rel
+}
+
+function createSkillPathValidator(): (relPath: string) => 'ok' | 'duplicate' | { readonly error: string } {
+  const lowerFiles = new Map<string, string>()
+  const directoryPrefixes = new Set<string>()
+  return (relPath: string) => {
+    const lower = relPath.toLowerCase()
+    const existingCasePath = lowerFiles.get(lower)
+    if (existingCasePath !== undefined) {
+      if (existingCasePath === relPath) return 'duplicate'
+      return { error: `skill archive contains case-conflicting paths: "${existingCasePath}" and "${relPath}"` }
+    }
+    if (directoryPrefixes.has(lower)) {
+      return { error: `skill archive contains conflicting file and directory path: "${relPath}"` }
+    }
+    const parts = lower.split('/')
+    for (let i = 1; i < parts.length; i += 1) {
+      const ancestor = parts.slice(0, i).join('/')
+      if (lowerFiles.has(ancestor)) {
+        return { error: `skill archive contains conflicting file and directory path: "${relPath}"` }
+      }
+      directoryPrefixes.add(ancestor)
+    }
+    lowerFiles.set(lower, relPath)
+    return 'ok'
+  }
 }
 
 function encodePathSegments(path: string): string {
@@ -699,11 +809,15 @@ async function fetchBufferWithLimit(
   signal: AbortSignal,
   timeouts: RequestTimeouts,
   maxBytes: number,
-): Promise<{ readonly ok: true; readonly buffer: Buffer } | { readonly ok: false; readonly status: number; readonly errorBody: string }> {
+): Promise<
+  | { readonly ok: true; readonly buffer: Buffer }
+  | { readonly ok: false; readonly status: number; readonly errorBody: string; readonly rateLimitRemaining: string | null }
+> {
   const deadline = createRequestDeadline(signal, timeouts)
   try {
     const response = await fetchSkillFollowing(fetchImpl, url, headers, deadline.signal)
     if (!response.ok) {
+      const rateLimitRemaining = response.headers.get('x-ratelimit-remaining')
       let errorBody = ''
       if (response.status === 403 && response.body !== null) {
         try {
@@ -716,7 +830,7 @@ async function fetchBufferWithLimit(
       } else {
         void response.body?.cancel().catch(() => undefined)
       }
-      return { ok: false, status: response.status, errorBody }
+      return { ok: false, status: response.status, errorBody, rateLimitRemaining }
     }
     deadline.markProgress()
     const buffer = await readResponseWithLimit(response, maxBytes, deadline.signal, () => deadline.markProgress())
@@ -733,10 +847,52 @@ async function fetchBufferWithLimit(
  */
 const SESSION_SOURCE_PREFERENCE_TTL_MS = 30 * 60 * 1_000
 const SKILL_MAX_REDIRECTS = 5
+const KNOWN_JSDELIVR_OVER_50MB_REPOS: ReadonlySet<string> = new Set([
+  'heygen-com/hyperframes',
+  'pbakaus/impeccable',
+  'stablyai/orca',
+  'github/awesome-copilot',
+  'shadcn-ui/ui',
+  'tt-a1i/archify',
+  'nutlope/hallmark',
+  'vercel/turborepo',
+  'vercel/ai',
+  'vercel/next.js',
+  'software-mansion/argent',
+  'mcp-use/mcp-use',
+])
+const sessionJsDelivrOver50mb = new Map<string, number>()
 let sessionPreferredJsDelivrHost = ''
 let sessionPreferredJsDelivrAt = 0
 let sessionPreferredSourceKind: 'archive' | 'jsdelivr' | '' = ''
 let sessionPreferredSourceAt = 0
+
+function hasFreshSessionOver50mb(key: string): boolean {
+  const recordedAt = sessionJsDelivrOver50mb.get(key)
+  if (recordedAt === undefined) return false
+  if (Date.now() - recordedAt >= SESSION_SOURCE_PREFERENCE_TTL_MS) {
+    sessionJsDelivrOver50mb.delete(key)
+    return false
+  }
+  return true
+}
+
+function hostnameOf(url: string, fallback: string): string {
+  try {
+    return new URL(url).hostname
+  } catch {
+    return fallback
+  }
+}
+
+function isGitHubArchiveHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase()
+    return host === 'codeload.github.com' || host === 'api.github.com'
+  } catch {
+    return false
+  }
+}
 
 function isAllowedSkillRedirectHost(hostname: string): boolean {
   const lower = hostname.toLowerCase()
@@ -830,13 +986,14 @@ export async function fetchSkillSubdirFromJsDelivr(
     readonly fileHosts?: readonly string[]
     readonly onHeaders?: () => void
   } = {},
-): Promise<{ readonly ok: true; readonly files: ReadonlyMap<string, Buffer> } | { readonly ok: false; readonly error: string }> {
+): Promise<{ readonly ok: true; readonly files: ReadonlyMap<string, Buffer>; readonly executeBits?: ReadonlyMap<string, number> } | { readonly ok: false; readonly error: string }> {
   const fetchImpl = options.fetchImpl ?? fetch
   const timeouts = resolveRequestTimeouts(options.timeoutMs)
   const limits = options.limits ?? DEFAULT_EXTRACT_LIMITS
   const dataApiBase = (options.dataApiBase ?? JSDELIVR_DATA_API_BASE).replace(/\/+$/, '')
   const fileHosts = options.fileHosts ?? JSDELIVR_FILE_HOSTS
   const normalizedSubdir = normalizeSkillSubpath(subdir)
+  if (normalizedSubdir === null) return { ok: false, error: `unsafe skill subpath: ${subdir}` }
   if (signal.aborted) return { ok: false, error: 'installation cancelled' }
   const manifestUrl = `${dataApiBase}/${source}@${ref}?structure=flat`
   let manifestJson: unknown
@@ -871,15 +1028,26 @@ export async function fetchSkillSubdirFromJsDelivr(
   }
 
   const candidates: { readonly repoPath: string; readonly relPath: string }[] = []
+  const validatePath = createSkillPathValidator()
+  let declaredBytes = 0
   for (const entry of rawFiles) {
     if (entry === null || typeof entry !== 'object') continue
     const name = (entry as { name?: unknown }).name
     if (typeof name !== 'string') continue
     const relPath = safeRelativeFromFlatEntry(name, normalizedSubdir)
     if (relPath === null) continue
+    const pathStatus = validatePath(relPath)
+    if (pathStatus === 'duplicate') continue
+    if (pathStatus !== 'ok') return { ok: false, error: pathStatus.error }
     const size = (entry as { size?: unknown }).size
-    if (typeof size === 'number' && size > limits.maxFileBytes) {
-      return { ok: false, error: `skill file "${relPath}" exceeds ${limits.maxFileBytes} bytes limit` }
+    if (typeof size === 'number' && Number.isFinite(size) && size > 0) {
+      if (size > limits.maxFileBytes) {
+        return { ok: false, error: `skill file "${relPath}" exceeds ${limits.maxFileBytes} bytes limit` }
+      }
+      declaredBytes += size
+      if (declaredBytes > limits.maxExtractedBytes) {
+        return { ok: false, error: `extracted skill files exceed ${limits.maxExtractedBytes} bytes limit` }
+      }
     }
     candidates.push({ repoPath: name.slice(1), relPath })
     if (candidates.length > limits.maxFiles) {
@@ -898,7 +1066,7 @@ export async function fetchSkillSubdirFromJsDelivr(
   const batchSignal = AbortSignal.any([signal, batchController.signal])
   let totalBytes = 0
   let cursor = 0
-  const useSessionHostPref = options.fileHosts === undefined
+  const useSessionHostPref = options.fileHosts === undefined && options.fetchImpl === undefined
   const rememberedHostIdx = useSessionHostPref
     && sessionPreferredJsDelivrHost !== ''
     && Date.now() - sessionPreferredJsDelivrAt < SESSION_SOURCE_PREFERENCE_TTL_MS
@@ -912,6 +1080,11 @@ export async function fetchSkillSubdirFromJsDelivr(
     batchController.abort()
   }
 
+  const batchTimer = setTimeout(() => {
+    failBatch('download timed out')
+  }, timeouts.totalTimeoutMs)
+  batchTimer.unref?.()
+
   const downloadOne = async (candidate: { readonly repoPath: string; readonly relPath: string }): Promise<void> => {
     let encoded: string
     try {
@@ -920,66 +1093,88 @@ export async function fetchSkillSubdirFromJsDelivr(
       failBatch(describeErrorWithCode(error))
       return
     }
-    const order = [
-      ...fileHosts.slice(preferredHostIndex),
-      ...fileHosts.slice(0, preferredHostIndex),
-    ]
     let fileErr = `failed to download ${candidate.relPath}`
-    for (let i = 0; i < order.length; i += 1) {
-      if (batchSignal.aborted || workerError !== undefined) return
-      const host = order[i]!
-      const fileUrl = `https://${host}/gh/${source}@${ref}/${encoded}`
-      try {
-        const fileFetch = await fetchBufferWithLimit(
-          fetchImpl,
-          fileUrl,
-          { 'user-agent': 'dsh-market-pro' },
-          batchSignal,
-          timeouts,
-          limits.maxFileBytes,
-        )
-        if (!fileFetch.ok) {
-          fileErr = `HTTP ${String(fileFetch.status)} from ${host}`
+    for (let round = 0; round < 2; round += 1) {
+      const order = [
+        ...fileHosts.slice(preferredHostIndex),
+        ...fileHosts.slice(0, preferredHostIndex),
+      ]
+      let sawFastRetryable = false
+      for (let i = 0; i < order.length; i += 1) {
+        if (batchSignal.aborted || workerError !== undefined) return
+        const host = order[i]!
+        const fileUrl = `https://${host}/gh/${source}@${ref}/${encoded}`
+        try {
+          const fileFetch = await fetchBufferWithLimit(
+            fetchImpl,
+            fileUrl,
+            { 'user-agent': 'dsh-market-pro' },
+            batchSignal,
+            timeouts,
+            limits.maxFileBytes,
+          )
+          if (!fileFetch.ok) {
+            fileErr = `HTTP ${String(fileFetch.status)} from ${host}`
+            if (useSessionHostPref && sessionPreferredJsDelivrHost === host) {
+              sessionPreferredJsDelivrHost = ''
+              sessionPreferredJsDelivrAt = 0
+            }
+            if (fileFetch.status === 429) {
+              const hostIdx = fileHosts.indexOf(host)
+              if (hostIdx >= 0 && preferredHostIndex === hostIdx) {
+                preferredHostIndex = (hostIdx + 1) % fileHosts.length
+              }
+            }
+            if (fileFetch.status === 429 || fileFetch.status >= 500) {
+              sawFastRetryable = true
+              if (i + 1 < order.length) {
+                const delay = Math.min(150 + Math.floor(Math.random() * 150), Math.max(10, Math.floor(timeouts.headerTimeoutMs / 4)))
+                await waitWithAbort(delay, batchSignal)
+              }
+            }
+            continue
+          }
+          const buf = fileFetch.buffer
+          totalBytes += buf.byteLength
+          if (totalBytes > limits.maxExtractedBytes) {
+            failBatch(`extracted skill files exceed ${limits.maxExtractedBytes} bytes limit`)
+            return
+          }
+          downloaded.set(candidate.relPath, buf)
+          if (
+            /\.(?:sh|bash|zsh|py|rb|pl)$/i.test(candidate.relPath)
+            || (buf.byteLength >= 2 && buf[0] === 0x23 && buf[1] === 0x21)
+          ) {
+            executeBits.set(candidate.relPath, 0o111)
+          }
+          preferredHostIndex = fileHosts.indexOf(host)
+          if (useSessionHostPref && preferredHostIndex >= 0) {
+            sessionPreferredJsDelivrHost = host
+            sessionPreferredJsDelivrAt = Date.now()
+          }
+          return
+        } catch (error) {
+          if (batchSignal.aborted) return
           if (useSessionHostPref && sessionPreferredJsDelivrHost === host) {
             sessionPreferredJsDelivrHost = ''
             sessionPreferredJsDelivrAt = 0
           }
-          if ((fileFetch.status === 429 || fileFetch.status >= 500) && i + 1 < order.length) {
-            await waitWithAbort(150 + Math.floor(Math.random() * 150), batchSignal)
+          fileErr = describeErrorWithCode(error)
+          if (isSizeLimitError(error, fileErr)) {
+            failBatch(fileErr)
+            return
           }
-          continue
-        }
-        const buf = fileFetch.buffer
-        totalBytes += buf.byteLength
-        if (totalBytes > limits.maxExtractedBytes) {
-          failBatch(`extracted skill files exceed ${limits.maxExtractedBytes} bytes limit`)
-          return
-        }
-        downloaded.set(candidate.relPath, buf)
-        if (
-          /\.(?:sh|bash|zsh|py|rb|pl)$/i.test(candidate.relPath)
-          || (buf.byteLength >= 2 && buf[0] === 0x23 && buf[1] === 0x21)
-        ) {
-          executeBits.set(candidate.relPath, 0o111)
-        }
-        preferredHostIndex = fileHosts.indexOf(host)
-        if (useSessionHostPref && preferredHostIndex >= 0) {
-          sessionPreferredJsDelivrHost = host
-          sessionPreferredJsDelivrAt = Date.now()
-        }
-        return
-      } catch (error) {
-        if (batchSignal.aborted) return
-        if (useSessionHostPref && sessionPreferredJsDelivrHost === host) {
-          sessionPreferredJsDelivrHost = ''
-          sessionPreferredJsDelivrAt = 0
-        }
-        fileErr = describeErrorWithCode(error)
-        if (fileErr.includes('exceed')) {
-          failBatch(fileErr)
-          return
+          if (!fileErr.toLowerCase().includes('timed out')) {
+            sawFastRetryable = true
+          }
         }
       }
+      if (round === 0 && sawFastRetryable && !batchSignal.aborted && workerError === undefined) {
+        const backoff = Math.min(300 + Math.floor(Math.random() * 400), Math.max(15, Math.floor(timeouts.headerTimeoutMs / 3)))
+        await waitWithAbort(backoff, batchSignal)
+        continue
+      }
+      break
     }
     failBatch(fileErr)
   }
@@ -995,6 +1190,219 @@ export async function fetchSkillSubdirFromJsDelivr(
     await Promise.all(workers)
   } catch (error) {
     if (!signal.aborted) failBatch(describeErrorWithCode(error))
+  } finally {
+    clearTimeout(batchTimer)
+  }
+
+  if (signal.aborted) return { ok: false, error: 'installation cancelled' }
+  if (workerError !== undefined) return { ok: false, error: workerError }
+  return { ok: true, files: downloaded, ...(executeBits.size > 0 ? { executeBits } : {}) }
+}
+
+function safeRelativeFromGitTreePath(entryPath: string): string | null {
+  if (entryPath === '' || entryPath.startsWith('/') || entryPath.endsWith('/') || /[\u0000-\u001f\\]/.test(entryPath)) {
+    return null
+  }
+  const segments = entryPath.split('/')
+  if (segments.some(seg => seg === '' || seg === '.' || seg === '..' || seg.includes(':'))) return null
+  if (segments.some(seg => seg === '.git' || seg === 'node_modules')) return null
+  return entryPath
+}
+
+export async function fetchSkillSubdirFromGitHubRaw(
+  source: string,
+  commit: string,
+  subdir: string,
+  signal: AbortSignal,
+  options: {
+    readonly fetchImpl?: typeof fetch
+    readonly timeoutMs?: number
+    readonly limits?: SubdirExtractLimits
+    readonly githubApiBase?: string
+    readonly githubRawBase?: string
+    readonly onHeaders?: () => void
+  } = {},
+): Promise<{ readonly ok: true; readonly files: ReadonlyMap<string, Buffer>; readonly executeBits?: ReadonlyMap<string, number> } | { readonly ok: false; readonly error: string }> {
+  const fetchImpl = options.fetchImpl ?? fetch
+  const timeouts = resolveRequestTimeouts(options.timeoutMs)
+  const limits = options.limits ?? DEFAULT_EXTRACT_LIMITS
+  const githubApiBase = (options.githubApiBase ?? GITHUB_API_BASE).replace(/\/+$/, '')
+  const githubRawBase = (options.githubRawBase ?? GITHUB_RAW_BASE).replace(/\/+$/, '')
+  const normalizedSubdir = normalizeSkillSubpath(subdir)
+  if (normalizedSubdir === null) return { ok: false, error: `unsafe skill subpath: ${subdir}` }
+  if (signal.aborted) return { ok: false, error: 'installation cancelled' }
+
+  const treeSpec = normalizedSubdir === '' ? commit : `${commit}:${normalizedSubdir}`
+  const treeUrl = `${githubApiBase}/repos/${source}/git/trees/${encodeURIComponent(treeSpec)}?recursive=1`
+  const treeHost = hostnameOf(treeUrl, 'api.github.com')
+  let treeJson: unknown
+  try {
+    const treeFetch = await fetchBufferWithLimit(
+      fetchImpl,
+      treeUrl,
+      { 'user-agent': 'dsh-market-pro', accept: 'application/vnd.github+json' },
+      signal,
+      timeouts,
+      MAX_GITHUB_TREE_BYTES,
+    )
+    if (!treeFetch.ok) {
+      if (isGitHubRateLimit403(treeFetch.status, treeFetch.rateLimitRemaining, treeFetch.errorBody)) {
+        return { ok: false, error: `HTTP 403 from ${treeHost} (rate limit)` }
+      }
+      return { ok: false, error: `HTTP ${String(treeFetch.status)} from ${treeHost}` }
+    }
+    options.onHeaders?.()
+    treeJson = JSON.parse(treeFetch.buffer.toString('utf8'))
+  } catch (error) {
+    if (signal.aborted) return { ok: false, error: 'installation cancelled' }
+    return { ok: false, error: describeErrorWithCode(error) }
+  }
+
+  if (treeJson === null || typeof treeJson !== 'object' || Array.isArray(treeJson)) {
+    return { ok: false, error: `invalid github tree response for ${source}@${commit}` }
+  }
+  const truncated = (treeJson as { truncated?: unknown }).truncated
+  if (truncated === true) {
+    return { ok: false, error: `github subdir tree for ${source}@${commit} was truncated` }
+  }
+  const rawEntries = (treeJson as { tree?: unknown }).tree
+  if (!Array.isArray(rawEntries)) {
+    return { ok: false, error: `invalid github tree response for ${source}@${commit}` }
+  }
+
+  const candidates: { readonly repoPath: string; readonly relPath: string; readonly executable: boolean }[] = []
+  const validatePath = createSkillPathValidator()
+  let declaredBytes = 0
+  for (const entry of rawEntries) {
+    if (entry === null || typeof entry !== 'object') continue
+    const type = (entry as { type?: unknown }).type
+    const mode = (entry as { mode?: unknown }).mode
+    if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) continue
+    const rawPath = (entry as { path?: unknown }).path
+    if (typeof rawPath !== 'string') continue
+    const relPath = safeRelativeFromGitTreePath(rawPath)
+    if (relPath === null) continue
+    const pathStatus = validatePath(relPath)
+    if (pathStatus === 'duplicate') continue
+    if (pathStatus !== 'ok') return { ok: false, error: pathStatus.error }
+    const size = (entry as { size?: unknown }).size
+    if (typeof size === 'number' && Number.isFinite(size) && size > 0) {
+      if (size > limits.maxFileBytes) {
+        return { ok: false, error: `skill file "${relPath}" exceeds ${limits.maxFileBytes} bytes limit` }
+      }
+      declaredBytes += size
+      if (declaredBytes > limits.maxExtractedBytes) {
+        return { ok: false, error: `extracted skill files exceed ${limits.maxExtractedBytes} bytes limit` }
+      }
+    }
+    candidates.push({
+      repoPath: normalizedSubdir === '' ? relPath : `${normalizedSubdir}/${relPath}`,
+      relPath,
+      executable: mode === '100755',
+    })
+    if (candidates.length > limits.maxFiles) {
+      return { ok: false, error: `skill directory exceeds maximum ${limits.maxFiles} files limit` }
+    }
+  }
+
+  const hasRootSkillDoc = candidates.some(c => !c.relPath.includes('/') && c.relPath.toLowerCase() === 'skill.md')
+  if (candidates.length === 0 || !hasRootSkillDoc) {
+    return { ok: false, error: `github tree (${commit}) did not contain SKILL.md under "${normalizedSubdir || '/'}"` }
+  }
+
+  const downloaded = new Map<string, Buffer>()
+  const executeBits = new Map<string, number>()
+  const batchController = new AbortController()
+  const batchSignal = AbortSignal.any([signal, batchController.signal])
+  let totalBytes = 0
+  let cursor = 0
+  let workerError: string | undefined
+
+  const failBatch = (reason: string): void => {
+    if (workerError === undefined) workerError = reason
+    batchController.abort()
+  }
+
+  const batchTimer = setTimeout(() => {
+    failBatch('download timed out')
+  }, timeouts.totalTimeoutMs)
+  batchTimer.unref?.()
+
+  const downloadOne = async (candidate: { readonly repoPath: string; readonly relPath: string; readonly executable: boolean }): Promise<void> => {
+    let encoded: string
+    try {
+      encoded = encodePathSegments(candidate.repoPath)
+    } catch (error) {
+      failBatch(describeErrorWithCode(error))
+      return
+    }
+    const fileUrl = `${githubRawBase}/${source}/${commit}/${encoded}`
+    const rawHost = hostnameOf(fileUrl, 'raw.githubusercontent.com')
+    let fileErr = `failed to download ${candidate.relPath}`
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (batchSignal.aborted || workerError !== undefined) return
+      try {
+        const fileFetch = await fetchBufferWithLimit(
+          fetchImpl,
+          fileUrl,
+          { 'user-agent': 'dsh-market-pro' },
+          batchSignal,
+          timeouts,
+          limits.maxFileBytes,
+        )
+        if (!fileFetch.ok) {
+          if (isGitHubRateLimit403(fileFetch.status, fileFetch.rateLimitRemaining, fileFetch.errorBody)) {
+            fileErr = `HTTP 403 from ${rawHost} (rate limit)`
+            break
+          }
+          fileErr = `HTTP ${String(fileFetch.status)} from ${rawHost}`
+          const retryable = fileFetch.status === 429 || fileFetch.status >= 500
+          if (attempt === 0 && retryable) {
+            const backoff = Math.min(300 + Math.floor(Math.random() * 300), Math.max(15, Math.floor(timeouts.headerTimeoutMs / 3)))
+            await waitWithAbort(backoff, batchSignal)
+            continue
+          }
+          break
+        }
+        const buf = fileFetch.buffer
+        totalBytes += buf.byteLength
+        if (totalBytes > limits.maxExtractedBytes) {
+          failBatch(`extracted skill files exceed ${limits.maxExtractedBytes} bytes limit`)
+          return
+        }
+        downloaded.set(candidate.relPath, buf)
+        if (candidate.executable) executeBits.set(candidate.relPath, 0o111)
+        return
+      } catch (error) {
+        if (batchSignal.aborted) return
+        fileErr = describeErrorWithCode(error)
+        if (isSizeLimitError(error, fileErr)) {
+          failBatch(fileErr)
+          return
+        }
+        if (attempt === 0 && !fileErr.toLowerCase().includes('timed out')) {
+          const backoff = Math.min(300 + Math.floor(Math.random() * 300), Math.max(15, Math.floor(timeouts.headerTimeoutMs / 3)))
+          await waitWithAbort(backoff, batchSignal)
+          continue
+        }
+      }
+    }
+    failBatch(fileErr)
+  }
+
+  try {
+    const workers = Array.from({ length: Math.min(GITHUB_RAW_CONCURRENCY, candidates.length) }, async () => {
+      while (cursor < candidates.length && workerError === undefined && !batchSignal.aborted) {
+        const next = candidates[cursor]!
+        cursor += 1
+        await downloadOne(next)
+      }
+    })
+    await Promise.all(workers)
+  } catch (error) {
+    if (!signal.aborted) failBatch(describeErrorWithCode(error))
+  } finally {
+    clearTimeout(batchTimer)
   }
 
   if (signal.aborted) return { ok: false, error: 'installation cancelled' }
@@ -1077,18 +1485,33 @@ export async function installFeaturedSkillOnHost(
   type SourceCandidate =
     | { readonly kind: 'archive'; readonly url: string }
     | { readonly kind: 'jsdelivr' }
+    | { readonly kind: 'github-raw' }
   type SourceOutcome =
     | { readonly ok: true; readonly files: ReadonlyMap<string, Buffer>; readonly executeBits?: ReadonlyMap<string, number> }
     | { readonly ok: false; readonly error: string }
 
   const useSessionSourcePref = options.archiveUrls === undefined && options.fetchImpl === undefined
-  const preferJsDelivr = useSessionSourcePref
-    && sessionPreferredSourceKind === 'jsdelivr'
+  const githubRawEnabled = options.githubRawFallback ?? (options.archiveUrls === undefined)
+  const repoCommitKey = `${item.source.toLowerCase()}@${item.commit}`
+  const allowOver50mbSkip = options.skipKnownOver50mbJsDelivr ?? useSessionSourcePref
+  const skipJsDelivrOver50mb = allowOver50mbSkip
+    && (KNOWN_JSDELIVR_OVER_50MB_REPOS.has(item.source.toLowerCase()) || hasFreshSessionOver50mb(repoCommitKey))
+  const allowJsDelivr = options.jsDelivrFallback !== false && !skipJsDelivrOver50mb
+  const hasFreshSessionSourcePref = useSessionSourcePref
+    && sessionPreferredSourceKind !== ''
     && Date.now() - sessionPreferredSourceAt < SESSION_SOURCE_PREFERENCE_TTL_MS
-    && options.jsDelivrFallback !== false
-  const candidates: SourceCandidate[] = preferJsDelivr
-    ? [{ kind: 'jsdelivr' as const }, ...urls.map(url => ({ kind: 'archive' as const, url }))]
-    : [...urls.map(url => ({ kind: 'archive' as const, url })), ...(options.jsDelivrFallback !== false ? [{ kind: 'jsdelivr' as const }] : [])]
+  const preferJsDelivr = allowJsDelivr && (
+    hasFreshSessionSourcePref
+      ? sessionPreferredSourceKind === 'jsdelivr'
+      : options.preferJsDelivr === true
+  )
+  const archiveCandidates: SourceCandidate[] = urls.map(url => ({ kind: 'archive' as const, url }))
+  const githubRawCandidate: SourceCandidate[] = githubRawEnabled ? [{ kind: 'github-raw' as const }] : []
+  const candidates: SourceCandidate[] = skipJsDelivrOver50mb
+    ? [...githubRawCandidate, ...archiveCandidates]
+    : preferJsDelivr
+      ? [{ kind: 'jsdelivr' as const }, ...archiveCandidates, ...githubRawCandidate]
+      : [...archiveCandidates, ...(allowJsDelivr ? [{ kind: 'jsdelivr' as const }] : []), ...githubRawCandidate]
 
   const fetchArchiveCandidate = async (
     url: string,
@@ -1107,14 +1530,37 @@ export async function installFeaturedSkillOnHost(
         deadline.signal,
       )
       if (!response.ok) {
+        const host = hostnameOf(url, 'github.com')
+        if (response.status === 403) {
+          const remaining = response.headers.get('x-ratelimit-remaining')
+          if (remaining === '0') {
+            void response.body?.cancel().catch(() => undefined)
+            return { ok: false, error: `HTTP 403 from ${host} (rate limit)` }
+          }
+          let errorBody = ''
+          if (response.body !== null) {
+            try {
+              const buf = await readResponseSnippet(response, 2048, deadline.signal, () => deadline.markProgress())
+              errorBody = buf.toString('utf8')
+            } catch (error) {
+              if (raceSignal.aborted) throw error
+              void response.body?.cancel().catch(() => undefined)
+            }
+          }
+          if (isGitHubRateLimit403(403, remaining, errorBody)) {
+            return { ok: false, error: `HTTP 403 from ${host} (rate limit)` }
+          }
+          return { ok: false, error: `HTTP 403 from ${host}` }
+        }
         void response.body?.cancel().catch(() => undefined)
-        return { ok: false, error: `HTTP ${String(response.status)} from ${new URL(url).hostname}` }
+        return { ok: false, error: `HTTP ${String(response.status)} from ${host}` }
       }
       deadline.markProgress()
       onHeaders()
       const extracted = await extractSubdirFromTgzResponse(response, item.path, limits, {
         signal: deadline.signal,
         onProgress: () => deadline.markProgress(),
+        earlyExitOnSubdirEnd: item.path !== '' && isGitHubArchiveHost(url),
       })
       return { ok: true, files: extracted.files, executeBits: extracted.executeBits }
     } catch (error) {
@@ -1184,17 +1630,22 @@ export async function installFeaturedSkillOnHost(
       if (settled || active > 0 || nextIndex < candidates.length) return
       const archiveErrors: string[] = []
       let jsDelivrError = ''
+      let githubRawError = ''
       for (let i = 0; i < candidates.length; i += 1) {
         const msg = (errors[i] ?? '').trim()
         if (msg === '') continue
-        if (candidates[i]!.kind === 'jsdelivr') {
+        const kind = candidates[i]!.kind
+        if (kind === 'jsdelivr') {
           jsDelivrError = msg
+        } else if (kind === 'github-raw') {
+          githubRawError = msg
         } else if (!archiveErrors.includes(msg)) {
           archiveErrors.push(msg)
         }
       }
       const baseError = archiveErrors.length > 0 ? archiveErrors.join('; ') : 'could not download skill archive'
-      const combined = jsDelivrError !== '' ? `${baseError}; jsDelivr fallback: ${jsDelivrError}` : baseError
+      const withJsDelivr = jsDelivrError !== '' ? `${baseError}; jsDelivr fallback: ${jsDelivrError}` : baseError
+      const combined = githubRawError !== '' ? `${withJsDelivr}; GitHub raw fallback: ${githubRawError}` : withJsDelivr
       settle({ ok: false, cancelled: false, error: combined })
     }
 
@@ -1216,14 +1667,23 @@ export async function installFeaturedSkillOnHost(
 
       const promise: Promise<SourceOutcome> = candidate.kind === 'archive'
         ? fetchArchiveCandidate(candidate.url, combinedSignal, onHeaders)
-        : fetchSkillSubdirFromJsDelivr(item.source, item.commit, item.path, combinedSignal, {
-          fetchImpl,
-          ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-          limits,
-          ...(options.jsDelivrDataApiBase !== undefined ? { dataApiBase: options.jsDelivrDataApiBase } : {}),
-          ...(options.jsDelivrFileHosts !== undefined ? { fileHosts: options.jsDelivrFileHosts } : {}),
-          onHeaders,
-        })
+        : candidate.kind === 'jsdelivr'
+          ? fetchSkillSubdirFromJsDelivr(item.source, item.commit, item.path, combinedSignal, {
+            fetchImpl,
+            ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+            limits,
+            ...(options.jsDelivrDataApiBase !== undefined ? { dataApiBase: options.jsDelivrDataApiBase } : {}),
+            ...(options.jsDelivrFileHosts !== undefined ? { fileHosts: options.jsDelivrFileHosts } : {}),
+            onHeaders,
+          })
+          : fetchSkillSubdirFromGitHubRaw(item.source, item.commit, item.path, combinedSignal, {
+            fetchImpl,
+            ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+            limits,
+            ...(options.githubApiBase !== undefined ? { githubApiBase: options.githubApiBase } : {}),
+            ...(options.githubRawBase !== undefined ? { githubRawBase: options.githubRawBase } : {}),
+            onHeaders,
+          })
 
       const onOutcome = (outcome: SourceOutcome): void => {
         if (settled) return
@@ -1232,12 +1692,16 @@ export async function installFeaturedSkillOnHost(
           return
         }
         if (outcome.ok) {
-          if (useSessionSourcePref) {
+          if (useSessionSourcePref && (candidate.kind === 'archive' || candidate.kind === 'jsdelivr')) {
             sessionPreferredSourceKind = candidate.kind
             sessionPreferredSourceAt = Date.now()
           }
           settle({ ok: true, files: outcome.files, executeBits: outcome.executeBits })
           return
+        }
+        if (candidate.kind === 'jsdelivr' && useSessionSourcePref && outcome.error.includes('jsDelivr 50MB limit')) {
+          if (sessionJsDelivrOver50mb.size >= 128) sessionJsDelivrOver50mb.clear()
+          sessionJsDelivrOver50mb.set(repoCommitKey, Date.now())
         }
         active -= 1
         errors[idx] = outcome.error
@@ -1367,7 +1831,7 @@ export async function installFeaturedSkillOnHost(
             // Keep backupDir intact so cleanup does not discard unrecovered backup data on failure.
           }
         }
-        if (signal.aborted || !isTransientLockError(swapError)) throw swapError
+        if (signal.aborted || !isRenameFallbackError(swapError)) throw swapError
         writeStage = 'copy'
         await copyStageIntoTarget(targetPath, files, executeBits, provenance, {
           overwrite: true,
@@ -1386,7 +1850,7 @@ export async function installFeaturedSkillOnHost(
           signal,
         })
       } catch (moveError) {
-        if (signal.aborted || !isTransientLockError(moveError)) throw moveError
+        if (signal.aborted || !isRenameFallbackError(moveError)) throw moveError
         writeStage = 'copy'
         await copyStageIntoTarget(targetPath, files, executeBits, provenance, {
           overwrite: request.overwrite === true,

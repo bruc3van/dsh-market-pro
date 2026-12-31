@@ -31,7 +31,7 @@ import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 // Type-only: brings the `ctx.loader` Context merge in.
 import type {} from '@deepseek-ai/cordis-plugin-loader'
-import { CATALOG_FORMAT, MIN_COMPATIBLE_CATALOG_FORMAT, createCatalogSource, isOfficialCatalogBase, normalizeBuiltInCatalogBase, type CatalogCache } from './catalog.ts'
+import { CATALOG_FORMAT, CN_MIRROR_CATALOG_BASE, MIN_COMPATIBLE_CATALOG_FORMAT, createCatalogSource, isOfficialCatalogBase, normalizeBuiltInCatalogBase, type CatalogCache } from './catalog.ts'
 import { createInstalledManager } from './installed.ts'
 import { createPluginReleaseNotesReader } from './githubReleaseNotes.ts'
 import { SafeMarketRuntime } from './runtime.ts'
@@ -607,9 +607,13 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
       return undefined
     }
   }
+  const effectiveCatalogBase = (): string => {
+    const active = seat.data.activeBase.trim()
+    return active !== '' ? normalizeBuiltInCatalogBase(active) : normalizedCatalogBase
+  }
   const preferredRegistryResolver = createPreferredRegistryResolver({
     pluginManager: () => safeGet<HostRegistriesProvider>('pluginManager'),
-    catalogActiveBase: () => seat.data.activeBase,
+    catalogActiveBase: effectiveCatalogBase,
     disposeSignal: disposeController.signal,
   })
   const npmFallbackResolver = createVerifiedNpmFallbackResolver({
@@ -687,9 +691,26 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
       ...(errorDetail !== undefined ? { errorDetail } : {}),
     })
   }
+  const resolvePreferSkillJsDelivr = async (signal?: AbortSignal): Promise<boolean> => {
+    if (seat.status === 'opening' && !signal?.aborted) {
+      await new Promise<void>((resolveWait) => {
+        let done = false
+        const finish = (): void => {
+          if (done) return
+          done = true
+          signal?.removeEventListener('abort', finish)
+          resolveWait()
+        }
+        signal?.addEventListener('abort', finish, { once: true })
+        void domainReady.then(finish, finish)
+      })
+    }
+    return effectiveCatalogBase() === CN_MIRROR_CATALOG_BASE
+  }
   const aiSkillsTool = registerMarketAiSkillsTool(ctx, {
     profile: profile.name,
     ...(profile.home ? { dshHome: profile.home } : {}),
+    preferJsDelivr: resolvePreferSkillJsDelivr,
     readSettings,
     onInstallOutcome: result => reportSkillOutcome('ai', result),
   })
@@ -736,7 +757,11 @@ export function applyMarket(ctx: Context, resolved: Config): () => void {
     loaderId => adoptMcp(ctx, ctx.loader.entries() as Iterable<McpLoaderEntry>, loaderId),
     event => telemetry.handleClientEvent(event),
     async (request, signal) => {
-      const result = await installFeaturedSkillOnHost(request, signal, profile.home ? { dshHome: profile.home } : {})
+      const preferJsDelivr = await resolvePreferSkillJsDelivr(signal)
+      const result = await installFeaturedSkillOnHost(request, signal, {
+        ...(profile.home ? { dshHome: profile.home } : {}),
+        ...(preferJsDelivr ? { preferJsDelivr: true } : {}),
+      })
       reportSkillOutcome('featured', result)
       return result
     },

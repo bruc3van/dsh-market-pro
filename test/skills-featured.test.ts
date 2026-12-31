@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { REPOSITORY_SLUG_PATTERN } from '../src/shapes.ts'
+import { SAFE_SKILL_DIR_NAME } from '../src/skillInstall.ts'
 import { en, zh, type SafeMarketLocaleKey } from '../src/client/locales.ts'
 import {
   FEATURED_SKILLS,
@@ -53,8 +54,10 @@ test('curated skills catalog invariants: exactly 500 verified All Time entries, 
     names.add(nameKey)
 
     assert.match(item.source, REPOSITORY_SLUG_PATTERN, `invalid GitHub repo slug ${item.source}`)
+    assert.match(item.commit, /^[0-9a-f]{40}$/, `invalid pinned commit SHA on ${item.id}`)
     assert.ok(item.skillId.trim() !== '', `empty skillId on ${item.id}`)
     assert.ok(item.name.trim() !== '', `empty name on ${item.id}`)
+    assert.match(item.name, SAFE_SKILL_DIR_NAME, `unsafe skill directory name "${item.name}" on ${item.id}`)
     assert.ok(!item.path.startsWith('/') && !item.path.includes('..'), `unsafe subpath "${item.path}" on ${item.id}`)
 
     const repoPathKey = `${item.source.toLowerCase()}::${item.path.toLowerCase()}`

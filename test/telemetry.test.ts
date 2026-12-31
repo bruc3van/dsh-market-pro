@@ -262,6 +262,37 @@ test('classifyInstallError maps arbitrary error strings and structured hints to 
     classifyInstallError('fetch failed (ECONNRESET); jsDelivr fallback: HTTP 403 from jsDelivr (abc): jsDelivr 50MB limit', { skillErrorCode: 'download-failed', stage: 'connect' }),
     'network',
   )
+  assert.equal(
+    classifyInstallError('skill mkdir failed: refusing to install through non-directory or symlink path: /Users/node-gyp/EPERM/.dsh/skills', { skillErrorCode: 'write-failed', stage: 'install' }),
+    'refused',
+  )
+  assert.equal(
+    classifyInstallError('skill mkdir failed: refusing to install through non-directory or symlink path: /x', { stage: 'install' }),
+    'refused',
+  )
+  assert.equal(
+    classifyInstallError('skill mkdir failed: skills root escapes the selected project directory', { skillErrorCode: 'write-failed', stage: 'install' }),
+    'refused',
+  )
+  assert.equal(
+    classifyInstallError('skill archive contains case-conflicting paths: "SKILL.md" and "skill.md"', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'invalid_spec',
+  )
+  assert.equal(
+    classifyInstallError('github subdir tree for example/repo@abc was truncated', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'invalid_spec',
+  )
+  assert.equal(
+    classifyInstallError('HTTP 403 from api.github.com (rate limit)', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'rate_limited',
+  )
+  assert.equal(
+    classifyInstallError(
+      'download timed out; jsDelivr fallback: HTTP 403 from jsDelivr (abc): jsDelivr 50MB limit; GitHub raw fallback: HTTP 403 from api.github.com (rate limit)',
+      { skillErrorCode: 'download-failed', stage: 'connect' },
+    ),
+    'rate_limited',
+  )
 })
 
 test('extractInstallErrorDetail returns strictly whitelisted <stage>:<machineCode> without leaking sensitive text', () => {
@@ -374,6 +405,49 @@ test('extractInstallErrorDetail returns strictly whitelisted <stage>:<machineCod
   assert.equal(extractInstallErrorDetail('fatal: unable to access https://github.com/a/b', { stage: 'install', packageKind: 'network' }), 'install:GIT_NETWORK_FAIL')
   assert.equal(extractInstallErrorDetail('skill rename failed: EPERM: operation not permitted', { skillErrorCode: 'write-failed', stage: 'install' }), 'install:SKILL_RENAME_EPERM')
   assert.equal(extractInstallErrorDetail('skill write failed: EPERM: operation not permitted', { skillErrorCode: 'write-failed', stage: 'install' }), 'install:SKILL_WRITE_EPERM')
+  assert.equal(
+    extractInstallErrorDetail('skill mkdir failed: refusing to install through non-directory or symlink path: /Users/node-gyp/EPERM/.dsh/skills', { skillErrorCode: 'write-failed', stage: 'install' }),
+    'install:SKILL_SYMLINK_BLOCKED',
+  )
+  assert.equal(
+    extractInstallErrorDetail('skill mkdir failed: skills root escapes the selected project directory', { stage: 'install' }),
+    'install:SKILL_SYMLINK_BLOCKED',
+  )
+  assert.equal(
+    extractInstallErrorDetail('skill mkdir failed: custom non-errno failure', { skillErrorCode: 'write-failed', stage: 'install' }),
+    'install:SKILL_MKDIR_ERR',
+  )
+  assert.equal(
+    extractInstallErrorDetail('skill write failed: custom non-errno failure', { skillErrorCode: 'write-failed', stage: 'install' }),
+    'install:SKILL_WRITE_ERR',
+  )
+  assert.equal(
+    extractInstallErrorDetail('skill rename failed: custom non-errno failure', { skillErrorCode: 'write-failed', stage: 'install' }),
+    'install:SKILL_RENAME_ERR',
+  )
+  assert.equal(
+    extractInstallErrorDetail('skill copy fallback failed: custom non-errno failure', { skillErrorCode: 'write-failed', stage: 'install' }),
+    'install:SKILL_COPY_ERR',
+  )
+  assert.equal(
+    extractInstallErrorDetail('skill archive contains case-conflicting paths: "SKILL.md" and "skill.md"', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'connect:SKILL_PATH_CONFLICT',
+  )
+  assert.equal(
+    extractInstallErrorDetail('github subdir tree for example/repo@abc was truncated', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'connect:GITHUB_TREE_TRUNCATED',
+  )
+  assert.equal(
+    extractInstallErrorDetail('invalid github tree response for example/repo@abc', { skillErrorCode: 'download-failed', stage: 'connect' }),
+    'connect:GITHUB_BAD_TREE',
+  )
+  assert.equal(
+    extractInstallErrorDetail(
+      'download timed out; jsDelivr fallback: HTTP 403 from jsDelivr (abc): jsDelivr 50MB limit; GitHub raw fallback: HTTP 403 from api.github.com (rate limit)',
+      { skillErrorCode: 'download-failed', stage: 'connect' },
+    ),
+    'connect:HTTP_403',
+  )
 })
 
 test('createTelemetryReporter sends at most one daily ping, respects toggle, and reports sanitized feedback', async () => {

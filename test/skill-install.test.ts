@@ -7,8 +7,8 @@ import { gzipSync } from 'node:zlib'
 import { findFeaturedSkillById, isDeletableSkillPath } from '../src/skillsFeatured.ts'
 import { extractSubdirFromTgzResponse } from '../src/tarball.ts'
 import {
-  SKILL_PROVENANCE_FILE, copyStageIntoTarget, deleteInstalledSkillOnHost, fetchSkillSubdirFromJsDelivr, installFeaturedSkillOnHost,
-  readInstalledSkillFeaturedId, resolveSkillInstallTarget,
+  SKILL_PROVENANCE_FILE, copyStageIntoTarget, deleteInstalledSkillOnHost, fetchSkillSubdirFromGitHubRaw, fetchSkillSubdirFromJsDelivr,
+  installFeaturedSkillOnHost, readInstalledSkillFeaturedId, resolveSkillInstallTarget,
 } from '../src/skillInstall.ts'
 
 function tarEntry(path: string, content: Buffer | string, typeFlag = '0', mode = 0o644): Buffer {
@@ -1226,4 +1226,555 @@ test('installFeaturedSkillOnHost resets idle timeout on streaming progress and h
   } finally {
     await rm(sandbox, { recursive: true, force: true })
   }
+})
+
+test('installFeaturedSkillOnHost falls back to copy on EXDEV for fresh install, overwrite, and rollback', async t => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-exdev-'))
+  t.after(() => rm(sandbox, { recursive: true, force: true }))
+  const home = join(sandbox, 'home')
+  const dshHome = join(sandbox, 'dsh')
+  const item = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+  const archiveV1 = makeTgz([
+    { path: 'skills-main/skills/find-skills/SKILL.md', content: '# exdev v1\n' },
+    { path: 'skills-main/skills/find-skills/old.txt', content: 'old-content\n' },
+  ])
+  const archiveV2 = makeTgz([
+    { path: 'skills-main/skills/find-skills/SKILL.md', content: '# exdev v2\n' },
+    { path: 'skills-main/skills/find-skills/sub/new.txt', content: 'new-content\n' },
+  ])
+
+  let renameCalls = 0
+  const exdevRename: typeof rename = async () => {
+    renameCalls += 1
+    throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' })
+  }
+
+  // 1. Fresh install on EXDEV fails rename immediately (no 6x retry loop) and succeeds via copy fallback.
+  const fresh = await installFeaturedSkillOnHost(
+    { id: item.id, scope: 'user-dsh' },
+    new AbortController().signal,
+    { home, dshHome, retryDelayMs: 50, renameImpl: exdevRename, fetchImpl: async () => tgzResponse(archiveV1) },
+  )
+  assert.equal(fresh.ok, true, fresh.error)
+  assert.equal(renameCalls, 1, 'EXDEV must not burn transient lock retries')
+  assert.equal(await readFile(join(fresh.targetPath, 'SKILL.md'), 'utf8'), '# exdev v1\n')
+  assert.equal((await readdir(dshHome)).includes('.dsh-skill-tmp'), false)
+
+  // 2. Overwrite on EXDEV copies existing entries to backup, writes new files, and cleans up backup/staging.
+  const overwritten = await installFeaturedSkillOnHost(
+    { id: item.id, scope: 'user-dsh', overwrite: true },
+    new AbortController().signal,
+    { home, dshHome, retryDelayMs: 50, renameImpl: exdevRename, fetchImpl: async () => tgzResponse(archiveV2) },
+  )
+  assert.equal(overwritten.ok, true, overwritten.error)
+  assert.equal(await readFile(join(overwritten.targetPath, 'SKILL.md'), 'utf8'), '# exdev v2\n')
+  assert.equal(await readFile(join(overwritten.targetPath, 'sub', 'new.txt'), 'utf8'), 'new-content\n')
+  assert.equal((await readdir(overwritten.targetPath)).includes('old.txt'), false)
+  assert.equal((await readdir(dshHome)).includes('.dsh-skill-tmp'), false)
+
+  // 3. Rollback inside copyStageIntoTarget restores original entries cleanly when rename throws EXDEV.
+  const rollbackTarget = join(sandbox, 'rollback-target')
+  await mkdir(join(rollbackTarget, 'nested'), { recursive: true })
+  await writeFile(join(rollbackTarget, 'SKILL.md'), 'original-doc')
+  await writeFile(join(rollbackTarget, 'nested', 'keep.txt'), 'keep-me')
+  const conflictingFiles = new Map([
+    ['SKILL.md', Buffer.from('partial-new')],
+    ['clash', Buffer.from('file')],
+    ['clash/child', Buffer.from('cannot-create')],
+  ])
+  await assert.rejects(
+    copyStageIntoTarget(rollbackTarget, conflictingFiles, undefined, 'prov', {
+      overwrite: true,
+      stagingRoot: sandbox,
+      renameImpl: exdevRename,
+      retryDelayMs: 5,
+      signal: new AbortController().signal,
+    }),
+  )
+  assert.equal(await readFile(join(rollbackTarget, 'SKILL.md'), 'utf8'), 'original-doc')
+  assert.equal(await readFile(join(rollbackTarget, 'nested', 'keep.txt'), 'utf8'), 'keep-me')
+  assert.equal((await readdir(sandbox)).some(name => name.startsWith('.dsh-skill-bak-')), false)
+})
+
+test('installFeaturedSkillOnHost allows a 5 MiB single file under raised default limits', async t => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-5mb-'))
+  t.after(() => rm(sandbox, { recursive: true, force: true }))
+  const home = join(sandbox, 'home')
+  const item = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+  const fiveMiB = 'A'.repeat(5 * 1024 * 1024)
+  const archive = makeTgz([
+    { path: 'skills-main/skills/find-skills/SKILL.md', content: '# large-asset\n' },
+    { path: 'skills-main/skills/find-skills/assets/manual.bin', content: fiveMiB },
+  ])
+  const res = await installFeaturedSkillOnHost(
+    { id: item.id, scope: 'user-dsh' },
+    new AbortController().signal,
+    { home, fetchImpl: async () => tgzResponse(archive) },
+  )
+  assert.equal(res.ok, true, res.error)
+  assert.equal(res.fileCount, 2)
+  assert.equal((await stat(join(res.targetPath, 'assets', 'manual.bin'))).size, 5 * 1024 * 1024)
+})
+
+test('extractSubdirFromTgzResponse earlyExitOnSubdirEnd stops once sorted subdir ends and ignores hyphenated siblings before it', async () => {
+  const prefixBlock = Buffer.concat([
+    tarEntry('repo-sha/skills/find-skills-extra/SKILL.md', '# sibling-before\n'),
+    tarEntry('repo-sha/skills/find-skills/', '', '5', 0o755),
+    tarEntry('repo-sha/skills/find-skills/SKILL.md', '# target\n'),
+    tarEntry('repo-sha/skills/find-skills/sub/guide.md', 'guide\n'),
+    tarEntry('repo-sha/skills/other-skill/SKILL.md', '# after-target\n'),
+  ])
+  const gzHead = gzipSync(prefixBlock)
+  let chunksPulled = 0
+  let streamCancelled = false
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      chunksPulled += 1
+      if (chunksPulled === 1) {
+        controller.enqueue(gzHead)
+        return
+      }
+      // Never resolves if the extractor tries to read past the target subtree.
+      return new Promise(() => undefined)
+    },
+    cancel() {
+      streamCancelled = true
+    },
+  }, { highWaterMark: 0 })
+
+  const extracted = await extractSubdirFromTgzResponse(
+    new Response(stream, { status: 200 }),
+    'skills/find-skills',
+    {
+      maxCompressedBytes: 10 * 1024 * 1024,
+      maxDecompressedBytes: 10 * 1024 * 1024,
+      maxExtractedBytes: 10 * 1024 * 1024,
+      maxFileBytes: 1024 * 1024,
+      maxFiles: 100,
+    },
+    { earlyExitOnSubdirEnd: true },
+  )
+  assert.equal(chunksPulled, 1, 'should stop reading without pulling trailing chunks after subdir ended')
+  assert.equal(streamCancelled, true, 'should actively cancel the underlying response stream on early exit')
+  assert.deepEqual([...extracted.files.keys()].sort(), ['SKILL.md', 'sub/guide.md'])
+  assert.equal(extracted.files.get('SKILL.md')?.toString('utf8'), '# target\n')
+})
+
+test('fetchSkillSubdirFromJsDelivr retries once on transient 429/502 across all hosts and fails fast on 404', async () => {
+  const attemptsByFile = new Map<string, number>()
+  const retryFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.includes('data.jsdelivr.com')) {
+      return new Response(JSON.stringify({
+        files: [{ name: '/skills/find-skills/SKILL.md', size: 12 }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    const count = (attemptsByFile.get('SKILL.md') ?? 0) + 1
+    attemptsByFile.set('SKILL.md', count)
+    // Fail all 4 hosts on round 0 (429 / 502), then succeed on round 1.
+    if (count <= 4) {
+      return new Response('temporary overload', { status: count === 1 ? 429 : 502 })
+    }
+    return new Response('# recovered\n', { status: 200 })
+  }
+
+  const recovered = await fetchSkillSubdirFromJsDelivr(
+    'vercel-labs/skills',
+    'a'.repeat(40),
+    'skills/find-skills',
+    new AbortController().signal,
+    { fetchImpl: retryFetch, timeoutMs: 200 },
+  )
+  assert.equal(recovered.ok, true, recovered.ok ? '' : recovered.error)
+  assert.equal(attemptsByFile.get('SKILL.md'), 5)
+  if (recovered.ok) assert.equal(recovered.files.get('SKILL.md')?.toString('utf8'), '# recovered\n')
+
+  // 404 across all hosts must not trigger a second retry round.
+  let notFoundCalls = 0
+  const notFoundFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.includes('data.jsdelivr.com')) {
+      return new Response(JSON.stringify({
+        files: [{ name: '/skills/find-skills/SKILL.md', size: 12 }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    notFoundCalls += 1
+    return new Response('not found', { status: 404 })
+  }
+  const notFound = await fetchSkillSubdirFromJsDelivr(
+    'vercel-labs/skills',
+    'a'.repeat(40),
+    'skills/find-skills',
+    new AbortController().signal,
+    { fetchImpl: notFoundFetch, timeoutMs: 200 },
+  )
+  assert.equal(notFound.ok, false)
+  assert.equal(notFoundCalls, 4, '404 across all 4 hosts must fail on round 0 without retrying')
+})
+
+test('fetchSkillSubdirFromGitHubRaw enforces tree security checks and installFeaturedSkillOnHost supports >50MB skip and preferJsDelivr', async t => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-ghraw-'))
+  t.after(() => rm(sandbox, { recursive: true, force: true }))
+  const home = join(sandbox, 'home')
+
+  // 1. Direct fetchSkillSubdirFromGitHubRaw: skips symlinks/submodules, keeps 100755 executeBits, rejects truncated/case-conflict/limits.
+  const rawFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.includes('/git/trees/')) {
+      return new Response(JSON.stringify({
+        truncated: false,
+        tree: [
+          { path: 'SKILL.md', mode: '100644', type: 'blob', size: 10 },
+          { path: 'scripts', mode: '040000', type: 'tree' },
+          { path: 'scripts/run.sh', mode: '100755', type: 'blob', size: 12 },
+          { path: 'evil-link', mode: '120000', type: 'blob', size: 8 },
+          { path: 'submod', mode: '160000', type: 'commit', size: 0 },
+          { path: '../escape.txt', mode: '100644', type: 'blob', size: 5 },
+        ],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (url.endsWith('/skills/demo/SKILL.md')) return new Response('# gh-raw\n', { status: 200 })
+    if (url.endsWith('/skills/demo/scripts/run.sh')) return new Response('#!/bin/sh\necho ok\n', { status: 200 })
+    return new Response('unexpected', { status: 404 })
+  }
+  const okRaw = await fetchSkillSubdirFromGitHubRaw(
+    'example/mega-repo',
+    'b'.repeat(40),
+    'skills/demo',
+    new AbortController().signal,
+    { fetchImpl: rawFetch },
+  )
+  assert.equal(okRaw.ok, true, okRaw.ok ? '' : okRaw.error)
+  if (okRaw.ok) {
+    assert.deepEqual([...okRaw.files.keys()].sort(), ['SKILL.md', 'scripts/run.sh'])
+    assert.equal(okRaw.executeBits?.get('scripts/run.sh'), 0o111)
+    assert.equal(okRaw.executeBits?.has('SKILL.md') ?? false, false)
+  }
+
+  const truncatedRes = await fetchSkillSubdirFromGitHubRaw(
+    'example/mega-repo',
+    'b'.repeat(40),
+    'skills/demo',
+    new AbortController().signal,
+    {
+      fetchImpl: async () => new Response(JSON.stringify({ truncated: true, tree: [] }), { status: 200 }),
+    },
+  )
+  assert.equal(truncatedRes.ok, false)
+  if (!truncatedRes.ok) assert.match(truncatedRes.error, /truncated/)
+
+  const caseConflictRes = await fetchSkillSubdirFromGitHubRaw(
+    'example/mega-repo',
+    'b'.repeat(40),
+    'skills/demo',
+    new AbortController().signal,
+    {
+      fetchImpl: async () => new Response(JSON.stringify({
+        truncated: false,
+        tree: [
+          { path: 'SKILL.md', mode: '100644', type: 'blob', size: 10 },
+          { path: 'skill.md', mode: '100644', type: 'blob', size: 10 },
+        ],
+      }), { status: 200 }),
+    },
+  )
+  assert.equal(caseConflictRes.ok, false)
+  if (!caseConflictRes.ok) assert.match(caseConflictRes.error, /case-conflicting/)
+
+  // 2. Known >50MB repo skips jsDelivr completely and succeeds via github-raw subdir API.
+  const hyperframes = findFeaturedSkillById('heygen-com/hyperframes/hyperframes')!
+  assert.ok(hyperframes)
+  const over50Seen: string[] = []
+  const over50Fetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    over50Seen.push(url)
+    if (url.includes('/git/trees/')) {
+      return new Response(JSON.stringify({
+        truncated: false,
+        tree: [{ path: 'SKILL.md', mode: '100644', type: 'blob', size: 18 }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (url.includes('raw.githubusercontent.com')) {
+      return new Response('# hyperframes raw\n', { status: 200 })
+    }
+    return new Response('unexpected', { status: 500 })
+  }
+  const over50Installed = await installFeaturedSkillOnHost(
+    { id: hyperframes.id, scope: 'user-dsh' },
+    new AbortController().signal,
+    { home, fetchImpl: over50Fetch, skipKnownOver50mbJsDelivr: true },
+  )
+  assert.equal(over50Installed.ok, true, over50Installed.error)
+  assert.equal(over50Seen.some(u => u.includes('jsdelivr')), false, 'known >50MB repo must skip jsDelivr')
+  assert.ok(over50Seen[0]?.includes('/git/trees/'), 'known >50MB repo should try GitHub Trees subdir API first')
+  assert.equal(await readFile(join(over50Installed.targetPath, 'SKILL.md'), 'utf8'), '# hyperframes raw\n')
+
+  // 3. preferJsDelivr tries jsDelivr BEFORE codeload on normal skills.
+  const normal = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+  const cnSeen: string[] = []
+  const cnFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    cnSeen.push(url)
+    if (url.includes('data.jsdelivr.com')) {
+      return new Response(JSON.stringify({
+        files: [{ name: '/skills/find-skills/SKILL.md', size: 12 }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (url.includes('.jsdelivr.net/')) {
+      return new Response('# cn-first\n', { status: 200 })
+    }
+    return new Response('unexpected', { status: 500 })
+  }
+  const cnInstalled = await installFeaturedSkillOnHost(
+    { id: normal.id, scope: 'user-dsh' },
+    new AbortController().signal,
+    { home, fetchImpl: cnFetch, preferJsDelivr: true },
+  )
+  assert.equal(cnInstalled.ok, true, cnInstalled.error)
+  assert.ok(cnSeen[0]?.includes('data.jsdelivr.com'), 'preferJsDelivr should launch jsDelivr before codeload')
+  assert.equal(cnSeen.some(u => u.includes('codeload.github.com')), false)
+})
+
+test('blind-review regressions: EXDEV partial rm rollback, PAX headers in earlyExit, jsDelivr/GitHub raw validation & rate limits', async t => {
+  const sandbox = await mkdtemp(join(tmpdir(), 'dsh-skill-blind-'))
+  t.after(() => rm(sandbox, { recursive: true, force: true }))
+  const home = join(sandbox, 'home')
+
+  // 1. EXDEV copyStageIntoTarget rollback when rm fails/aborts after cp copies a backup entry
+  const exdevTarget = join(sandbox, 'exdev-partial-rm')
+  await mkdir(join(exdevTarget, 'dirA'), { recursive: true })
+  await writeFile(join(exdevTarget, 'dirA', 'a.txt'), 'original-a')
+  await writeFile(join(exdevTarget, 'SKILL.md'), 'original-skill')
+  const abortCtrl = new AbortController()
+  let retainedBackup: string | undefined
+  let exdevCalls = 0
+  const abortAfterFirstExdevRename: typeof rename = async () => {
+    exdevCalls += 1
+    if (exdevCalls === 2) abortCtrl.abort(new Error('abort mid-backup'))
+    throw Object.assign(new Error('EXDEV: cross-device link'), { code: 'EXDEV' })
+  }
+  await assert.rejects(
+    copyStageIntoTarget(exdevTarget, new Map([['SKILL.md', Buffer.from('new')]]), undefined, 'prov', {
+      overwrite: true,
+      stagingRoot: sandbox,
+      renameImpl: abortAfterFirstExdevRename,
+      retryDelayMs: 2,
+      onBackupRetained: path => { retainedBackup = path },
+      signal: abortCtrl.signal,
+    }),
+  )
+  assert.equal(retainedBackup, undefined, 'complete rollback after EXDEV abort should clean backup')
+  assert.equal(await readFile(join(exdevTarget, 'SKILL.md'), 'utf8'), 'original-skill')
+  assert.equal(await readFile(join(exdevTarget, 'dirA', 'a.txt'), 'utf8'), 'original-a')
+  assert.equal((await readdir(sandbox)).some(name => name.startsWith('.dsh-skill-bak-')), false)
+
+  // 2. extractSubdirFromTgzResponse earlyExitOnSubdirEnd ignores PAX global ('g') and extended ('x') headers inside subdir
+  const paxLine = 'path=repo-sha/skills/find-skills/pax-named-file.md\n'
+  const paxPayload = Buffer.from(`${String(Buffer.byteLength(paxLine) + 3)} ${paxLine}`, 'utf8')
+  const paxTgz = gzipSync(Buffer.concat([
+    tarEntry('pax_global_header', '15 comment=abc\n', 'g'),
+    tarEntry('repo-sha/skills/find-skills/', '', '5', 0o755),
+    tarEntry('repo-sha/skills/find-skills/SKILL.md', '# pax-ok\n'),
+    tarEntry('PaxHeader/pax-named-file.md', paxPayload, 'x'),
+    tarEntry('repo-sha/skills/find-skills/placeholder', '# via-pax\n'),
+    tarEntry('repo-sha/skills/other-skill/SKILL.md', '# stop-here\n'),
+  ]))
+  const paxExtracted = await extractSubdirFromTgzResponse(
+    tgzResponse(paxTgz),
+    'skills/find-skills',
+    {
+      maxCompressedBytes: 1024 * 1024,
+      maxDecompressedBytes: 1024 * 1024,
+      maxExtractedBytes: 1024 * 1024,
+      maxFileBytes: 64 * 1024,
+      maxFiles: 32,
+    },
+    { earlyExitOnSubdirEnd: true },
+  )
+  assert.deepEqual([...paxExtracted.files.keys()].sort(), ['SKILL.md', 'pax-named-file.md'])
+
+  // 3. fetchSkillSubdirFromJsDelivr: path-conflict checks, duplicate dedup, unsafe subdir, declared size cap, executeBits typing, and no round-1 on all-timeout
+  const badSubdirJs = await fetchSkillSubdirFromJsDelivr('vercel-labs/skills', 'a'.repeat(40), '../escape', new AbortController().signal, {
+    fetchImpl: async () => new Response('should not fetch', { status: 500 }),
+  })
+  assert.equal(badSubdirJs.ok, false)
+  if (!badSubdirJs.ok) assert.match(badSubdirJs.error, /unsafe skill subpath/)
+
+  const caseConflictJs = await fetchSkillSubdirFromJsDelivr('vercel-labs/skills', 'a'.repeat(40), 'skills/demo', new AbortController().signal, {
+    fetchImpl: async () => new Response(JSON.stringify({
+      files: [
+        { name: '/skills/demo/SKILL.md', size: 10 },
+        { name: '/skills/demo/skill.md', size: 10 },
+      ],
+    }), { status: 200 }),
+  })
+  assert.equal(caseConflictJs.ok, false)
+  if (!caseConflictJs.ok) assert.match(caseConflictJs.error, /case-conflicting/)
+
+  const declaredOverTotalJs = await fetchSkillSubdirFromJsDelivr('vercel-labs/skills', 'a'.repeat(40), 'skills/demo', new AbortController().signal, {
+    limits: {
+      maxCompressedBytes: 1024,
+      maxDecompressedBytes: 1024,
+      maxExtractedBytes: 100,
+      maxFileBytes: 80,
+      maxFiles: 10,
+    },
+    fetchImpl: async () => new Response(JSON.stringify({
+      files: [
+        { name: '/skills/demo/SKILL.md', size: 60 },
+        { name: '/skills/demo/b.txt', size: 60 },
+      ],
+    }), { status: 200 }),
+  })
+  assert.equal(declaredOverTotalJs.ok, false)
+  if (!declaredOverTotalJs.ok) assert.match(declaredOverTotalJs.error, /bytes limit/)
+
+  let dedupDownloads = 0
+  const dedupJs = await fetchSkillSubdirFromJsDelivr('vercel-labs/skills', 'a'.repeat(40), 'skills/demo', new AbortController().signal, {
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes('data.jsdelivr.com')) {
+        return new Response(JSON.stringify({
+          files: [
+            { name: '/skills/demo/SKILL.md', size: 10 },
+            { name: '/skills/demo/SKILL.md', size: 10 },
+            { name: '/skills/demo/sub/node_modules/x.js', size: 10 },
+            { name: '/skills/demo/run.sh', size: 12 },
+          ],
+        }), { status: 200 })
+      }
+      dedupDownloads += 1
+      return new Response('#!/bin/sh\necho ok\n', { status: 200 })
+    },
+  })
+  assert.equal(dedupJs.ok, true, dedupJs.ok ? '' : dedupJs.error)
+  assert.equal(dedupDownloads, 2, 'duplicate manifest entries and nested node_modules must not be downloaded')
+  if (dedupJs.ok) assert.equal(dedupJs.executeBits?.get('run.sh'), 0o111)
+
+  let timeoutAttempts = 0
+  const allTimeoutJs = await fetchSkillSubdirFromJsDelivr('vercel-labs/skills', 'a'.repeat(40), 'skills/demo', new AbortController().signal, {
+    timeoutMs: 100,
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes('data.jsdelivr.com')) {
+        return new Response(JSON.stringify({ files: [{ name: '/skills/demo/SKILL.md', size: 10 }] }), { status: 200 })
+      }
+      timeoutAttempts += 1
+      throw new Error('download timed out')
+    },
+  })
+  assert.equal(allTimeoutJs.ok, false)
+  assert.equal(timeoutAttempts, 4, 'all-timeout across 4 hosts must skip round 1 retry')
+
+  // 4. fetchSkillSubdirFromGitHubRaw: exact treeSpec encoding, root skill, duplicate dedup, nested .git skip, limits, 403 rate limit & 502 retry
+  const seenTreeUrls: string[] = []
+  let rawRetryCount = 0
+  const rootRawRes = await fetchSkillSubdirFromGitHubRaw('example/root-repo', 'c'.repeat(40), '', new AbortController().signal, {
+    timeoutMs: 200,
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes('/git/trees/')) {
+        seenTreeUrls.push(url)
+        return new Response(JSON.stringify({
+          truncated: false,
+          tree: [
+            { path: 'SKILL.md', mode: '100644', type: 'blob', size: 10 },
+            { path: 'SKILL.md', mode: '100644', type: 'blob', size: 10 },
+            { path: 'nested/.git/config', mode: '100644', type: 'blob', size: 10 },
+            { path: 'docs/guide.md', mode: '100644', type: 'blob', size: 10 },
+          ],
+        }), { status: 200 })
+      }
+      if (url.endsWith('/docs/guide.md') && rawRetryCount === 0) {
+        rawRetryCount += 1
+        return new Response('bad gateway', { status: 502 })
+      }
+      return new Response('# ok\n', { status: 200 })
+    },
+  })
+  assert.equal(rootRawRes.ok, true, rootRawRes.ok ? '' : rootRawRes.error)
+  assert.equal(seenTreeUrls[0], `https://api.github.com/repos/example/root-repo/git/trees/${'c'.repeat(40)}?recursive=1`)
+  assert.equal(rawRetryCount, 1)
+  if (rootRawRes.ok) assert.deepEqual([...rootRawRes.files.keys()].sort(), ['SKILL.md', 'docs/guide.md'])
+
+  const rawRateLimitRes = await fetchSkillSubdirFromGitHubRaw('example/repo', 'c'.repeat(40), 'skills/a', new AbortController().signal, {
+    fetchImpl: async (input) => {
+      const url = String(input)
+      if (url.includes('/git/trees/')) {
+        assert.ok(url.includes(`/git/trees/${encodeURIComponent(`${'c'.repeat(40)}:skills/a`)}?recursive=1`))
+        return new Response(JSON.stringify({
+          truncated: false,
+          tree: [{ path: 'SKILL.md', mode: '100644', type: 'blob', size: 10 }],
+        }), { status: 200 })
+      }
+      return new Response('API rate limit exceeded', { status: 403, headers: { 'x-ratelimit-remaining': '0' } })
+    },
+  })
+  assert.equal(rawRateLimitRes.ok, false)
+  if (!rawRateLimitRes.ok) assert.match(rawRateLimitRes.error, /HTTP 403 from raw\.githubusercontent\.com \(rate limit\)/)
+
+  // 5. installFeaturedSkillOnHost: skipKnownOver50mbJsDelivr:false honored, preferJsDelivr+over50mb skip, github-raw 403->codeload failover, tarball 403 rate limit header
+  const hyperframes = findFeaturedSkillById('heygen-com/hyperframes/hyperframes')!
+  const allowJsSeen: string[] = []
+  const allowJsRes = await installFeaturedSkillOnHost(
+    { id: hyperframes.id, scope: 'user-dsh' },
+    new AbortController().signal,
+    {
+      home,
+      skipKnownOver50mbJsDelivr: false,
+      preferJsDelivr: true,
+      fetchImpl: async (input) => {
+        const url = String(input)
+        allowJsSeen.push(url)
+        if (url.includes('data.jsdelivr.com')) {
+          return new Response(JSON.stringify({ files: [{ name: `/${hyperframes.path}/SKILL.md`, size: 10 }] }), { status: 200 })
+        }
+        return new Response('# jsdelivr allowed\n', { status: 200 })
+      },
+    },
+  )
+  assert.equal(allowJsRes.ok, true, allowJsRes.error)
+  assert.ok(allowJsSeen[0]?.includes('data.jsdelivr.com'), 'explicit skipKnownOver50mbJsDelivr:false must allow jsDelivr')
+
+  const failoverArchive = makeTgz([
+    { path: `hyperframes-sha/${hyperframes.path}/SKILL.md`, content: '# codeload failover\n' },
+  ])
+  const failoverSeen: string[] = []
+  const failoverRes = await installFeaturedSkillOnHost(
+    { id: hyperframes.id, scope: 'user-dsh', overwrite: true },
+    new AbortController().signal,
+    {
+      home,
+      skipKnownOver50mbJsDelivr: true,
+      preferJsDelivr: true,
+      fetchImpl: async (input) => {
+        const url = String(input)
+        failoverSeen.push(url)
+        if (url.includes('/git/trees/')) {
+          return new Response('rate limit exceeded', { status: 403, headers: { 'x-ratelimit-remaining': '0' } })
+        }
+        if (url.includes('codeload.github.com')) return tgzResponse(failoverArchive)
+        return new Response('unexpected', { status: 500 })
+      },
+    },
+  )
+  assert.equal(failoverRes.ok, true, failoverRes.error)
+  assert.equal(failoverSeen.some(u => u.includes('jsdelivr')), false)
+  assert.ok(failoverSeen[0]?.includes('/git/trees/'))
+  assert.ok(failoverSeen.some(u => u.includes('codeload.github.com')))
+
+  const normal = findFeaturedSkillById('vercel-labs/skills/find-skills')!
+  const tarballRateLimit = await installFeaturedSkillOnHost(
+    { id: normal.id, scope: 'user-dsh', overwrite: true },
+    new AbortController().signal,
+    {
+      home,
+      archiveUrls: () => ['https://api.github.com/repos/vercel-labs/skills/tarball/test'],
+      jsDelivrFallback: false,
+      githubRawFallback: false,
+      fetchImpl: async () => new Response('secondary rate limit', { status: 403, headers: { 'x-ratelimit-remaining': '0' } }),
+    },
+  )
+  assert.equal(tarballRateLimit.ok, false)
+  assert.match(tarballRateLimit.error, /HTTP 403 from api\.github\.com \(rate limit\)/)
 })

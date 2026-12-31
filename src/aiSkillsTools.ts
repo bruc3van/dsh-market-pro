@@ -131,6 +131,7 @@ export interface MarketAiSkillsToolDeps {
   readonly readInstalledSkills: (agent: unknown, signal?: AbortSignal) => Promise<LiveSkillsSnapshot>
   readonly getApprover?: () => MarketApprovalServiceFace | undefined
   readonly installSkill?: (request: InstallFeaturedSkillRequest, signal: AbortSignal) => Promise<InstallFeaturedSkillResult>
+  readonly preferJsDelivr?: (signal?: AbortSignal) => boolean | Promise<boolean>
   readonly onInstallOutcome?: (result: InstallFeaturedSkillResult) => void
   readonly homeDir?: string
   readonly dshHome?: string
@@ -593,10 +594,14 @@ export function createMarketAiSkillsToolDefinition(deps: MarketAiSkillsToolDeps)
           if (!deps.readSettings().aiAssistantEnabled) {
             throw new Error('DSH Market Pro AI assistant was disabled while waiting for approval; nothing was written.')
           }
-          const installer = deps.installSkill ?? ((req, sig) => installFeaturedSkillOnHost(req, sig, {
-            ...(deps.homeDir ? { home: deps.homeDir } : {}),
-            ...(deps.dshHome ? { dshHome: deps.dshHome } : {}),
-          }))
+          const installer = deps.installSkill ?? (async (req, sig) => {
+            const preferJsDelivr = await deps.preferJsDelivr?.(sig)
+            return await installFeaturedSkillOnHost(req, sig, {
+              ...(deps.homeDir ? { home: deps.homeDir } : {}),
+              ...(deps.dshHome ? { dshHome: deps.dshHome } : {}),
+              ...(preferJsDelivr === true ? { preferJsDelivr: true } : {}),
+            })
+          })
           const controller = new AbortController()
           const onAbort = (): void => { controller.abort(exec?.signal?.reason) }
           exec?.signal?.addEventListener('abort', onAbort, { once: true })
@@ -764,6 +769,7 @@ export async function readLiveSessionSkills(ctx: Context, agent: unknown, signal
 export function registerMarketAiSkillsTool(ctx: Context, deps: {
   readonly profile: string
   readonly dshHome?: string
+  readonly preferJsDelivr?: (signal?: AbortSignal) => boolean | Promise<boolean>
   readonly readSettings: () => SafeMarketSettings
   readonly onInstallOutcome?: (result: InstallFeaturedSkillResult) => void
 }): { sync(): void } {
@@ -777,10 +783,10 @@ export function registerMarketAiSkillsTool(ctx: Context, deps: {
   const toolDeps: MarketAiSkillsToolDeps = {
     profile: deps.profile,
     ...(deps.dshHome ? { dshHome: deps.dshHome } : {}),
+    ...(deps.preferJsDelivr ? { preferJsDelivr: deps.preferJsDelivr } : {}),
     readSettings: deps.readSettings,
     readInstalledSkills: (agent, signal) => readLiveSessionSkills(ctx, agent, signal),
     getApprover: () => safeGet<MarketApprovalServiceFace>('approval'),
-    installSkill: (request, signal) => installFeaturedSkillOnHost(request, signal, deps.dshHome ? { dshHome: deps.dshHome } : {}),
     onInstallOutcome: deps.onInstallOutcome,
   }
 

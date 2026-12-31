@@ -149,6 +149,23 @@ const KNOWN_LAUNCHER_CAPTURE_ENOENT = new RegExp(
   'i',
 )
 
+function isSkillSymlinkBlockedText(text: string): boolean {
+  return text.includes('refusing to install through non-directory or symlink path')
+    || text.includes('escapes the selected project directory')
+}
+
+function isSkillPathConflictText(text: string): boolean {
+  return text.includes('case-conflicting paths')
+    || text.includes('conflicting file and directory path')
+}
+
+function stripJsDelivrSizeLimitClause(raw: string): string {
+  return raw.replace(
+    /http\s+403\s+from\s+jsdelivr[^;]*(?:jsdelivr\s+50mb\s+limit|package\s+size\s+exceeded)[^;]*/gi,
+    '',
+  )
+}
+
 function classifyTextFallback(text: string): TelemetryErrorCode {
   if (isTimeoutText(text)) return 'timeout'
   if (isTlsText(text)) return 'tls_error'
@@ -341,6 +358,7 @@ function classifyTextFallback(text: string): TelemetryErrorCode {
     || text.includes('settings conflict')
     || text.includes('plaintext-secrets')
     || text.includes('conflict')
+    || isSkillSymlinkBlockedText(text)
   ) {
     return 'refused'
   }
@@ -413,6 +431,8 @@ export function classifyInstallError(raw: string, hints?: InstallErrorHints): Te
         text.includes('did not contain a root skill.md')
         || text.includes('did not contain skill.md')
         || text.includes('unsafe skill subpath')
+        || isSkillPathConflictText(text)
+        || (text.includes('github subdir tree') && text.includes('was truncated'))
         || /exceed(?:s|ed)?\b.*\b(?:bytes|size)\s+limit\b/.test(text)
         || /(?:^|[^a-z])files?\s+limit\b/.test(text)
       ) {
@@ -428,15 +448,15 @@ export function classifyInstallError(raw: string, hints?: InstallErrorHints): Te
         return 'rate_limited'
       }
       if (isTimeoutText(text)) return 'timeout'
-      const withoutJsDelivrSizeLimit = text.replace(
-        /http\s+403\s+from\s+jsdelivr[^;]*(?:jsdelivr\s+50mb\s+limit|package\s+size\s+exceeded)[^;]*/gi,
-        '',
-      )
+      const withoutJsDelivrSizeLimit = stripJsDelivrSizeLimitClause(text)
       if (withoutJsDelivrSizeLimit.includes('http 401') || withoutJsDelivrSizeLimit.includes('http 403')) return 'auth_failed'
       if (text.includes('http 404') || text.includes('not found')) return 'not_found'
       return 'network'
     }
     if (hints.skillErrorCode === 'write-failed') {
+      if (isSkillSymlinkBlockedText(text)) {
+        return 'refused'
+      }
       if (text.includes('eacces') || text.includes('eperm') || text.includes('erofs') || text.includes('permission')) return 'permission'
       if (text.includes('enospc') || text.includes('no space')) return 'disk_full'
       if (/\b(?:ebusy|elocked|enotempty|enametoolong|exdev)\b/.test(text)) return 'fs_locked'
@@ -529,6 +549,7 @@ function extractMachineCode(raw: string, hints?: InstallErrorHints): string {
     if (bin) return `SPAWN_${bin.toUpperCase()}_ENOENT`
   }
 
+  if (isSkillSymlinkBlockedText(lower)) return 'SKILL_SYMLINK_BLOCKED'
   if (lower.includes('gyp err!') || lower.includes('node-gyp')) return 'NODE_GYP'
   if (lower.includes('unavailable in this host')) return 'HOST_UNAVAILABLE'
   if (lower.includes('tunneling socket') || lower.includes('proxyconnect')) return 'PROXY_ERROR'
@@ -542,6 +563,7 @@ function extractMachineCode(raw: string, hints?: InstallErrorHints): string {
   if (lower.includes('did not contain a root skill.md') || lower.includes('did not contain skill.md')) {
     return 'SKILL_NO_SKILL_MD'
   }
+  if (isSkillPathConflictText(lower)) return 'SKILL_PATH_CONFLICT'
   if ((hints?.skillErrorCode !== undefined || lower.includes('skill')) && /(?:^|[^a-z])files?\s+limit\b/i.test(raw)) {
     return 'SKILL_FILE_LIMIT'
   }
@@ -560,7 +582,10 @@ function extractMachineCode(raw: string, hints?: InstallErrorHints): string {
     return 'TAR_CORRUPT'
   }
   if (lower.includes('invalid jsdelivr manifest')) return 'JSDELIVR_BAD_MANIFEST'
-  if (lower.includes('jsdelivr 50mb limit') || (lower.includes('jsdelivr') && lower.includes('package size exceeded'))) {
+  const hasJsDelivr50mb = lower.includes('jsdelivr 50mb limit')
+    || (lower.includes('jsdelivr') && lower.includes('package size exceeded'))
+  const hasGitHubRawFallback = lower.includes('github raw fallback:')
+  if (hasJsDelivr50mb && !hasGitHubRawFallback) {
     return 'JSDELIVR_SIZE_403'
   }
 
@@ -589,27 +614,35 @@ function extractMachineCode(raw: string, hints?: InstallErrorHints): string {
     if (lower.includes('skill copy fallback failed')) return 'SKILL_COPY_EPERM'
   }
 
-  const errno = ERRNO_PATTERN.exec(raw)
+  const scanRaw = hasJsDelivr50mb && hasGitHubRawFallback ? stripJsDelivrSizeLimitClause(raw) : raw
+  const errno = ERRNO_PATTERN.exec(scanRaw)
   if (errno !== null) return errno[1]!.toUpperCase()
 
-  const httpStatus = /(?:http|status(?:\s+code)?|returned error:)\s*([45]\d\d)\b/i.exec(raw)
+  const httpStatus = /(?:http|status(?:\s+code)?|returned error:)\s*([45]\d\d)\b/i.exec(scanRaw)
   if (httpStatus !== null) return `HTTP_${httpStatus[1]!}`
 
-  if (/connection to [^\n]*github\.com[^\n]*timed out/i.test(raw)) {
+  if (/connection to [^\n]*github\.com[^\n]*timed out/i.test(scanRaw)) {
     return 'GITHUB_CHECK_TIMEOUT'
   }
-  if (/connection to [^\n]*timed out/i.test(raw) || (hints?.timedOut === true && hints?.failedAt === 'spec-host')) {
+  if (/connection to [^\n]*timed out/i.test(scanRaw) || (hints?.timedOut === true && hints?.failedAt === 'spec-host')) {
     return 'SPEC_HOST_TIMEOUT'
   }
-  if (/pnpm printed nothing for \d+ms/i.test(raw)) {
+  if (/pnpm printed nothing for \d+ms/i.test(scanRaw)) {
     return 'PNPM_IDLE_TIMEOUT'
   }
   if (lower.includes('download timed out') || lower.includes('mcp startup timed out') || lower.includes('request timed out')) {
     return 'TIMED_OUT'
   }
-  if (/\bfatal:\s*unable to access\b|\bcould not resolve host\b|\bfailed to connect to\b/i.test(raw)) {
+  if (/\bfatal:\s*unable to access\b|\bcould not resolve host\b|\bfailed to connect to\b/i.test(scanRaw)) {
     return 'GIT_NETWORK_FAIL'
   }
+  if (lower.includes('github subdir tree') && lower.includes('was truncated')) {
+    return 'GITHUB_TREE_TRUNCATED'
+  }
+  if (lower.includes('invalid github tree response')) {
+    return 'GITHUB_BAD_TREE'
+  }
+  if (hasJsDelivr50mb) return 'JSDELIVR_SIZE_403'
 
   if (hints?.unmet) {
     const token = sanitizeMachineToken(hints.unmet, 32)
@@ -631,6 +664,12 @@ function extractMachineCode(raw: string, hints?: InstallErrorHints): string {
   if (hints?.errorCode && hints.errorCode !== 'operation-error') {
     const token = sanitizeMachineToken(hints.errorCode, 32)
     if (token !== '') return `HOST_${token}`
+  }
+  if (hints?.skillErrorCode === 'write-failed') {
+    if (lower.includes('skill rename failed')) return 'SKILL_RENAME_ERR'
+    if (lower.includes('skill mkdir failed')) return 'SKILL_MKDIR_ERR'
+    if (lower.includes('skill write failed')) return 'SKILL_WRITE_ERR'
+    if (lower.includes('skill copy fallback failed')) return 'SKILL_COPY_ERR'
   }
   if (hints?.skillErrorCode) {
     const token = sanitizeMachineToken(hints.skillErrorCode, 32)

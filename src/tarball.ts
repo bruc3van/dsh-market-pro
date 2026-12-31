@@ -580,6 +580,8 @@ function normalizeRelativeSkillPath(raw: string): string | null {
 export interface ExtractSubdirOptions {
   readonly signal?: AbortSignal
   readonly onProgress?: () => void
+  /** Stop streaming once a depth-first archive (e.g. GitHub git archive) exits `subdir`. */
+  readonly earlyExitOnSubdirEnd?: boolean
 }
 
 export async function extractSubdirFromTgzResponse(
@@ -631,6 +633,7 @@ export async function extractSubdirFromTgzResponse(
   let capturedChunks: Buffer[] = []
   let nextLongName: string | undefined
   let nextPaxPath: string | undefined
+  let seenPrefix = false
   let doneParsing = false
   let streamError: unknown
 
@@ -694,14 +697,34 @@ export async function extractSubdirFromTgzResponse(
         const headerPath = prefixField !== '' ? `${prefixField}/${name}` : name
         const size = parseOctal(header, 124, 136)
         const typeFlag = header[156]
-        const resolvedPath = normalizeTarPath(nextPaxPath ?? nextLongName ?? headerPath)
-        nextPaxPath = undefined
-        nextLongName = undefined
-
         const isRegularFile = typeFlag === 0 || typeFlag === 0x30 /* '0' */
         const isLongName = typeFlag === 0x4c /* 'L' */
+        const isLongLink = typeFlag === 0x4b /* 'K' */
         const isPax = typeFlag === 0x78 /* 'x' */
+        const isGlobalPax = typeFlag === 0x67 /* 'g' */
+        const isMetadata = isLongName || isLongLink || isPax || isGlobalPax
+        const resolvedPath = isMetadata
+          ? ''
+          : normalizeTarPath(nextPaxPath ?? nextLongName ?? headerPath)
+        if (!isMetadata) {
+          nextPaxPath = undefined
+          nextLongName = undefined
+        }
         resetCapture()
+
+        if (options?.earlyExitOnSubdirEnd === true && prefix !== '' && !isMetadata) {
+          const slash = resolvedPath.indexOf('/')
+          if (slash > 0) {
+            const repoRel = resolvedPath.slice(slash + 1)
+            const inSubdir = repoRel.startsWith(prefix) || repoRel === normalizedSubdir
+            if (inSubdir) {
+              seenPrefix = true
+            } else if (seenPrefix) {
+              doneParsing = true
+              break
+            }
+          }
+        }
 
         if (isLongName) {
           if (size > MAX_TAR_METADATA_BYTES) throw new Error('tar longname entry is too large')
