@@ -2244,6 +2244,11 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
   }, [onRegisterRefresh, canRefresh, refreshLabel, refreshBusy, refreshDisabled, refreshTooltip])
   useEffect(() => () => { onRegisterRefresh?.(null) }, [onRegisterRefresh])
 
+  const showAllInstalled = useCallback(() => {
+    setInstalledFilter('all')
+    setQuery('')
+  }, [])
+
   if (!snapshot.settingsReady) {
     return (
       <div className="dsh_market_page">
@@ -2416,10 +2421,6 @@ const PluginsPage = memo(function PluginsPage({ t, english, snapshot, loadCatalo
   }
 
   const hasFilters = query.trim() !== '' || activeCategories.length > 0 || compatFilterActive || npmFilterActive || lastMonthFilterActive
-  const showAllInstalled = useCallback(() => {
-    setInstalledFilter('all')
-    setQuery('')
-  }, [])
 
   return (
     <div className="dsh_market_page dsh_market_fixedPage">
